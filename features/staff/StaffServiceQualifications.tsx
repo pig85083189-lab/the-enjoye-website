@@ -1,0 +1,11 @@
+"use client";
+import {useEffect,useState} from "react";
+export function StaffServiceQualifications({staffId,locationId}:{staffId:string;locationId:string}){
+ const [services,setServices]=useState<{id:string;name:string}[]>([]);
+ const [selected,setSelected]=useState<string[]>([]);
+ const [ready,setReady]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+ useEffect(()=>{const c=new AbortController();setReady(false);setMessage("");setServices([]);setSelected([]);
+ fetch("/api/staff/service-qualifications?"+new URLSearchParams({staffId,locationId}),{cache:"no-store",signal:c.signal}).then(async r=>{if(!r.ok)throw Error();return r.json()}).then(d=>{if(c.signal.aborted)return;if(!Array.isArray(d.services)||!Array.isArray(d.serviceIds))throw Error();setServices(d.services);setSelected(d.serviceIds);setReady(true)}).catch(()=>{if(!c.signal.aborted)setMessage("無法讀取服務資格，請稍後重新開啟。")});return()=>c.abort()},[staffId,locationId]);
+ async function save(){if(!ready||busy)return;setBusy(true);setMessage("");try{const r=await fetch("/api/staff/service-qualifications",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({staffId,locationId,serviceIds:selected.filter(id=>services.some(s=>s.id===id))})});if(!r.ok)throw Error();setMessage("服務資格已儲存")}catch{setMessage("儲存失敗，請重試。")}finally{setBusy(false)}}
+ return <section className="mt-4 space-y-3 rounded-2xl border border-primary-light bg-white p-4"><h3 className="font-semibold">可服務課程</h3><p className="text-sm">勾選此美容師可提供的線上預約課程。</p>{ready?<><div className="max-h-72 space-y-2 overflow-y-auto">{services.map(s=><label key={s.id} className="flex items-center gap-2 rounded-lg border border-primary-light p-3"><input type="checkbox" disabled={busy} checked={selected.includes(s.id)} onChange={e=>setSelected(old=>e.target.checked?[...old,s.id]:old.filter(id=>id!==s.id))}/>{s.name}</label>)}</div><p className="text-sm">已選擇 {selected.filter(id=>services.some(s=>s.id===id)).length} 項課程</p><button type="button" disabled={busy} onClick={save} className="rounded-xl bg-primary px-4 py-2 text-white disabled:opacity-50">{busy?"儲存中…":"儲存服務資格"}</button></>:!message?<p>讀取中…</p>:null}<p role="status" className="text-sm">{message}</p></section>
+}
