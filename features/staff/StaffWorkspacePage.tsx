@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { OrgLocationSwitcher } from "@/components/navigation/OrgLocationSwitcher";
 import { StaffOnboardingDialog } from "@/features/staff/StaffOnboardingDialog";
+import { StaffServiceQualifications } from "@/features/staff/StaffServiceQualifications";
 import { StaffQuickView } from "@/features/staff/StaffQuickView";
 import { listStaffLoginInvitesAction } from "@/lib/staff-auth/actions";
 import type { StaffInviteRecord } from "@/lib/staff-auth/staff-invite-command";
@@ -789,6 +790,7 @@ export function StaffWorkspacePage({
               pendingInvite={selectedInvite}
               onInviteChanged={refreshStaffInvites}
             />
+            {canAddStaff && selectedRow.isActive && qvTab === "profile" ? <StaffServiceQualifications key={locationId+":"+selectedRow.staffId} staffId={selectedRow.staffId} locationId={locationId}/> : null}
           </div>
         ) : null}
       </div>
@@ -870,6 +872,7 @@ export function StaffWorkspacePage({
             pendingInvite={selectedInvite}
             onInviteChanged={refreshStaffInvites}
           />
+            {canAddStaff && selectedRow.isActive && qvTab === "profile" ? <StaffServiceQualifications key={locationId+":"+selectedRow.staffId} staffId={selectedRow.staffId} locationId={locationId}/> : null}
         </div>
       ) : null}
 
