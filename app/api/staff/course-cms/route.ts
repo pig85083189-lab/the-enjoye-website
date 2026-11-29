@@ -28,7 +28,7 @@ export async function POST(request:NextRequest){
  if(action==="save"){
   const slug=body.slug,title=body.title,html=body.html;
   const faq=faqList(body.faq);
-  if(!validSlug(slug)||!validString(title,200)||!title.trim()||!validString(html,500000)||!faq)return fail("標題、網址、HTML 或 FAQ 不符合規格");
+  if(!validSlug(slug)||!validString(title,200)||!(title as string).trim()||!validString(html,500000)||!faq)return fail("標題、網址、HTML 或 FAQ 不符合規格");
   const fields=["category","coverUrl","seoTitle","seoDescription","keywords","ogImage","canonicalUrl"] as const;
   const values:Record<string,string|null>={};
   for(const field of fields){const val=body[field];if(val!==null&&val!==undefined&&!validString(val,field==="keywords"?1500:500))return fail("欄位超出長度限制");values[field]=(val as string|null|undefined)??null;}
