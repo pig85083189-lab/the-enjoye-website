@@ -97,6 +97,25 @@ export async function POST(request: Request) {
     const expectedUpdatedAt = typeof body.expectedUpdatedAt === "string" ? body.expectedUpdatedAt : "";
     if (!draftId || !expectedUpdatedAt) return fail(400, "目前無法完成結帳，請稍後再試");
 
+    // Reject stale drafts before any cross-database finance side effect.
+    // The booking RPC remains authoritative; this preflight is not a lock.
+    if (process.env.ONSITE_SERVICE_ADJUSTMENT_PHASE2_ENABLED === "true" && (action === "save" || action === "settle")) {
+      const booking = await createClient();
+      const current = await booking.from("checkout_drafts").select("updated_at,status").eq("app_id", draftId).maybeSingle();
+      if (current.error || !current.data) return fail(409, "無法確認最新結帳資料，請重新開啟結帳");
+      if (current.data.status !== "COMPLETED" && (!Number.isFinite(Date.parse(expectedUpdatedAt)) || current.data.updated_at !== expectedUpdatedAt)) {
+        // Compare normalized timestamps without truncating PostgreSQL microseconds.
+        const normalize = (v: string) => {
+          const m = v.match(/^(.*?)(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})$/);
+          if (!m) return null;
+          const epoch = Date.parse(m[1] + m[3]);
+          return Number.isFinite(epoch) ? String(epoch) + ":" + (m[2] ?? "").padEnd(6, "0") : null;
+        };
+        const actual = normalize(current.data.updated_at);
+        if (!actual || actual !== normalize(expectedUpdatedAt)) return fail(409, "結帳資料已更新，請重新確認服務及付款金額");
+      }
+    }
+
     if (action === "save") {
       const payments = Array.isArray(body.payments) ? (body.payments as PaymentInput[]) : [];
       const discounts = Array.isArray(body.discounts) ? body.discounts : [];
