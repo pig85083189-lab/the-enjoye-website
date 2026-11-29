@@ -54,7 +54,7 @@ begin
   if v_service_items<>1 or not exists(select 1 from public.checkout_items where checkout_draft_id=v_draft.id and type='CUSTOM')
     or exists(select 1 from public.checkout_items where checkout_draft_id=v_draft.id and not (type='SERVICE' and reference_id=v_service.app_id and quantity=1 and line_total_minor=0 and line_subtotal_minor=0 and unit_price_minor=0 and discount_amount_minor=0 or type='CUSTOM' and reference_id ~ '^booking-addon:[0-9a-f-]{36}$' and quantity=1 and unit_price_minor>=0 and line_total_minor=unit_price_minor and line_subtotal_minor=unit_price_minor and discount_amount_minor=0))
     or exists(select 1 from public.checkout_discounts where checkout_draft_id=v_draft.id)
-    or exists(select 1 from public.checkout_payments where checkout_draft_id=v_draft.id and (method not in ('CASH','CARD','TRANSFER') or amount_minor<=0))
+    or exists(select 1 from public.checkout_payments where checkout_draft_id=v_draft.id and (method not in ('CASH','CARD','TRANSFER','STORED_VALUE') or amount_minor<=0))
     or v_draft.total_minor<=0 or v_draft.discount_total_minor<>0
     or v_draft.total_minor is distinct from (select sum(line_total_minor) from public.checkout_items where checkout_draft_id=v_draft.id)
     or v_draft.total_minor is distinct from (select sum(amount_minor) from public.checkout_payments where checkout_draft_id=v_draft.id)
