@@ -37,4 +37,11 @@ describe("checkout withdrawal fail-closed safety gate", () => {
   ] as const)("rejects %j", (patch, reason) => {
     expect(assessCheckoutWithdrawal({ ...base, ...patch })).toEqual({ allowed: false, reason });
   });
+  it("rejects absent appointment linkage or missing checkout state", () => {
+    expect(assessCheckoutWithdrawal({ ...base, appointmentId: "" })).toEqual({ allowed: false, reason: "UNVERIFIED" });
+    expect(assessCheckoutWithdrawal({ ...base, treatmentAppointmentId: null })).toEqual({ allowed: false, reason: "UNVERIFIED" });
+    expect(assessCheckoutWithdrawal({ ...base, checkoutAppointmentId: null })).toEqual({ allowed: false, reason: "UNVERIFIED" });
+    expect(assessCheckoutWithdrawal({ ...base, checkoutStatus: null })).toEqual({ allowed: false, reason: "CHECKOUT_NOT_OPEN" });
+  });
+
 });
