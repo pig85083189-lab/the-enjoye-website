@@ -1,6 +1,6 @@
 import "server-only";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
-import { createServiceRoleClient } from "@/lib/supabase/admin";
+import { createClient } from "@supabase/supabase-js";
 
 export async function courseCmsAccess() {
  const auth=await getAuthenticatedStaffMembership();
@@ -8,10 +8,10 @@ export async function courseCmsAccess() {
  // Staff-app operational tenant key is not a Supabase UUID. Resolve against
  // canonical organizations using a server-side allowlist, not a client parameter.
  if(auth.membership.organizationId!=="org-the-enjoye")return null;
- const db=createServiceRoleClient();
- if(!db)return null;
- const configuredUrl=process.env.NEXT_PUBLIC_SUPABASE_URL;
- if(configuredUrl!=="https://bfzquejrtgqzzarhkiya.supabase.co")return null;
+ const configuredUrl=process.env.BEAUTY_OS_SUPABASE_URL;
+ const key=process.env.BEAUTY_OS_SUPABASE_SERVICE_ROLE_KEY;
+ if(configuredUrl!=="https://bfzquejrtgqzzarhkiya.supabase.co"||!key)return null;
+ const db=createClient(configuredUrl,key,{auth:{persistSession:false,autoRefreshToken:false}});
  return {db,organizationId:"62bd49b6-a4c3-4da1-b53e-4746923685f1",userId:auth.membership.authUserId};
 }
 export const COURSE_FIELDS="id,organization_id,service_id,slug,title,category,html,cover_url,seo_title,seo_description,faq,keywords,og_image,canonical_url,noindex,updated_at";
