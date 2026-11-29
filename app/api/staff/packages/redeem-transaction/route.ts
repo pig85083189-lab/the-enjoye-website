@@ -52,9 +52,11 @@ export async function POST(request: Request) {
     .eq("organization_id",orgDbId).eq("app_id",input.checkoutAppId).limit(2);
   if (draftError || drafts?.length !== 1) return fail(404,"找不到正式結帳單");
   const draft = drafts[0]!;
+  const paidAddon=draft.total_minor>0;
+  if(paidAddon&&(process.env.BOOKING_ADDON_PACKAGE_ENABLED!=="true"||tickets.length))return fail(409,"套票加購付款尚未開放或含不支援票券");
   if (!["OPEN","READY"].includes(draft.status) ||
       draft.updated_at !== input.expectedUpdatedAt ||
-      draft.total_minor !== 0 || draft.subtotal_minor !== 0 || draft.discount_total_minor !== 0)
+      draft.total_minor < 0 || draft.subtotal_minor !== draft.total_minor || draft.discount_total_minor !== 0)
     return fail(409,"結帳單不是可核銷的零元交易");
   const [{data:packages,error:packageError},{data:services,error:serviceError},{data:items,error:itemError},
     {data:payments,error:paymentError},{data:discounts,error:discountError}] = await Promise.all([
@@ -64,17 +66,17 @@ export async function POST(request: Request) {
     db.from("services").select("id,app_id,is_active").eq("organization_id",orgDbId)
       .eq("app_id",input.serviceAppId).limit(2),
     db.from("checkout_items").select("type,reference_id,quantity,unit_price_minor,line_total_minor,line_subtotal_minor,discount_amount_minor")
-      .eq("checkout_draft_id",draft.id).limit(2),
-    db.from("checkout_payments").select("id").eq("checkout_draft_id",draft.id).limit(1),
+      .eq("checkout_draft_id",draft.id).limit(22),
+    db.from("checkout_payments").select("id,method,amount_minor").eq("checkout_draft_id",draft.id).limit(11),
     db.from("checkout_discounts").select("id").eq("checkout_draft_id",draft.id).limit(1),
   ]);
   if (packageError || serviceError || itemError || paymentError || discountError) return fail(503,"無法驗證核銷資格");
-  if (packages?.length !== 1 || services?.length !== 1 || items?.length !== 1 ||
-      (payments?.length ?? 0)>0 || (discounts?.length ?? 0)>0) return fail(409,"套票核銷資料不一致");
-  const pkg = packages[0]!, service = services[0]!, line = items[0]!;
+  if (packages?.length !== 1 || services?.length !== 1 || !items?.length || (!paidAddon && items.length!==1) ||
+      (!paidAddon && (payments?.length ?? 0)>0) || (discounts?.length ?? 0)>0) return fail(409,"套票核銷資料不一致");
+  const pkg = packages[0]!, service = services[0]!, line = items.find(x=>x.type==="SERVICE")!;
   if (pkg.status !== "ACTIVE" || (pkg.expires_at && Date.parse(pkg.expires_at)<=Date.now()) ||
       !service.is_active || !(pkg.included_service_ids_snapshot?.includes(service.app_id) || pkg.included_service_ids_snapshot?.includes(service.id)) ||
-      line.type !== "SERVICE" || line.reference_id !== service.app_id || line.quantity !== 1 ||
+      !line || line.type !== "SERVICE" || line.reference_id !== service.app_id || line.quantity !== 1 ||
       line.unit_price_minor !== 0 || line.line_total_minor !== 0 ||
       line.line_subtotal_minor !== 0 || line.discount_amount_minor !== 0 ||
       draft.package_redemption?.customerPackageId !== pkg.app_id ||
@@ -115,7 +117,14 @@ export async function POST(request: Request) {
     .select("addon_id,price_twd").eq("appointment_id",booked.id).limit(21);
   if(addonError||!bookedAddons||bookedAddons.length>20)return fail(503,"無法確認預約加購費用");
   if(bookedAddons.some(a=>!Number.isSafeInteger(a.price_twd)||a.price_twd<0))return fail(409,"加購金額無效");
-  if(bookedAddons.some(a=>a.price_twd>0))return fail(409,"此預約含付費加購，須使用套票加購結帳，不可零元核銷");
+  const expected=bookedAddons.reduce((sum,a)=>sum+a.price_twd,0);
+  if(expected!==draft.total_minor)return fail(409,"加購應收金額與預約不符");
+  if(paidAddon){
+    const extra=items.filter(x=>x.type!=="SERVICE");
+    if(items.length!==bookedAddons.length+1||extra.length!==bookedAddons.length||
+      bookedAddons.some(a=>extra.filter(x=>x.type==="CUSTOM"&&x.reference_id==="booking-addon:"+a.addon_id&&x.quantity===1&&x.unit_price_minor===a.price_twd&&x.line_subtotal_minor===a.price_twd&&x.line_total_minor===a.price_twd&&x.discount_amount_minor===0).length!==1)||
+      !payments?.length||payments.length>10||payments.some(p=>!["CASH","CARD","TRANSFER"].includes(p.method)||!Number.isSafeInteger(p.amount_minor)||p.amount_minor<=0)||payments.reduce((sum,p)=>sum+p.amount_minor,0)!==expected)return fail(409,"加購結帳明細或付款不符");
+  }
   // A booking may have only one completed package-redemption checkout.
   const {data:alreadyLinked,error:alreadyLinkedError} = await db
     .from("package_redemption_booking_links").select("transaction_id")
@@ -126,7 +135,7 @@ export async function POST(request: Request) {
   // service and atomically settles and debits one session.
   const voucherIdentity=tickets.length?await resolveVoucherCustomer(organizationId,booked.customer_id,db,{id:orgDbId}):null;
   if(voucherIdentity && !voucherIdentity.ok)return fail(409,"無法確認票券會員身分");
-  const {data,error} = await db.rpc(tickets.length?"finance_redeem_booking_with_vouchers":"finance_redeem_booking_atomic",{
+  const {data,error} = await db.rpc(paidAddon?"finance_redeem_booking_addons_atomic":tickets.length?"finance_redeem_booking_with_vouchers":"finance_redeem_booking_atomic",{
     p_organization_id:orgDbId,
     p_appointment_app_id:input.appointmentAppId,
     p_actor_auth_user_id:actor.id,
