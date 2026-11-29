@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import {OnsiteServiceAdjustment} from "./OnsiteServiceAdjustment";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   AlertCircle,
@@ -289,6 +290,7 @@ export function AppointmentQuickView({
               </div>
 
               {addons.length>0&&<section className="mt-3.5 rounded-2xl bg-[#FAF7F5] px-3.5 py-3"><p className="text-[13px] font-semibold text-text">預約加購項目</p>{addons.map(a=><div key={a.addon_id} className="mt-2 text-[13px] text-text">{a.name_snapshot}<p className="text-secondary-text">NT$ {a.price_twd} · +{a.duration_minutes} 分鐘</p></div>)}<p className="mt-2 text-[13px] font-medium">加購合計 NT$ {addons.reduce((n,a)=>n+a.price_twd,0)}</p></section>}
+              <OnsiteServiceAdjustment key={item.id} appointmentId={item.id}/>
               <section className="mt-3.5">
                 <p className="text-[13px] font-semibold text-text">上次服務</p>
                 {lastService ? (
