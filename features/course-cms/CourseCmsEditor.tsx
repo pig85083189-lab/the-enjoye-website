@@ -14,7 +14,7 @@ export default function CourseCmsEditor(){
  const current=services.find(x=>x.id===serviceId);
  const load=async()=>{try{const r=await fetch("/api/staff/course-cms",{cache:"no-store"});const j=await r.json();if(!r.ok)throw Error(j.error);setServices(j.services||[]);setDrafts(j.drafts||[]);setPublished(j.published||[]);setServiceId(old=>old||j.services?.[0]?.id||"");}catch(e){setMessage(String(e))}};
  useEffect(()=>{void load()},[]);
- useEffect(()=>{const s=services.find(x=>x.id===serviceId);if(!s)return;const d=drafts.find(x=>x.service_id===serviceId);const next=d||empty(s);setForm(next);setRevision(r=>r+1);lastSaved.current=JSON.stringify(next);setMessage("");setMode("html")},[serviceId,services,drafts]);
+ useEffect(()=>{const s=services.find(x=>x.id===serviceId);if(!s)return;const d=drafts.find(x=>x.service_id===serviceId);const next=d||empty(s);setForm(next);setRevision(r=>r+1);lastSaved.current=JSON.stringify(next);setMessage("");setMode("html")},[serviceId,services]);
  const change=(patch:Partial<Draft>)=>setForm(old=>old?{...old,...patch}:null);
  const save=async(action:"save"|"publish"|"unpublish"="save",quiet=false)=>{
   if(!form||busy)return false;setBusy(true);
