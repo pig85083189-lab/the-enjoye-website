@@ -1,6 +1,10 @@
 import "server-only";
 import sanitizeHtml from "sanitize-html";
 
+const ALLOWED_MEDIA_ORIGIN="https://bfzquejrtgqzzarhkiya.supabase.co";
+function safeMediaUrl(src:string,tag:string){try{const u=new URL(src);return u.protocol==="https:"&&u.origin===ALLOWED_MEDIA_ORIGIN&&u.pathname.startsWith("/storage/v1/object/public/course-cms-media/")||tag==="iframe"&&u.protocol==="https:"&&["www.youtube-nocookie.com","www.youtube.com"].includes(u.hostname)&&/^\/embed\/[A-Za-z0-9_-]{11}$/.test(u.pathname)}catch{return false}}
+
+
 /** Only a small editorial HTML subset is published; scripts and arbitrary CSS never reach the public site. */
 export function sanitizeCourseHtml(raw:string){
  return sanitizeHtml(raw,{
@@ -31,8 +35,8 @@ export function sanitizeCourseHtml(raw:string){
    "a":(tagName,attribs)=>({tagName,attribs:{...attribs,rel:"noopener noreferrer",...(attribs.target==="_blank"?{target:"_blank"}:{})}})
   },
   exclusiveFilter:(frame)=>{
-   if(frame.tag==="iframe")return !/^https:\/\/(www\.)?(youtube\.com\/embed\/|youtube-nocookie\.com\/embed\/)/.test(frame.attribs.src||"");
-   if(["img","video","source"].includes(frame.tag))return !/^https:\/\//.test(frame.attribs.src||"");
+   if(frame.tag==="iframe")return !safeMediaUrl(frame.attribs.src||"","iframe");
+   if(["img","video","source"].includes(frame.tag))return !safeMediaUrl(frame.attribs.src||"",frame.tag);
    return false;
   }
  });
