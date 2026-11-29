@@ -7,6 +7,7 @@ export function sanitizeCourseHtml(raw:string){
   allowedTags:["p","br","strong","b","em","i","u","s","blockquote","h1","h2","h3","h4","h5","h6","ul","ol","li","hr","a","img","video","source","figure","figcaption","div","span","table","thead","tbody","tr","th","td","iframe"],
   allowedAttributes:{
    a:["href","title","target","rel"],
+   div:["class"],
    img:["src","alt","width","height","loading"],
    video:["src","poster","controls","preload","width","height"],
    source:["src","type"],
@@ -15,6 +16,7 @@ export function sanitizeCourseHtml(raw:string){
    "td":["colspan","rowspan"],
    "*":["style"]
   },
+  allowedClasses:{div:["cms-carousel"]},
   allowedSchemes:["https","http","mailto","tel"],
   allowedSchemesByTag:{img:["https"],video:["https"],source:["https"],iframe:["https"]},
   allowedIframeHostnames:["www.youtube.com","www.youtube-nocookie.com","youtube.com"],
