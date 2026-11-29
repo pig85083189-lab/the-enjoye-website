@@ -110,6 +110,12 @@ export async function POST(request: Request) {
       !bookingLocations?.[0]?.app_id || bookingLocations[0]!.app_id !== financeLocations?.[0]?.app_id ||
       customerLinks?.length !== 1 || booked.service_id !== service.id)
     return fail(409,"預約與套票核銷資料不符");
+  // The legacy zero-value redemption must never silently waive booked add-ons.
+  const {data:bookedAddons,error:addonError}=await booking.from("booking_appointment_addons")
+    .select("addon_id,price_twd").eq("appointment_id",booked.id).limit(21);
+  if(addonError||!bookedAddons||bookedAddons.length>20)return fail(503,"無法確認預約加購費用");
+  if(bookedAddons.some(a=>!Number.isSafeInteger(a.price_twd)||a.price_twd<0))return fail(409,"加購金額無效");
+  if(bookedAddons.some(a=>a.price_twd>0))return fail(409,"此預約含付費加購，須使用套票加購結帳，不可零元核銷");
   // A booking may have only one completed package-redemption checkout.
   const {data:alreadyLinked,error:alreadyLinkedError} = await db
     .from("package_redemption_booking_links").select("transaction_id")
