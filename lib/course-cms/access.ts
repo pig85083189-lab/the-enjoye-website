@@ -3,7 +3,7 @@ import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createClient } from "@supabase/supabase-js";
 
 export async function courseCmsAccess() {
- const auth=await getAuthenticatedStaffMembership();
+ const auth=await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});
  if(auth.status!=="ok"||!["OWNER","MANAGER"].includes(auth.membership.role))return null;
  // Staff-app operational tenant key is not a Supabase UUID. Resolve against
  // canonical organizations using a server-side allowlist, not a client parameter.
