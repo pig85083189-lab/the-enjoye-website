@@ -33,8 +33,9 @@ export async function POST(request:NextRequest){
   const values:Record<string,string|null>={};
   for(const field of fields){const val=body[field];if(val!==null&&val!==undefined&&!validString(val,field==="keywords"?1500:500))return fail("欄位超出長度限制");values[field]=(val as string|null|undefined)??null;}
   const canonical=values.canonicalUrl;
-  if(canonical&&(!/^https:\/\//.test(canonical)||new URL(canonical).origin!=="https://the-enjoye-member.vercel.app"))return fail("Canonical 必須使用會員正式網域");
-  for(const field of ["coverUrl","ogImage"] as const){const url=values[field];if(url&&(!/^https:\/\//.test(url)||new URL(url).origin!=="https://bfzquejrtgqzzarhkiya.supabase.co"||!new URL(url).pathname.startsWith("/storage/v1/object/public/course-cms-media/")))return fail("圖片必須先上傳至課程媒體庫");}
+  const safelyParsed=(url:string)=>{try{return new URL(url)}catch{return null}};
+  if(canonical&&(!/^https:\/\//.test(canonical)||safelyParsed(canonical)?.origin!=="https://the-enjoye-member.vercel.app"))return fail("Canonical 必須使用會員正式網域");
+  for(const field of ["coverUrl","ogImage"] as const){const url=values[field];if(url&&(!/^https:\/\//.test(url)||safelyParsed(url)?.origin!=="https://bfzquejrtgqzzarhkiya.supabase.co"||!safelyParsed(url)?.pathname.startsWith("/storage/v1/object/public/course-cms-media/")))return fail("圖片必須先上傳至課程媒體庫");}
   // Draft HTML remains editable; publication always sanitizes independently.
   const draft={organization_id:organizationId,service_id:serviceId,slug,title:(title as string).trim(),category:values.category??service.category??"",html,cover_url:values.coverUrl,seo_title:values.seoTitle,seo_description:values.seoDescription,keywords:values.keywords??"",og_image:values.ogImage,canonical_url:canonical,noindex:body.noindex===true,faq,updated_at:new Date().toISOString()};
   const {data,error}=await db.from("course_cms_drafts").upsert(draft,{onConflict:"organization_id,service_id"}).select(COURSE_FIELDS).single();
