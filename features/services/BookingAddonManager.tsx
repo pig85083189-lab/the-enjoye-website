@@ -21,5 +21,20 @@ export function BookingAddonManager(){
  <label className="flex gap-2"><input type="checkbox" checked={draft.is_active} onChange={e=>setDraft({...draft,is_active:e.target.checked})}/>販售中</label>
  <div className="flex gap-3"><button type="submit" disabled={busy} className="rounded-lg bg-primary px-4 py-2 text-white">儲存</button><button type="button" disabled={busy} onClick={()=>setDraft(null)}>取消</button></div>
  </form>}
+ {draft?.id&&<AddonEligibility key={draft.id} id={draft.id}/>}
  </section>
+}
+
+type StaffChoice={location_id:string;staff_id:string;name?:string};
+type Eligibility={services:{id:string;name:string}[];staff:StaffChoice[];all_services:boolean;serviceIds:string[];assigned:StaffChoice[]};
+function AddonEligibility({id}:{id:string}){
+ const [data,setData]=useState<Eligibility|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+ useEffect(()=>{const c=new AbortController();fetch("/api/staff/booking-addons/eligibility?id="+encodeURIComponent(id),{cache:"no-store",signal:c.signal}).then(async r=>{if(!r.ok)throw Error();setData(await r.json())}).catch(()=>{if(!c.signal.aborted)setMessage("資格資料無法讀取")});return()=>c.abort()},[id]);
+ async function save(){if(!data||busy)return;setBusy(true);setMessage("");try{const r=await fetch("/api/staff/booking-addons/eligibility",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,all_services:data.all_services,serviceIds:data.serviceIds,assigned:data.assigned})});if(!r.ok)throw Error();setMessage("資格已儲存")}catch{setMessage("資格儲存失敗")}finally{setBusy(false)}}
+ return <section className="space-y-3 rounded-xl border border-border p-3"><h3 className="font-semibold">加購資格設定</h3>{message&&<p role="status">{message}</p>}{data&&<>
+ <label className="flex gap-2"><input type="checkbox" checked={data.all_services} onChange={e=>setData({...data,all_services:e.target.checked})}/>適用全部主要課程</label>
+ {!data.all_services&&<div className="space-y-2">{data.services.map(s=><label key={s.id} className="flex gap-2"><input type="checkbox" checked={data.serviceIds.includes(s.id)} onChange={e=>setData({...data,serviceIds:e.target.checked?[...data.serviceIds,s.id]:data.serviceIds.filter(x=>x!==s.id)})}/>{s.name}</label>)}</div>}
+ <h4 className="font-medium">可服務美容師</h4>
+ {data.staff.map(s=>{const same=(x:StaffChoice)=>x.staff_id===s.staff_id&&x.location_id===s.location_id;return <label key={s.location_id+":"+s.staff_id} className="flex gap-2"><input type="checkbox" checked={data.assigned.some(same)} onChange={e=>setData({...data,assigned:e.target.checked?[...data.assigned,s]:data.assigned.filter(x=>!same(x))})}/>{s.name||s.staff_id}</label>})}
+ <button type="button" disabled={busy} onClick={()=>void save()} className="rounded-lg bg-primary px-4 py-2 text-white">儲存資格</button></>}</section>
 }
