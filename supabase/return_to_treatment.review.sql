@@ -28,8 +28,9 @@ begin
  select * into a from public.appointments where id=d.appointment_id and organization_id=d.organization_id for update;
  if not found then raise exception 'APPOINTMENT_NOT_FOUND'; end if;
  select * into d from public.checkout_drafts where app_id=p_checkout_app_id and appointment_id=a.id for update;
+ if not found then raise exception 'CHECKOUT_NOT_FOUND'; end if;
  actor:=public.assert_commerce_checkout_actor(d.organization_id,d.location_id);
- if d.updated_at is distinct from p_expected_updated_at or not public.can_return_checkout_to_treatment(p_checkout_app_id) then raise exception 'CHECKOUT_LOCKED'; end if;
+ if p_expected_updated_at is null or d.updated_at is distinct from p_expected_updated_at or public.can_return_checkout_to_treatment(p_checkout_app_id) is distinct from true then raise exception 'CHECKOUT_LOCKED'; end if;
  select * into t from public.treatments where id=d.treatment_id and appointment_id=a.id and organization_id=d.organization_id for update;
  if not found or t.status<>'COMPLETED' or a.status<>'COMPLETED' then raise exception 'TREATMENT_LOCKED'; end if;
  -- Fail closed until all finance entry points share a verified fence.
