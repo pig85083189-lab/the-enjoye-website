@@ -4,10 +4,12 @@ type Service={id:string;name:string;category:string|null;duration_minutes:number
 type Faq={question:string;answer:string};
 type Draft={service_id:string;slug:string;title:string;category:string;html:string;cover_url:string|null;seo_title:string|null;seo_description:string|null;faq:Faq[];keywords:string;og_image:string|null;canonical_url:string|null;noindex:boolean};
 type Published={service_id:string;slug:string;published_at:string};
+type Version={id:number;saved_at:string;editor_auth_user_id:string|null};
 const empty=(s:Service):Draft=>({service_id:s.id,slug:"",title:s.name,category:s.category||"",html:"<h2>"+s.name+"</h2><p>請輸入課程介紹。</p>",cover_url:null,seo_title:s.name+" | THE ENJOYE",seo_description:null,faq:[],keywords:"",og_image:null,canonical_url:null,noindex:false});
 const slugValid=(s:string)=>/^[a-z0-9]+(-[a-z0-9]+)*$/.test(s);
 function seoScore(d:Draft){let result=0;if((d.seo_title||"").length>=15)result+=20;if((d.seo_description||"").length>=60)result+=20;if(d.html.includes("<h2"))result+=20;if(d.html.includes("alt=")||!d.html.includes("<img"))result+=20;if(d.keywords.trim())result+=20;return result;}
 export default function CourseCmsEditor(){
+ const [versions,setVersions]=useState<Version[]>([]),[showHistory,setShowHistory]=useState(false);
  const [services,setServices]=useState<Service[]>([]),[drafts,setDrafts]=useState<Draft[]>([]),[published,setPublished]=useState<Published[]>([]);
  const [serviceId,setServiceId]=useState(""),[form,setForm]=useState<Draft|null>(null),[mode,setMode]=useState<"html"|"visual">("html"),[preview,setPreview]=useState<"mobile"|"desktop">("desktop"),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[revision,setRevision]=useState(0);
  const visualFrameRef=useRef<HTMLIFrameElement>(null),restoreRef=useRef<HTMLInputElement>(null),lastSaved=useRef("");
@@ -15,6 +17,17 @@ export default function CourseCmsEditor(){
  const load=async()=>{try{const r=await fetch("/api/staff/course-cms",{cache:"no-store"});const j=await r.json();if(!r.ok)throw Error(j.error);setServices(j.services||[]);setDrafts(j.drafts||[]);setPublished(j.published||[]);setServiceId(old=>old||j.services?.[0]?.id||"");}catch(e){setMessage(String(e))}};
  useEffect(()=>{void load()},[]);
  useEffect(()=>{const s=services.find(x=>x.id===serviceId);if(!s)return;const d=drafts.find(x=>x.service_id===serviceId);const next=d||empty(s);setForm(next);setRevision(r=>r+1);lastSaved.current=JSON.stringify(next);setMessage("");setMode("html")},[serviceId,services]);
+ const refreshVersions=async(id=serviceId)=>{if(!id)return;try{const res=await fetch("/api/staff/course-cms/versions?serviceId="+encodeURIComponent(id),{cache:"no-store"});if(res.ok){const data=await res.json();setVersions(data.versions||[])}}catch{/* history is optional */}};
+ useEffect(()=>{if(serviceId)void refreshVersions(serviceId);setShowHistory(false)},[serviceId]);
+ const restoreVersion=async(id:number)=>{
+  if(!window.confirm("確定還原這份草稿？目前尚未儲存的修改將會被取代，已發布的內容不會改變。"))return;
+  setBusy(true);
+  try{
+   const res=await fetch("/api/staff/course-cms/versions?serviceId="+encodeURIComponent(serviceId),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({versionId:id})});
+   const data=await res.json();if(!res.ok)throw Error(data.error||"還原失敗");
+   setForm(data.draft);lastSaved.current=JSON.stringify(data.draft);setRevision(r=>r+1);setMode("html");setMessage("已還原至草稿，請檢查後再發布");void refreshVersions(serviceId);
+  }catch(e){setMessage(String(e))}finally{setBusy(false)}
+ };
  const change=(patch:Partial<Draft>)=>setForm(old=>old?{...old,...patch}:null);
  const save=async(action:"save"|"publish"|"unpublish"="save",quiet=false)=>{
   if(!form||busy)return false;setBusy(true);
@@ -22,7 +35,7 @@ export default function CourseCmsEditor(){
    const payload={...form,action,serviceId,coverUrl:form.cover_url,seoTitle:form.seo_title,seoDescription:form.seo_description,ogImage:form.og_image,canonicalUrl:form.canonical_url};
    const res=await fetch("/api/staff/course-cms",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
    const json=await res.json();if(!res.ok)throw Error(json.error||"操作失敗");
-   if(action==="save"){lastSaved.current=JSON.stringify(form);setDrafts(old=>[...old.filter(x=>x.service_id!==serviceId),json.draft]);}
+   if(action==="save"){lastSaved.current=JSON.stringify(form);setDrafts(old=>[...old.filter(x=>x.service_id!==serviceId),json.draft]);void refreshVersions(serviceId);}
    else {const response=await fetch("/api/staff/course-cms",{cache:"no-store"});if(response.ok){const snapshot=await response.json();setPublished(snapshot.published||[]);}}
    if(!quiet)setMessage(action==="save"?"草稿已儲存":action==="publish"?"已正式發布":"已取消發布");return true;
   }catch(e){setMessage(String(e));return false}finally{setBusy(false)}
@@ -64,6 +77,7 @@ export default function CourseCmsEditor(){
    <button className="mt-2 rounded-lg border px-3 py-2 text-sm" onClick={()=>{const raw=restoreRef.current?.value||"";try{const u=new URL(raw);const id=u.hostname==="youtu.be"?u.pathname.slice(1):u.hostname.endsWith("youtube.com")?u.searchParams.get("v"):"";if(!id||!/^[\w-]{11}$/.test(id))throw Error("網址不正確");change({html:form.html+'<iframe src="https://www.youtube-nocookie.com/embed/'+id+'" title="課程影片" loading="lazy" allowfullscreen></iframe>'});if(restoreRef.current)restoreRef.current.value=""}catch{setMessage("YouTube 網址不正確")}}}>插入影片</button>
   </div>
   <div className="rounded-xl border bg-white p-4"><h2 className="text-lg font-semibold">常見問題 FAQ</h2>{form.faq.map((item,i)=><div className="mt-3 grid gap-2" key={i}><input className="rounded-lg border p-2" placeholder="問題" value={item.question} onChange={e=>change({faq:form.faq.map((x,j)=>j===i?{...x,question:e.target.value}:x)})}/><textarea className="rounded-lg border p-2" placeholder="答案" value={item.answer} onChange={e=>change({faq:form.faq.map((x,j)=>j===i?{...x,answer:e.target.value}:x)})}/><button className="text-left text-sm text-red-600" onClick={()=>change({faq:form.faq.filter((_,j)=>j!==i)})}>移除</button></div>)}<button className="mt-3 rounded-lg border px-3 py-2 text-sm" onClick={()=>change({faq:[...form.faq,{question:"",answer:""}]})}>新增 FAQ</button></div>
+  <div className="rounded-xl border bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-semibold">草稿版本紀錄</h2><button className="rounded-lg border px-3 py-2 text-sm" onClick={()=>{setShowHistory(x=>!x);void refreshVersions(serviceId)}}>{showHistory?"收合":"查看歷史版本"}</button></div>{showHistory&&<div className="mt-3 space-y-2">{versions.length?versions.map(v=><div key={v.id} className="flex items-center justify-between rounded-lg border p-3 text-sm"><span>{new Date(v.saved_at).toLocaleString("zh-TW")} · #{v.id}</span><button disabled={busy} onClick={()=>void restoreVersion(v.id)} className="rounded-lg border px-3 py-2">還原為草稿</button></div>):<p className="text-sm text-gray-500">尚無歷史版本</p>}</div>}</div>
   <div className="rounded-xl border bg-white p-4"><h2 className="text-lg font-semibold">SEO 分析 · {seoScore(form)}/100</h2><p className="text-sm text-gray-500">檢查標題、說明、H2、圖片 ALT 及目標關鍵字</p><div className="my-3 rounded-lg border p-3"><small>Google 搜尋結果預覽</small><p className="text-blue-700">{form.seo_title||form.title}</p><p className="text-green-800">the-enjoye-member.vercel.app/courses/{form.slug}</p><p>{form.seo_description||"請填寫課程摘要。"}</p></div></div>
   <div className="rounded-xl border bg-white p-4"><div className="flex justify-between"><h2 className="text-lg font-semibold">即時預覽</h2><div><button className="mr-2 rounded border px-2 py-1" onClick={()=>setPreview("desktop")}>電腦</button><button className="rounded border px-2 py-1" onClick={()=>setPreview("mobile")}>手機</button></div></div><iframe title="課程 HTML 預覽" sandbox="" srcDoc={'<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px/1.8 sans-serif;padding:16px}img,video,iframe{max-width:100%}table{max-width:100%;overflow:auto}</style>'+form.html} style={{width:preview==="mobile"?390:"100%",maxWidth:"100%",height:430,margin:"16px auto",border:"1px solid #ddd",borderRadius:12}}/></div>
   <div className="sticky bottom-4 flex flex-wrap items-center gap-2 rounded-xl border bg-white p-3 shadow-lg"><button disabled={busy} onClick={()=>void save()} className="rounded-lg border px-4 py-3">儲存草稿</button><button disabled={busy||!current?.is_active||!slugValid(form.slug)} onClick={async()=>{if(!form)return; if(JSON.stringify(form)!==lastSaved.current){await save("save");setMessage("草稿已儲存，請再次按發布");return}await save("publish")}} className="rounded-lg bg-rose-700 px-4 py-3 text-white">發布課程</button><button disabled={busy||!isPublished} onClick={()=>void save("unpublish")} className="rounded-lg border px-4 py-3">取消發布</button><span className="text-sm">{busy?"處理中…":message}</span></div>
