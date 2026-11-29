@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   type SyntheticEvent,
 } from "react";
+import { BookingAddonManager } from "./BookingAddonManager";
 import { ChevronRight, MoreVertical, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -92,6 +93,7 @@ export function ServiceCatalogPageClient({
   });
   const remote = useServiceRemoteList(organization.id, remoteReadPilot);
 
+  const [addonTab,setAddonTab]=useState(false);
   const [filters, setFilters] = useState<{
     status: ServiceCatalogListFilter;
     category: string;
@@ -244,6 +246,7 @@ export function ServiceCatalogPageClient({
     ? services.find((service) => service.id === selectedRow.serviceId)
     : undefined;
 
+  if(addonTab&&canManage)return <div className="space-y-4"><button type="button" onClick={()=>setAddonTab(false)} className="text-primary">‹ 主要課程</button><BookingAddonManager/></div>;
   return (
     <div
       data-service-catalog-workspace
@@ -276,6 +279,7 @@ export function ServiceCatalogPageClient({
         ) : null}
       </header>
 
+      {canManage&&<div className="mb-4 flex gap-2"><button type="button" className="rounded-full bg-primary px-4 py-2 text-white">主要課程</button><button type="button" className="rounded-full border border-border px-4 py-2" onClick={()=>setAddonTab(true)}>加購項目</button></div>}
       <section className="mb-4 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <SummaryCard label="全部服務" value={catalogReady ? summary.total : "—"} accent="primary" />
         <SummaryCard
