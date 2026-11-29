@@ -123,7 +123,7 @@ export async function POST(request: Request) {
     const extra=items.filter(x=>x.type!=="SERVICE");
     if(items.length!==bookedAddons.length+1||extra.length!==bookedAddons.length||
       bookedAddons.some(a=>extra.filter(x=>x.type==="CUSTOM"&&x.reference_id==="booking-addon:"+a.addon_id&&x.quantity===1&&x.unit_price_minor===a.price_twd&&x.line_subtotal_minor===a.price_twd&&x.line_total_minor===a.price_twd&&x.discount_amount_minor===0).length!==1)||
-      !payments?.length||payments.length>10||payments.some(p=>!["CASH","CARD","TRANSFER"].includes(p.method)||!Number.isSafeInteger(p.amount_minor)||p.amount_minor<=0)||payments.reduce((sum,p)=>sum+p.amount_minor,0)!==expected)return fail(409,"加購結帳明細或付款不符");
+      !payments?.length||payments.length>10||payments.some(p=>!["CASH","CARD","TRANSFER","STORED_VALUE"].includes(p.method)||!Number.isSafeInteger(p.amount_minor)||p.amount_minor<=0)||payments.reduce((sum,p)=>sum+p.amount_minor,0)!==expected)return fail(409,"加購結帳明細或付款不符");
   }
   // A booking may have only one completed package-redemption checkout.
   const {data:alreadyLinked,error:alreadyLinkedError} = await db
