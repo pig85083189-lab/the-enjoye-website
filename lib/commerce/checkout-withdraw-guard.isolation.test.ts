@@ -44,4 +44,11 @@ describe("checkout withdrawal fail-closed safety gate", () => {
     expect(assessCheckoutWithdrawal({ ...base, checkoutStatus: null })).toEqual({ allowed: false, reason: "CHECKOUT_NOT_OPEN" });
   });
 
+  it("rejects unsafe numeric and invalid checkout links", () => {
+    expect(assessCheckoutWithdrawal({ ...base, transactionCount: Number.NaN })).toEqual({ allowed: false, reason: "UNVERIFIED" });
+    expect(assessCheckoutWithdrawal({ ...base, paymentRowCount: Number.POSITIVE_INFINITY })).toEqual({ allowed: false, reason: "UNVERIFIED" });
+    expect(assessCheckoutWithdrawal({ ...base, checkoutDraftCount: 0 })).toEqual({ allowed: false, reason: "UNVERIFIED" });
+    expect(assessCheckoutWithdrawal({ ...base, checkoutAppointmentId: "" })).toEqual({ allowed: false, reason: "UNVERIFIED" });
+  });
+
 });
