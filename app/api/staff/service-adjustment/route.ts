@@ -23,7 +23,7 @@ async function handle(request:Request,write:boolean){
  if(write){
  if(typeof b.serviceId!=="string"||!uuid.test(b.serviceId)||typeof b.requestId!=="string"||!uuid.test(b.requestId)||typeof b.version!=="string"||b.version.length>64||!Number.isFinite(Date.parse(b.version))||!Array.isArray(b.addonIds)||b.addonIds.length>20||b.addonIds.some((x:unknown)=>typeof x!=="string"||!uuid.test(x))||new Set(b.addonIds.map((x:string)=>x.toLowerCase())).size!==b.addonIds.length||typeof b.reason!=="string"||b.reason.length>500)return reply({error:"INVALID_INPUT"},400);
  const r=await db.rpc("booking_adjust_before_service",{p_org:oid,p_appointment:ap.id,p_actor:m.userId,p_version:b.version,p_request:b.requestId,p_service:b.serviceId,p_addons:b.addonIds,p_reason:b.reason});
- if(r.error){const allowed=["STALE_OR_LOCKED","SERVICE_ALREADY_STARTED","SERVICE_UNAVAILABLE","ADDON_UNAVAILABLE","STAFF_TIME_CONFLICT","STAFF_SCHEDULE_CONFLICT","INVALID_DURATION","REQUEST_REUSED","FORBIDDEN"];return reply({error:allowed.includes(r.error.message)?r.error.message:r.error.code==="23P01"?"STAFF_TIME_CONFLICT":"ADJUSTMENT_FAILED"},409)}
+ if(r.error){const allowed=["STALE_OR_LOCKED","SERVICE_ALREADY_STARTED","CHECKOUT_ALREADY_OPEN","SERVICE_UNAVAILABLE","ADDON_UNAVAILABLE","STAFF_TIME_CONFLICT","STAFF_SCHEDULE_CONFLICT","INVALID_DURATION","REQUEST_REUSED","FORBIDDEN"];return reply({error:allowed.includes(r.error.message)?r.error.message:r.error.code==="23P01"?"STAFF_TIME_CONFLICT":"ADJUSTMENT_FAILED"},409)}
  return reply({ok:true,adjustment:r.data});
  }
  const [q,services,addons,assigned,eligible,current,history,drafts,treatments]=await Promise.all([
@@ -37,7 +37,7 @@ async function handle(request:Request,write:boolean){
  db.from("checkout_drafts").select("id").eq("appointment_id",ap.id).limit(1),
  db.from("treatments").select("id").eq("appointment_id",ap.id).limit(1)]);
  if([q,services,addons,assigned,eligible,current,history,drafts,treatments].some(r=>r.error||!r.data||r.data.length>500)||current.data!.length>20)return reply({error:"READ_FAILED"},503);
- return reply({appointment:ap,editable:["BOOKED","CONFIRMED","ARRIVED"].includes(ap.status)&&!drafts.data!.length&&!treatments.data!.length,services:services.data!.filter(s=>q.data!.some(x=>x.service_id===s.id)),addons:addons.data!.filter(a=>assigned.data!.some(x=>x.addon_id===a.id)).map(a=>({...a,serviceIds:eligible.data!.filter(x=>x.addon_id===a.id).map(x=>x.service_id)})),current:current.data,original:history.data![0]?.before_snapshot??null});
+ return reply({appointment:ap,editable:["BOOKED","CONFIRMED","ARRIVED","IN_SERVICE","COMPLETED"].includes(ap.status)&&!drafts.data!.length,mainEditable:["BOOKED","CONFIRMED","ARRIVED"].includes(ap.status)&&!treatments.data!.length,services:services.data!.filter(s=>q.data!.some(x=>x.service_id===s.id)),addons:addons.data!.filter(a=>assigned.data!.some(x=>x.addon_id===a.id)).map(a=>({...a,serviceIds:eligible.data!.filter(x=>x.addon_id===a.id).map(x=>x.service_id)})),current:current.data,original:history.data![0]?.before_snapshot??null});
 }
 export async function GET(request:Request){return handle(request,false)}
 export async function POST(request:Request){return handle(request,true)}
