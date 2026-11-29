@@ -1,7 +1,7 @@
 begin;
 create function public.booking_adjust_before_service(p_org uuid,p_appointment uuid,p_actor text,p_version timestamptz,p_request uuid,p_service uuid,p_addons uuid[],p_reason text)
 returns jsonb language plpgsql set search_path='' as $$
-declare a public.appointments%rowtype; s public.services%rowtype; oldrow jsonb; newrow jsonb; loc text; org text; mins int; extra int; n int; finish timestamptz; ls timestamp; le timestamp; prior public.booking_service_adjustment_history%rowtype;
+declare a public.appointments%rowtype; s public.services%rowtype; oldrow jsonb; newrow jsonb; loc text; org text; mins int; extra int; n int; finish timestamptz; ls timestamp; le timestamp; prior public.booking_service_adjustment_history%rowtype; d public.checkout_drafts%rowtype; total bigint;
 begin
 if p_request is null or p_version is null or p_actor is null or p_service is null or p_addons is null or cardinality(p_addons)>20 or (select count(distinct x) from unnest(p_addons) x)<>cardinality(p_addons) or length(coalesce(p_reason,''))>500 then raise exception 'INVALID_INPUT'; end if;
 select * into a from public.appointments where id=p_appointment and organization_id=p_org for update;
@@ -14,7 +14,10 @@ if found then
  return prior.after_snapshot;
 end if;
 if a.updated_at is distinct from p_version or a.status not in ('BOOKED','CONFIRMED','ARRIVED','IN_SERVICE','COMPLETED') then raise exception 'STALE_OR_LOCKED'; end if;
-if exists(select 1 from public.checkout_drafts where appointment_id=a.id) then raise exception 'CHECKOUT_ALREADY_OPEN'; end if;
+select * into d from public.checkout_drafts where appointment_id=a.id and organization_id=p_org order by created_at limit 1 for update;
+if d.id is not null then
+ if a.status<>'COMPLETED' or d.status<>'OPEN' or (select count(*) from public.checkout_drafts where appointment_id=a.id)<>1 or d.package_redemption is not null or exists(select 1 from public.checkout_payments where checkout_draft_id=d.id) or exists(select 1 from public.checkout_discounts where checkout_draft_id=d.id) or exists(select 1 from public.stored_value_debit_receipts where organization_id=p_org and checkout_app_id=d.app_id) or exists(select 1 from public.checkout_items where checkout_draft_id=d.id and (discount_amount_minor<>0 or quantity<>1 or not (type='SERVICE' or (type='CUSTOM' and reference_id like 'booking-addon:%')))) then raise exception 'CHECKOUT_ALREADY_OPEN'; end if;
+end if;
 if (a.status in ('IN_SERVICE','COMPLETED') or exists(select 1 from public.treatments where appointment_id=a.id)) and p_service<>a.service_id then raise exception 'SERVICE_ALREADY_STARTED'; end if;
 perform pg_advisory_xact_lock(hashtextextended(p_org::text||':'||loc||':'||a.staff_id,0));
 select * into s from public.services where id=p_service and organization_id=p_org and is_active for share;
@@ -32,6 +35,15 @@ oldrow:=jsonb_build_object('service_id',a.service_id,'service_name',a.service_na
 delete from public.booking_appointment_addons where appointment_id=a.id and not(addon_id=any(p_addons));
 insert into public.booking_appointment_addons(appointment_id,addon_id,name_snapshot,price_twd,duration_minutes) select a.id,b.id,b.name,b.price_twd,b.duration_minutes from public.booking_addons b where b.organization_id=p_org and b.id=any(p_addons) on conflict(appointment_id,addon_id) do nothing;
 update public.appointments set service_id=s.id,service_name_snapshot=s.name,duration_minutes=case when a.status='COMPLETED' then a.duration_minutes else mins end,ends_at=case when a.status='COMPLETED' then a.ends_at else finish end,updated_at=clock_timestamp(),updated_by=p_actor where id=a.id returning * into a;
+if d.id is not null then
+ if s.price_minor is null or s.price_minor<0 then raise exception 'SERVICE_UNAVAILABLE'; end if;
+ delete from public.checkout_items where checkout_draft_id=d.id and type='CUSTOM' and reference_id like 'booking-addon:%';
+ insert into public.checkout_items(organization_id,checkout_draft_id,app_id,type,reference_id,name_snapshot,unit_price_minor,quantity,line_subtotal_minor,discount_amount_minor,line_total_minor,sort_order)
+ select p_org,d.id,'cli-addon-'||replace(gen_random_uuid()::text,'-',''),'CUSTOM','booking-addon:'||addon_id::text,name_snapshot,price_twd,1,price_twd,0,price_twd,row_number() over(order by addon_id)::int from public.booking_appointment_addons where appointment_id=a.id;
+ if (select count(*) from public.checkout_items where checkout_draft_id=d.id and type='SERVICE' and reference_id=s.app_id)<>1 or (select count(*) from public.checkout_items where checkout_draft_id=d.id and type='SERVICE')<>1 then raise exception 'CHECKOUT_ALREADY_OPEN'; end if;
+ select sum(line_total_minor) into total from public.checkout_items where checkout_draft_id=d.id;
+ update public.checkout_drafts set subtotal_minor=total,total_minor=total,discount_total_minor=0,updated_at=clock_timestamp() where id=d.id;
+end if;
 newrow:=jsonb_build_object('service_id',s.id,'service_name',s.name,'duration_minutes',a.duration_minutes,'ends_at',a.ends_at,'updated_at',a.updated_at,'addons',(select coalesce(jsonb_agg(to_jsonb(x) order by x.addon_id),'[]'::jsonb) from public.booking_appointment_addons x where x.appointment_id=a.id));
 insert into public.booking_service_adjustment_history(appointment_id,organization_id,actor_staff_id,request_id,before_snapshot,after_snapshot,reason) values(a.id,p_org,p_actor,p_request,oldrow,newrow,coalesce(p_reason,''));
 return newrow;
