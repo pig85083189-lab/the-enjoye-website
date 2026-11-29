@@ -480,10 +480,6 @@ export function StaffWorkspacePage({
           <h1 className="text-xl font-semibold tracking-tight text-text sm:text-2xl">
             員工
           </h1>
-          <p className="text-sm text-secondary-text">管理團隊成員、排班與休假</p>
-          {contextLabel ? (
-            <p className="text-[12px] text-secondary-text/80">{contextLabel}</p>
-          ) : null}
           {notice ? (
             <p className="text-[13px] text-primary" data-staff-create-success role="status">
               {notice}
