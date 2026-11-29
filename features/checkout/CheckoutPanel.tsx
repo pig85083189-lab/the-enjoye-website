@@ -336,7 +336,7 @@ export function CheckoutPanel({
     onCompleted?.(p.transactionId);
   }
   const bookedAddonLines = liveDraft?.items.filter(x=>x.type==="CUSTOM" && x.referenceId?.startsWith("booking-addon:")) ?? [];
-  const bookedAddonTotal = bookedAddonLines.reduce((sum,x)=>sum+x.lineTotalMinor,0);
+  const bookedAddonTotal = bookedAddonLines.reduce((sum,x)=>sum+x.lineTotal,0);
   const [addonTender,setAddonTender]=useState<"CASH"|"CARD"|"TRANSFER"|"STORED_VALUE"|"MIXED">("CASH");
   const [addonWalletAmount,setAddonWalletAmount]=useState("");
   async function redeemSelectedRemotePackage() {
