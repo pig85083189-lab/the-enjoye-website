@@ -90,10 +90,12 @@ export async function POST(request: Request) {
   const booking = createServiceRoleClient();
   if (!booking) return fail(503,"預約資料庫未設定");
   const {data:bookingRows,error:bookingError} = await booking.from("appointments")
-    .select("id,organization_id,location_id,customer_id,service_id")
+    .select("id,organization_id,location_id,customer_id,service_id,status")
     .eq("app_id",input.appointmentAppId).limit(2);
   if (bookingError || bookingRows?.length !== 1) return fail(409,"找不到對應的預約");
   const booked = bookingRows[0]!;
+  if (["CANCELLED","NO_SHOW","DRAFT"].includes(booked.status)) return fail(409,"此預約無法結帳");
+  const {data:bookingService,error:bookingServiceError}=await booking.from("services").select("app_id").eq("organization_id",booked.organization_id).eq("id",booked.service_id).single();
   const [{data:bookingOrgs,error:bookingOrgError},{data:bookingLocations,error:bookingLocError},
     {data:customerLinks,error:customerLinkError}] = await Promise.all([
     booking.from("organizations").select("app_id").eq("id",booked.organization_id).limit(1),
@@ -110,7 +112,7 @@ export async function POST(request: Request) {
   if (bookingOrgError || bookingLocError || customerLinkError || draftLocationError || financeLocationError ||
       bookingOrgs?.[0]?.app_id !== organizationId ||
       !bookingLocations?.[0]?.app_id || bookingLocations[0]!.app_id !== financeLocations?.[0]?.app_id ||
-      customerLinks?.length !== 1 || booked.service_id !== service.id)
+      customerLinks?.length !== 1 || bookingServiceError || !bookingService?.app_id || bookingService.app_id !== service.app_id)
     return fail(409,"預約與套票核銷資料不符");
   // The legacy zero-value redemption must never silently waive booked add-ons.
   const {data:bookedAddons,error:addonError}=await booking.from("booking_appointment_addons")
