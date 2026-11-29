@@ -184,6 +184,9 @@ export async function POST(request: Request) {
         ? await booking.from("checkout_payments").select("method, amount_minor").eq("checkout_draft_id", draft.data.id)
         : { data: null, error: draft.error };
       if (draft.error || payments.error || !draft.data?.id) {
+        if (process.env.ONSITE_SERVICE_ADJUSTMENT_PHASE2_ENABLED === "true") {
+          return fail(409, "無法確認最新付款資料，請重新開啟結帳");
+        }
         const bundle = await proxyRpc(COMMERCE_SETTLE_RPC, {
           p_checkout_app_id: draftId,
           p_expected_updated_at: expectedUpdatedAt,
