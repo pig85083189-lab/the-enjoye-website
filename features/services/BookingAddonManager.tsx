@@ -1,19 +1,26 @@
 "use client";
 import {useEffect,useState} from "react";
-type Addon={id?:string;name:string;description:string;price_twd:number;duration_minutes:number;is_active:boolean};
+type Addon={id?:string;image_url?:string|null;name:string;description:string;price_twd:number;duration_minutes:number;is_active:boolean};
 const blank=():Addon=>({name:"",description:"",price_twd:0,duration_minutes:0,is_active:false});
 export function BookingAddonManager(){
  const [rows,setRows]=useState<Addon[]>([]),[draft,setDraft]=useState<Addon|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
  async function load(){try{const r=await fetch("/api/staff/booking-addons",{cache:"no-store"});const j=await r.json();if(!r.ok||!Array.isArray(j.addons))throw Error();setRows(j.addons)}catch{setMessage("加購資料暫時無法讀取")}}
  useEffect(()=>{void load()},[]);
+ async function upload(file:File){
+ if(!draft||busy)return;
+ if(file.size>3500000||!["image/jpeg","image/png","image/webp"].includes(file.type)){setMessage("請使用 3.5 MB 以內的 JPG、PNG 或 WebP");return;}
+ setBusy(true);setMessage("");
+ try{const form=new FormData();form.append("image",file);const r=await fetch("/api/staff/booking-addons/image",{method:"POST",body:form});const j=await r.json();if(!r.ok||typeof j.url!=="string")throw Error();setDraft(old=>old?{...old,image_url:j.url}:old);setMessage("圖片已上傳，請按儲存");}catch{setMessage("圖片上傳失敗")}finally{setBusy(false)}
+ }
  async function save(){if(!draft||busy)return;setBusy(true);setMessage("");try{const r=await fetch("/api/staff/booking-addons",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(draft)});if(!r.ok)throw Error();setDraft(null);await load();setMessage("已儲存")}catch{setMessage("儲存失敗，請確認欄位後重試")}finally{setBusy(false)}}
  return <section className="space-y-3 rounded-2xl border border-border bg-surface p-4">
- <div className="flex items-center justify-between"><h2 className="font-semibold">加購項目</h2><button type="button" className="rounded-full bg-primary px-4 py-2 text-white" onClick={()=>setDraft(blank())}>＋ 新增加購</button></div>
+ <div className="flex items-center justify-between"><h2 className="font-semibold">加購項目</h2><button type="button" className="rounded-full bg-primary px-4 py-2 text-white" disabled={busy} onClick={()=>setDraft(blank())}>＋ 新增加購</button></div>
  <p className="text-sm text-secondary-text">目前為管理設定階段，尚未開放會員線上加購。</p>
  {message&&<p role="status">{message}</p>}
- {rows.map(a=><div key={a.id} className="flex items-center justify-between gap-3 rounded-xl border border-border p-3"><div><strong>{a.name}</strong><p className="text-sm text-secondary-text">NT$ {a.price_twd} · {a.duration_minutes} 分鐘 · {a.is_active?"販售中":"已停售"}</p></div><button type="button" onClick={()=>setDraft({...a})}>編輯</button></div>)}
+ {rows.map(a=><div key={a.id} className="flex items-center justify-between gap-3 rounded-xl border border-border p-3"><div className="flex items-center gap-3">{a.image_url&&<img src={a.image_url} alt="" className="h-16 w-16 rounded-lg object-cover"/>}<div><strong>{a.name}</strong><p className="text-sm text-secondary-text">NT$ {a.price_twd} · {a.duration_minutes} 分鐘 · {a.is_active?"販售中":"已停售"}</p></div></div><button type="button" disabled={busy} onClick={()=>setDraft({...a})}>編輯</button></div>)}
  {!rows.length&&<p className="text-sm text-secondary-text">尚無加購項目</p>}
  {draft&&<form className="space-y-3 border-t border-border pt-3" onSubmit={e=>{e.preventDefault();void save()}}>
+ <div className="space-y-2"><p className="font-medium">加購圖片（選填）</p>{draft.image_url&&<img src={draft.image_url} alt="加購圖片預覽" className="h-40 w-40 rounded-xl object-cover"/>}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)void upload(file)}}/>{draft.image_url&&<button type="button" disabled={busy} onClick={()=>setDraft({...draft,image_url:null})}>移除圖片</button>}<p className="text-xs text-secondary-text">JPG、PNG、WebP，最大 3.5 MB，建議正方形。</p></div>
  <label className="block">名稱<input required maxLength={120} className="block w-full rounded-lg border border-border p-2" value={draft.name} onChange={e=>setDraft({...draft,name:e.target.value})}/></label>
  <label className="block">介紹<textarea maxLength={2000} className="block w-full rounded-lg border border-border p-2" value={draft.description} onChange={e=>setDraft({...draft,description:e.target.value})}/></label>
  <label className="block">加購價格（NT$）<input type="number" required min={0} max={1000000} className="block w-full rounded-lg border border-border p-2" value={draft.price_twd} onChange={e=>setDraft({...draft,price_twd:Number(e.target.value)})}/></label>
