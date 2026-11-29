@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   AlertCircle,
   CalendarX,
@@ -138,6 +138,13 @@ export function AppointmentQuickView({
   const startHm = display.time.split("–")[0] ?? display.time;
   const [tab, setTab] = useState<"info" | "customer">("info");
 
+  const [addonState,setAddonState]=useState<{id:string;rows:{addon_id:string;name_snapshot:string;price_twd:number;duration_minutes:number}[]}|null>(null);
+  useEffect(()=>{
+    const controller=new AbortController();
+    fetch("/api/staff/appointment-addons?"+new URLSearchParams({appointmentId:item.id}),{cache:"no-store",credentials:"same-origin",signal:controller.signal}).then(async r=>r.ok?await r.json():null).then(d=>{if(!controller.signal.aborted&&Array.isArray(d?.addons))setAddonState({id:item.id,rows:d.addons});}).catch(()=>{});
+    return ()=>controller.abort();
+  },[item.id]);
+  const addons=addonState?.id===item.id?addonState.rows:[];
   const infoRows = [
     {
       icon: Clock3,
@@ -281,6 +288,7 @@ export function AppointmentQuickView({
                 })}
               </div>
 
+              {addons.length>0&&<section className="mt-3.5 rounded-2xl bg-[#FAF7F5] px-3.5 py-3"><p className="text-[13px] font-semibold text-text">預約加購項目</p>{addons.map(a=><div key={a.addon_id} className="mt-2 text-[13px] text-text">{a.name_snapshot}<p className="text-secondary-text">NT$ {a.price_twd} · +{a.duration_minutes} 分鐘</p></div>)}<p className="mt-2 text-[13px] font-medium">加購合計 NT$ {addons.reduce((n,a)=>n+a.price_twd,0)}</p></section>}
               <section className="mt-3.5">
                 <p className="text-[13px] font-semibold text-text">上次服務</p>
                 {lastService ? (
