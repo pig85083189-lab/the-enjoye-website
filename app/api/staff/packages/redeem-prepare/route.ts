@@ -1,3 +1,4 @@
+import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { NextResponse } from "next/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { getAuthenticatedStaffMembership, getServerStaffAuthUser } from "@/lib/staff-auth/server";
@@ -16,7 +17,7 @@ export async function POST(request:Request) {
   try {const value:unknown=await request.json();if(!value||typeof value!=="object"||Array.isArray(value))return fail(400,"資料格式不正確");body=value as Record<string,unknown>;}
   catch{return fail(400,"資料格式不正確");}
   const allowed=["organizationId","locationId","customerId","customerPackageAppId","serviceAppId","checkoutAppId"];
-  if(Object.keys(body).some(k=>!allowed.includes(k))||allowed.some(k=>!valid(body[k])) ||
+  if(Object.keys(body).some(k=>!allowed.includes(k)&&!["appointmentAppId","addonPayments"].includes(k))||allowed.some(k=>!valid(body[k])) ||
      !/^redemption:[a-zA-Z0-9_-]{12,90}$/.test(body.checkoutAppId as string))return fail(400,"核銷資料不完整");
   const organizationId=body.organizationId as string;
   const identity=await getAuthenticatedStaffMembership({organizationId});
@@ -47,11 +48,31 @@ export async function POST(request:Request) {
     if(links?.length===1)customerDbId=links[0]!.finance_booking_customer_id;
   }
   if(!customerDbId||packages[0]!.customer_id!==customerDbId)return fail(409,"套票與顧客不符");
-  const {data,error}=await db.rpc("finance_prepare_package_redemption_checkout",{
+  let addonArgs: Record<string,unknown> | null=null;
+  if(body.addonPayments!==undefined){
+    if(process.env.BOOKING_ADDON_PACKAGE_ENABLED!=="true")return fail(503,"套票加購付款尚未開放");
+    if(!valid(body.appointmentAppId)||!Array.isArray(body.addonPayments)||body.addonPayments.length<1||body.addonPayments.length>10)return fail(400,"加購付款資料無效");
+    const booking=createServiceRoleClient();
+    if(!booking)return fail(503,"預約資料庫未設定");
+    const {data:apt,error:aptError}=await booking.from("appointments").select("id,organization_id,location_id,customer_id,service_id,status").eq("app_id",body.appointmentAppId).limit(2);
+    if(aptError||apt?.length!==1||["CANCELLED","NO_SHOW","DRAFT"].includes(apt[0]!.status))return fail(409,"預約無效");
+    const a=apt[0]!;
+    const [org,loc,svc,link,addons]=await Promise.all([
+      booking.from("organizations").select("app_id").eq("id",a.organization_id).single(),
+      booking.from("locations").select("app_id").eq("id",a.location_id).single(),
+      booking.from("services").select("app_id").eq("id",a.service_id).single(),
+      db.from("booking_source_customer_links").select("finance_booking_customer_id").eq("organization_id",orgDbId).eq("source_customer_key",a.customer_id).eq("status","ACTIVE").is("revoked_at",null).limit(2),
+      booking.from("booking_appointment_addons").select("addon_id,name_snapshot,price_twd").eq("appointment_id",a.id).limit(21),
+    ]);
+    if([org,loc,svc,link,addons].some(x=>x.error)||org.data?.app_id!==organizationId||loc.data?.app_id!==body.locationId||svc.data?.app_id!==body.serviceAppId||link.data?.length!==1||link.data[0]?.finance_booking_customer_id!==customerDbId||!addons.data?.length||addons.data.length>20)return fail(409,"預約加購身分或明細不符");
+    addonArgs={p_addons:addons.data.map(x=>({id:x.addon_id,name:x.name_snapshot,price:x.price_twd})),p_payments:body.addonPayments};
+  }
+  const {data,error}=await db.rpc(addonArgs?"finance_prepare_package_addon_checkout":"finance_prepare_package_redemption_checkout",{
     p_actor_auth_user_id:actor.id,p_checkout_app_id:body.checkoutAppId,
     p_organization_app_id:organizationId,p_location_app_id:body.locationId,
     p_finance_customer_id:customerDbId,p_customer_package_id:packages[0]!.id,
     p_service_id:services[0]!.id,
+    ...(addonArgs??{}),
   });
   if(error){console.error("[package-redemption] prepare rejected",{code:error.code});return fail(error.code==="PGRST202"?503:409,"核銷結帳單無法建立，請稍後重試");}
   return NextResponse.json({draft:data},{headers});
