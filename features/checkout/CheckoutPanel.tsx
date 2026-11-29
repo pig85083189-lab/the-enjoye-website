@@ -337,7 +337,8 @@ export function CheckoutPanel({
   }
   const bookedAddonLines = liveDraft?.items.filter(x=>x.type==="CUSTOM" && x.referenceId?.startsWith("booking-addon:")) ?? [];
   const bookedAddonTotal = bookedAddonLines.reduce((sum,x)=>sum+x.lineTotalMinor,0);
-  const [addonTender,setAddonTender]=useState<"CASH"|"CARD"|"TRANSFER">("CASH");
+  const [addonTender,setAddonTender]=useState<"CASH"|"CARD"|"TRANSFER"|"STORED_VALUE"|"MIXED">("CASH");
+  const [addonWalletAmount,setAddonWalletAmount]=useState("");
   async function redeemSelectedRemotePackage() {
     if (!commerceRemoteWrite || !liveDraft || !selectedRemotePackageId ||
         !primaryServiceAppId || !checkoutCustomerId || submitting) return;
@@ -347,6 +348,9 @@ export function CheckoutPanel({
       setError("套票核銷只支援單一指定療程，請先移除其他商品及折扣");
       return;
     }
+    const walletPart=Number(addonWalletAmount);
+    if(bookedAddonTotal>0 && addonTender==="MIXED" && (!Number.isSafeInteger(walletPart)||walletPart<=0||walletPart>=bookedAddonTotal)){setError("請輸入有效的儲值金付款金額");return;}
+    const addonPayments=addonTender==="MIXED"?[{method:"STORED_VALUE",amount:walletPart},{method:"CASH",amount:bookedAddonTotal-walletPart}]:[{method:addonTender,amount:bookedAddonTotal}];
     if(bookedAddonTotal>0 && selectedVouchers.length){setError("套票加購暫不支援同時核銷票券");return;}
     // Redemption creates its own finance draft. Payments on the
     // existing appointment draft are not sent, altered, or charged here.
@@ -380,7 +384,7 @@ export function CheckoutPanel({
         organizationId,locationId:liveDraft.locationId,customerId:checkoutCustomerId,
         customerPackageAppId:selectedRemotePackageId,serviceAppId:primaryServiceAppId,
         checkoutAppId,
-        ...(bookedAddonTotal>0?{appointmentAppId:item.appointmentId,addonPayments:[{method:addonTender,amount:bookedAddonTotal}]}:{}),
+        ...(bookedAddonTotal>0?{appointmentAppId:item.appointmentId,addonPayments}:{}),
       });
       const draft = prepared.draft && typeof prepared.draft === "object"
         ? prepared.draft as Record<string,unknown> : null;
@@ -1398,7 +1402,7 @@ export function CheckoutPanel({
             </Link>
           ) : selectedRemotePackageId && commerceRemoteWrite ? (
             <div className="space-y-2">
-              {bookedAddonTotal>0 && <div className="space-y-2"><p>加購應收：{formatTwd(bookedAddonTotal)}</p><label>加購付款方式 <select disabled={submitting || Boolean(redemptionRequestId)} value={addonTender} onChange={e=>setAddonTender(e.target.value as typeof addonTender)}><option value="CASH">現金</option><option value="CARD">刷卡</option><option value="TRANSFER">轉帳</option></select></label></div>}
+              {bookedAddonTotal>0 && <div className="space-y-2"><p>加購應收：{formatTwd(bookedAddonTotal)}</p><label>加購付款方式 <select disabled={submitting || Boolean(redemptionRequestId)} value={addonTender} onChange={e=>setAddonTender(e.target.value as typeof addonTender)}><option value="CASH">現金</option><option value="CARD">刷卡</option><option value="TRANSFER">轉帳</option><option value="STORED_VALUE">儲值金</option><option value="MIXED">儲值金＋現金</option></select></label>{addonTender==="MIXED"&&<label>儲值金付款金額（元）<input type="number" min={1} max={bookedAddonTotal-1} step={1} value={addonWalletAmount} disabled={submitting||Boolean(redemptionRequestId)} onChange={e=>setAddonWalletAmount(e.target.value)}/><span>現金：{formatTwd(Math.max(0,bookedAddonTotal-(Number(addonWalletAmount)||0)))}</span></label>}</div>}
             <button type="button" data-checkout-redeem
               disabled={submitting}
               className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
