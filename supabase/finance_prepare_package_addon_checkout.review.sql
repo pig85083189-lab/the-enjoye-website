@@ -6,7 +6,7 @@ if coalesce(nullif(current_setting('request.jwt.claim.role',true),''),nullif(cur
 if jsonb_typeof(p_addons) is distinct from 'array' or jsonb_typeof(p_payments) is distinct from 'array' then raise exception 'invalid input'; end if;
 if jsonb_array_length(p_addons) not between 1 and 20 or jsonb_array_length(p_payments) not between 1 and 10 then raise exception 'invalid count'; end if;
 if exists(select 1 from jsonb_to_recordset(p_addons) x(id uuid,name text,price bigint) where id is null or name is null or length(name) not between 1 and 120 or price is null or price not between 0 and 1000000) or (select count(distinct x.id) from jsonb_to_recordset(p_addons) x(id uuid))<>jsonb_array_length(p_addons) then raise exception 'invalid addons'; end if;
-if exists(select 1 from jsonb_to_recordset(p_payments) x(method text,amount bigint) where method is null or method not in ('CASH','CARD','TRANSFER') or amount is null or amount<=0) then raise exception 'invalid payments'; end if;
+if exists(select 1 from jsonb_to_recordset(p_payments) x(method text,amount bigint) where method is null or method not in ('CASH','CARD','TRANSFER','STORED_VALUE') or amount is null or amount<=0) then raise exception 'invalid payments'; end if;
 select sum(x.price) into total from jsonb_to_recordset(p_addons) x(price bigint);
 select sum(x.amount) into paid from jsonb_to_recordset(p_payments) x(amount bigint);
 if total<=0 or paid is distinct from total then raise exception 'payment mismatch'; end if;
