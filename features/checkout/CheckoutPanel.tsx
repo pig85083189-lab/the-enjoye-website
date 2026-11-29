@@ -335,16 +335,20 @@ export function CheckoutPanel({
     setPendingVoucher(null);
     onCompleted?.(p.transactionId);
   }
+  const bookedAddonLines = liveDraft?.items.filter(x=>x.type==="CUSTOM" && x.referenceId?.startsWith("booking-addon:")) ?? [];
+  const bookedAddonTotal = bookedAddonLines.reduce((sum,x)=>sum+x.lineTotalMinor,0);
+  const [addonTender,setAddonTender]=useState<"CASH"|"CARD"|"TRANSFER">("CASH");
   async function redeemSelectedRemotePackage() {
     if (!commerceRemoteWrite || !liveDraft || !selectedRemotePackageId ||
         !primaryServiceAppId || !checkoutCustomerId || submitting) return;
-    if (liveDraft.items.length !== 1 || liveDraft.items[0]?.type !== "SERVICE" ||
+    if (liveDraft.items.length !== 1+bookedAddonLines.length || liveDraft.items[0]?.type !== "SERVICE" ||
         liveDraft.items[0]?.quantity !== 1 ||
         liveDraft.discounts.length !== 0) {
       setError("套票核銷只支援單一指定療程，請先移除其他商品及折扣");
       return;
     }
-    // Redemption creates its own zero-payment finance draft. Payments on the
+    if(bookedAddonTotal>0 && selectedVouchers.length){setError("套票加購暫不支援同時核銷票券");return;}
+    // Redemption creates its own finance draft. Payments on the
     // existing appointment draft are not sent, altered, or charged here.
     setSubmitting(true);
     setError("");
@@ -376,6 +380,7 @@ export function CheckoutPanel({
         organizationId,locationId:liveDraft.locationId,customerId:checkoutCustomerId,
         customerPackageAppId:selectedRemotePackageId,serviceAppId:primaryServiceAppId,
         checkoutAppId,
+        ...(bookedAddonTotal>0?{appointmentAppId:item.appointmentId,addonPayments:[{method:addonTender,amount:bookedAddonTotal}]}:{}),
       });
       const draft = prepared.draft && typeof prepared.draft === "object"
         ? prepared.draft as Record<string,unknown> : null;
@@ -1392,12 +1397,14 @@ export function CheckoutPanel({
               已結帳 {formatTwd(total)}
             </Link>
           ) : selectedRemotePackageId && commerceRemoteWrite ? (
+            <div className="space-y-2">
+              {bookedAddonTotal>0 && <div className="space-y-2"><p>加購應收：{formatTwd(bookedAddonTotal)}</p><label>加購付款方式 <select disabled={submitting || Boolean(redemptionRequestId)} value={addonTender} onChange={e=>setAddonTender(e.target.value as typeof addonTender)}><option value="CASH">現金</option><option value="CARD">刷卡</option><option value="TRANSFER">轉帳</option></select></label></div>}
             <button type="button" data-checkout-redeem
               disabled={submitting}
               className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => { void redeemSelectedRemotePackage(); }}>
-              {submitting ? "正在確認核銷…" : "確認使用 1 堂套票"}
-            </button>
+              {submitting ? "正在確認核銷…" : bookedAddonTotal>0 ? "確認扣 1 堂並收取加購費用" : "確認使用 1 堂套票"}
+            </button></div>
           ) : (
             <button
               type="button"
