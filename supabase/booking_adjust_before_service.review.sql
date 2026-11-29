@@ -10,7 +10,7 @@ select o.app_id,l.app_id into org,loc from public.organizations o join public.lo
 if not exists(select 1 from public.staff_auth_memberships m join public.staff_auth_membership_locations ml on ml.membership_id=m.id where m.organization_id=org and ml.location_id=loc and m.user_id=p_actor and m.is_active and (m.role in ('OWNER','MANAGER','ADMIN') or (m.role='STAFF' and m.user_id=a.staff_id))) then raise exception 'FORBIDDEN'; end if;
 select * into prior from public.booking_service_adjustment_history where appointment_id=a.id and request_id=p_request;
 if found then
- if prior.actor_staff_id<>p_actor or prior.after_snapshot->>'service_id'<>p_service::text or (select array_agg(x order by x) from unnest(p_addons) x) is distinct from (select array_agg((x->>'addon_id')::uuid order by (x->>'addon_id')::uuid) from jsonb_array_elements(prior.after_snapshot->'addons') x) then raise exception 'REQUEST_REUSED'; end if;
+ if prior.reason<>coalesce(p_reason,'') or prior.actor_staff_id<>p_actor or prior.after_snapshot->>'service_id'<>p_service::text or (select array_agg(x order by x) from unnest(p_addons) x) is distinct from (select array_agg((x->>'addon_id')::uuid order by (x->>'addon_id')::uuid) from jsonb_array_elements(prior.after_snapshot->'addons') x) then raise exception 'REQUEST_REUSED'; end if;
  return prior.after_snapshot;
 end if;
 if a.updated_at is distinct from p_version or a.status not in ('BOOKED','CONFIRMED','ARRIVED','IN_SERVICE','COMPLETED') then raise exception 'STALE_OR_LOCKED'; end if;
@@ -20,7 +20,9 @@ if d.id is not null then
  if current_setting('app.onsite_checkout_repricing_verified',true) is distinct from 'on' then raise exception 'CHECKOUT_ALREADY_OPEN'; end if;
  if a.status<>'COMPLETED' or d.status<>'OPEN' or (select count(*) from public.checkout_drafts where appointment_id=a.id)<>1 or (d.package_redemption is not null and d.package_redemption <> 'null'::jsonb) or exists(select 1 from public.checkout_payments where checkout_draft_id=d.id) or exists(select 1 from public.checkout_discounts where checkout_draft_id=d.id) or exists(select 1 from public.stored_value_debit_receipts where organization_id=p_org and checkout_app_id=d.app_id) or exists(select 1 from public.checkout_items where checkout_draft_id=d.id and (discount_amount_minor<>0 or quantity<>1 or not (type='SERVICE' or (type='CUSTOM' and reference_id like 'booking-addon:%')))) then raise exception 'CHECKOUT_ALREADY_OPEN'; end if;
 end if;
-if (a.status in ('IN_SERVICE','COMPLETED') or exists(select 1 from public.treatments where appointment_id=a.id)) and p_service<>a.service_id then raise exception 'SERVICE_ALREADY_STARTED'; end if;
+-- Existing treatment content must not be relabelled as another service.
+perform 1 from public.treatments where appointment_id=a.id and organization_id=p_org order by id for update;
+if p_service<>a.service_id and (a.status in ('IN_SERVICE','COMPLETED') or exists(select 1 from public.treatments where appointment_id=a.id)) then raise exception 'SERVICE_ALREADY_STARTED'; end if;
 perform pg_advisory_xact_lock(hashtextextended(p_org::text||':'||loc||':'||a.staff_id,0));
 select * into s from public.services where id=p_service and organization_id=p_org and is_active for share;
 if not found or not exists(select 1 from public.booking_staff_service_qualifications q where q.organization_id=p_org and q.location_id=loc and q.staff_id=a.staff_id and q.service_id=p_service) then raise exception 'SERVICE_UNAVAILABLE'; end if;
