@@ -15,6 +15,7 @@ if found then
 end if;
 if a.updated_at is distinct from p_version or a.status not in ('BOOKED','CONFIRMED','ARRIVED','IN_SERVICE','COMPLETED') then raise exception 'STALE_OR_LOCKED'; end if;
 select * into d from public.checkout_drafts where appointment_id=a.id and organization_id=p_org order by created_at limit 1 for update;
+if d.id is null then raise exception 'CHECKOUT_NOT_OPEN'; end if;
 if d.id is not null then
  -- Keep cross-database checkout editing disabled until finance-side fencing is installed.
  if current_setting('app.onsite_checkout_repricing_verified',true) is distinct from 'on' then raise exception 'CHECKOUT_ALREADY_OPEN'; end if;
@@ -51,7 +52,8 @@ if d.id is not null then
  delete from public.checkout_items where checkout_draft_id=d.id and type='CUSTOM' and reference_id like 'booking-addon:%';
  insert into public.checkout_items(organization_id,checkout_draft_id,app_id,type,reference_id,name_snapshot,unit_price_minor,quantity,line_subtotal_minor,discount_amount_minor,line_total_minor,sort_order)
  select p_org,d.id,'cli-addon-'||replace(gen_random_uuid()::text,'-',''),'CUSTOM','booking-addon:'||addon_id::text,name_snapshot,price_twd,1,price_twd,0,price_twd,row_number() over(order by addon_id)::int from public.booking_appointment_addons where appointment_id=a.id;
- if (select count(*) from public.checkout_items where checkout_draft_id=d.id and type='SERVICE' and reference_id=s.app_id)<>1 or (select count(*) from public.checkout_items where checkout_draft_id=d.id and type='SERVICE')<>1 then raise exception 'CHECKOUT_ALREADY_OPEN'; end if;
+ if (select count(*) from public.checkout_items where checkout_draft_id=d.id and type='SERVICE')<>1 then raise exception 'CHECKOUT_ALREADY_OPEN'; end if;
+ update public.checkout_items set reference_id=s.app_id,name_snapshot=s.name,unit_price_minor=s.price_minor,line_subtotal_minor=s.price_minor,line_total_minor=s.price_minor where checkout_draft_id=d.id and type='SERVICE';
  select sum(line_total_minor) into total from public.checkout_items where checkout_draft_id=d.id;
  update public.checkout_drafts set subtotal_minor=total,total_minor=total,discount_total_minor=0,updated_at=clock_timestamp() where id=d.id;
 end if;
