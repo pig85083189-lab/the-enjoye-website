@@ -10,6 +10,8 @@ export async function courseCmsAccess() {
  if(auth.membership.organizationId!=="org-the-enjoye")return null;
  const db=createServiceRoleClient();
  if(!db)return null;
+ const configuredUrl=process.env.NEXT_PUBLIC_SUPABASE_URL;
+ if(configuredUrl!=="https://bfzquejrtgqzzarhkiya.supabase.co")return null;
  return {db,organizationId:"62bd49b6-a4c3-4da1-b53e-4746923685f1",userId:auth.membership.authUserId};
 }
 export const COURSE_FIELDS="id,organization_id,service_id,slug,title,category,html,cover_url,seo_title,seo_description,faq,keywords,og_image,canonical_url,noindex,updated_at";
