@@ -18,6 +18,7 @@ export async function GET(){
 export async function POST(request:NextRequest){
  const access=await courseCmsAccess();if(!access)return fail("沒有課程介紹管理權限",403);
  const {db,organizationId,userId}=access;
+ const origin=request.headers.get("origin");if(origin&&origin!==request.nextUrl.origin)return fail("跨站操作不允許",403);
  let body:Record<string,unknown>;try{body=await request.json()}catch{return fail("資料格式不正確")}
  const action=body.action;
  const serviceId=typeof body.serviceId==="string"?body.serviceId:"";
