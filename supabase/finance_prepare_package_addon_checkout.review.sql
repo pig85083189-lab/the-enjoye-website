@@ -10,6 +10,12 @@ if exists(select 1 from jsonb_to_recordset(p_payments) x(method text,amount bigi
 select sum(x.price) into total from jsonb_to_recordset(p_addons) x(price bigint);
 select sum(x.amount) into paid from jsonb_to_recordset(p_payments) x(amount bigint);
 if total<=0 or paid is distinct from total then raise exception 'payment mismatch'; end if;
+perform pg_advisory_xact_lock(hashtextextended('package-addon-prepare:'||p_checkout_app_id,0));
+-- Repeated requests must not mutate a prepared paid draft. Reject rather than
+-- silently accepting a changed cart or tender set.
+if exists(select 1 from public.checkout_drafts where app_id=p_checkout_app_id and total_minor>0) then
+  raise exception 'ADDON_CHECKOUT_ALREADY_PREPARED';
+end if;
 prepared:=public.finance_prepare_package_redemption_checkout(p_actor_auth_user_id,p_checkout_app_id,p_organization_app_id,p_location_app_id,p_finance_customer_id,p_customer_package_id,p_service_id);
 select * into strict d from public.checkout_drafts where app_id=p_checkout_app_id for update;
 for a in select * from jsonb_to_recordset(p_addons) x(id uuid,name text,price bigint) loop
