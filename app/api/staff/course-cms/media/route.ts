@@ -3,8 +3,15 @@ import {randomUUID} from "node:crypto";
 import {courseCmsAccess} from "@/lib/course-cms/access";
 export const runtime="nodejs";
 const bad=(message:string,status=400)=>NextResponse.json({error:message},{status});
+export async function GET(){
+ const access=await courseCmsAccess();if(!access)return bad("沒有媒體管理權限",403);
+ const {data,error}=await access.db.from("course_cms_media").select("id,bucket_path,content_type,alt_text,created_at").eq("organization_id",access.organizationId).order("created_at",{ascending:false}).limit(120);
+ if(error)return bad("媒體資料讀取失敗",500);
+ return NextResponse.json({media:(data||[]).map(item=>({...item,url:access.db.storage.from("course-cms-media").getPublicUrl(item.bucket_path).data.publicUrl}))});
+}
 export async function POST(req:NextRequest){
  const access=await courseCmsAccess();if(!access)return bad("沒有媒體管理權限",403);
+ const origin=req.headers.get("origin");if(origin&&origin!==req.nextUrl.origin)return bad("跨站操作不允許",403);
  const type=req.headers.get("content-type")??"";
  if(!type.startsWith("multipart/form-data"))return bad("請上傳圖片或 MP4");
  let form:FormData;try{form=await req.formData()}catch{return bad("檔案無法讀取")}
