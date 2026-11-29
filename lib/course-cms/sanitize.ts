@@ -26,7 +26,7 @@ export function sanitizeCourseHtml(raw:string){
    }
   },
   transformTags:{
-   "a":(tagName,attribs)=>({tagName,attribs:{...attribs,rel:"noopener noreferrer",target:attribs.target==="_blank"?"_blank":undefined}})
+   "a":(tagName,attribs)=>({tagName,attribs:{...attribs,rel:"noopener noreferrer",...(attribs.target==="_blank"?{target:"_blank"}:{})}})
   },
   exclusiveFilter:(frame)=>{
    if(frame.tag==="iframe")return !/^https:\/\/(www\.)?(youtube\.com\/embed\/|youtube-nocookie\.com\/embed\/)/.test(frame.attribs.src||"");
