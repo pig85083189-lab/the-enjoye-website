@@ -26,8 +26,9 @@ export function assessCheckoutWithdrawal(state: CheckoutWithdrawSnapshot): Check
       state.appointmentId !== state.treatmentAppointmentId ||
       state.appointmentId !== state.checkoutAppointmentId ||
       state.checkoutDraftCount !== 1 ||
-      !Number.isSafeInteger(state.transactionCount) || state.transactionCount! < 0 ||
-      !Number.isSafeInteger(state.paymentRowCount) || state.paymentRowCount! < 0 ||
+      state.transactionCount === null || state.paymentRowCount === null ||
+      !Number.isSafeInteger(state.transactionCount) || state.transactionCount < 0 ||
+      !Number.isSafeInteger(state.paymentRowCount) || state.paymentRowCount < 0 ||
       state.pendingVoucherEffect === null ||
       state.financeEffect === "unknown" ||
       state.paymentExecution === "unknown") {
