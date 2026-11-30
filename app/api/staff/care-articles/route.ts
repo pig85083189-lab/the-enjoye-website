@@ -30,7 +30,8 @@ export async function POST(req:NextRequest){
  const related=b.related_service_id||null;
  if(related){if(typeof related!=="string"||related==="bd4c1822-5375-48b6-a4f4-dd231da10ef2")return fail("關聯課程不正確");const booking=courseBookingCatalog();if(!booking)return fail("課程連線未設定",503);const r=await booking.from("services").select("id").eq("organization_id",COURSE_BOOKING_ORG).eq("id",related).eq("is_active",true).maybeSingle();if(r.error||!r.data)return fail("關聯課程不存在或停售")}
  const sort=typeof b.sort_order==="number"&&Number.isInteger(b.sort_order)&&Math.abs(b.sort_order)<=100000?b.sort_order:0;
- const row={...values,category:values.category||"",keywords:values.keywords||"",organization_id:organizationId,slug:b.slug,title:b.title.trim(),html:b.html,faq,noindex:b.noindex===true,related_service_id:related,sort_order:sort,updated_at:new Date().toISOString()};
+ if(b.display_mode!==undefined&&!["default","full_bleed"].includes(String(b.display_mode)))return fail("版型設定不正確");
+ const row={display_mode:b.display_mode??prior?.display_mode??"default",...values,category:values.category||"",keywords:values.keywords||"",organization_id:organizationId,slug:b.slug,title:b.title.trim(),html:b.html,faq,noindex:b.noindex===true,related_service_id:related,sort_order:sort,updated_at:new Date().toISOString()};
  const q=prior?db.from("care_article_drafts").update(row).eq("id",id).eq("organization_id",organizationId):db.from("care_article_drafts").insert(row);
  const r=await q.select("*").single();if(r.error)return fail("儲存失敗，請檢查網址是否重複",409);return NextResponse.json({draft:r.data});
  }
