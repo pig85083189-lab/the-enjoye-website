@@ -8,7 +8,7 @@ export async function GET(){
  const access=await courseCmsAccess();if(!access)return fail("沒有課程介紹管理權限",403);
  const {db,organizationId}=access;
  const [{data:services,error:serviceError},{data:drafts,error:draftError},{data:published,error:publishError}]=await Promise.all([
-  db.from("services").select("id,app_id,name,category,duration_minutes,price_minor,is_active").eq("organization_id",organizationId).order("name").limit(300),
+  db.from("services").select("id,app_id,name,category,duration_minutes,price_minor,is_active").eq("organization_id",organizationId).neq("id","bd4c1822-5375-48b6-a4f4-dd231da10ef2").order("name").limit(300),
   db.from("course_cms_drafts").select(COURSE_FIELDS).eq("organization_id",organizationId).order("updated_at",{ascending:false}).limit(300),
   db.from("course_cms_publications").select("service_id,published_at,slug").eq("organization_id",organizationId).limit(300)
  ]);
@@ -22,6 +22,7 @@ export async function POST(request:NextRequest){
  let body:Record<string,unknown>;try{body=await request.json()}catch{return fail("資料格式不正確")}
  const action=body.action;
  const serviceId=typeof body.serviceId==="string"?body.serviceId:"";
+ if(serviceId==="bd4c1822-5375-48b6-a4f4-dd231da10ef2")return fail("測試課程不可編輯",404);
  if(!/^[0-9a-f-]{36}$/.test(serviceId))return fail("服務 ID 格式不正確");
  const {data:service,error:se}=await db.from("services").select("id,name,category,is_active").eq("id",serviceId).eq("organization_id",organizationId).maybeSingle();
  if(se||!service)return fail("找不到服務項目",404);
