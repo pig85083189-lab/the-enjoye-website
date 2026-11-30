@@ -41,7 +41,8 @@ export async function POST(request:NextRequest){
   if(canonical&&(!/^https:\/\//.test(canonical)||safelyParsed(canonical)?.origin!=="https://the-enjoye-member.vercel.app"))return fail("Canonical 必須使用會員正式網域");
   for(const field of ["coverUrl","ogImage"] as const){const url=values[field];if(url&&(!/^https:\/\//.test(url)||safelyParsed(url)?.origin!=="https://bfzquejrtgqzzarhkiya.supabase.co"||!safelyParsed(url)?.pathname.startsWith("/storage/v1/object/public/course-cms-media/")))return fail("圖片必須先上傳至課程媒體庫");}
   // Draft HTML remains editable; publication always sanitizes independently.
-  const draft={organization_id:organizationId,service_id:serviceId,slug,title:(title as string).trim(),category:values.category??service.category??"",html,cover_url:values.coverUrl,seo_title:values.seoTitle,seo_description:values.seoDescription,keywords:values.keywords??"",og_image:values.ogImage,canonical_url:canonical,noindex:body.noindex===true,faq,updated_at:new Date().toISOString()};
+  if(body.display_mode!==undefined&&!["default","full_bleed"].includes(String(body.display_mode)))return fail("版型設定不正確");
+  const draft={display_mode:body.display_mode??prior?.display_mode??"default",organization_id:organizationId,service_id:serviceId,slug,title:(title as string).trim(),category:values.category??service.category??"",html,cover_url:values.coverUrl,seo_title:values.seoTitle,seo_description:values.seoDescription,keywords:values.keywords??"",og_image:values.ogImage,canonical_url:canonical,noindex:body.noindex===true,faq,updated_at:new Date().toISOString()};
   const {data,error}=await db.from("course_cms_drafts").upsert(draft,{onConflict:"organization_id,service_id"}).select(COURSE_FIELDS).single();
   if(error||!data)return fail("草稿儲存失敗，網址可能已被使用",409);
   const {error:versionError}=await db.from("course_cms_versions").insert({draft_id:data.id,organization_id:organizationId,editor_auth_user_id:userId??null,snapshot:data});
@@ -62,7 +63,7 @@ export async function POST(request:NextRequest){
   // Reserved historic slugs must not be reused for a different course.
   const {data:oldRedirect}=await db.from("course_cms_redirects").select("new_slug").eq("organization_id",organizationId).eq("old_slug",prior.slug).maybeSingle();
   if(oldRedirect&&oldRedirect.new_slug!==prior.slug)return fail("此網址曾經轉址，請使用其他網址",409);
-  const publication={draft_id:prior.id,organization_id:organizationId,service_id:serviceId,slug:prior.slug,title:prior.title,category:prior.category,sanitized_html:clean,cover_url:prior.cover_url,seo_title:prior.seo_title,seo_description:prior.seo_description,faq:prior.faq,keywords:prior.keywords,og_image:prior.og_image,canonical_url:prior.canonical_url,noindex:prior.noindex,published_at:new Date().toISOString()};
+  const publication={display_mode:prior.display_mode,draft_id:prior.id,organization_id:organizationId,service_id:serviceId,slug:prior.slug,title:prior.title,category:prior.category,sanitized_html:clean,cover_url:prior.cover_url,seo_title:prior.seo_title,seo_description:prior.seo_description,faq:prior.faq,keywords:prior.keywords,og_image:prior.og_image,canonical_url:prior.canonical_url,noindex:prior.noindex,published_at:new Date().toISOString()};
   const {error}=await db.from("course_cms_publications").upsert(publication,{onConflict:"draft_id"});
   if(error)return fail("發布失敗，請檢查網址是否重複",409);
   if(existing&&existing.slug!==prior.slug){
