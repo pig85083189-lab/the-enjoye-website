@@ -1,12 +1,13 @@
 import {NextRequest,NextResponse} from "next/server";
-import {courseCmsAccess,COURSE_FIELDS} from "@/lib/course-cms/access";
+import {courseBookingCatalog,COURSE_BOOKING_ORG,courseCmsAccess,COURSE_FIELDS} from "@/lib/course-cms/access";
 export const dynamic="force-dynamic";
 const deny=(message:string,status=400)=>NextResponse.json({error:message},{status});
 async function scoped(req:NextRequest){
  const access=await courseCmsAccess();if(!access)return null;
  const serviceId=req.nextUrl.searchParams.get("serviceId");
  if(!serviceId||!/^[0-9a-f-]{36}$/.test(serviceId))return null;
- const {data:service,error}=await access.db.from("services").select("id").eq("id",serviceId).eq("organization_id",access.organizationId).maybeSingle();
+ const booking=courseBookingCatalog();if(!booking)return null;
+ const {data:service,error}=await booking.from("services").select("id").eq("id",serviceId).eq("organization_id",COURSE_BOOKING_ORG).maybeSingle();
  if(error||!service)return null;
  return {...access,serviceId};
 }
