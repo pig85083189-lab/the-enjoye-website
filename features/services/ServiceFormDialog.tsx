@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { ServiceCoverEditor } from "./ServiceCoverEditor";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import {
@@ -288,6 +289,8 @@ export function ServiceFormDialog({
               </label>
             </div>
           ) : null}
+
+          {step === 1 && mode === "edit" && serviceId ? <ServiceCoverEditor key={serviceId} serviceId={serviceId}/> : null}
 
           {step === 2 ? (
             <div className="space-y-4">
