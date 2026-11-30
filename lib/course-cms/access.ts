@@ -21,8 +21,8 @@ export function courseBookingCatalog(){
  return createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}});
 }
 export const COURSE_BOOKING_ORG="f59c48df-68d1-4718-822c-f03e21aa5d9d";
-export const COURSE_FIELDS="id,organization_id,service_id,slug,title,category,html,cover_url,seo_title,seo_description,faq,keywords,og_image,canonical_url,noindex,updated_at";
-export const PUBLISHED_FIELDS="draft_id,organization_id,service_id,slug,title,category,sanitized_html,cover_url,seo_title,seo_description,faq,keywords,og_image,canonical_url,noindex,published_at";
+export const COURSE_FIELDS="id,organization_id,service_id,slug,title,category,html,cover_url,seo_title,seo_description,faq,keywords,og_image,canonical_url,noindex,display_mode,updated_at";
+export const PUBLISHED_FIELDS="draft_id,organization_id,service_id,slug,title,category,sanitized_html,cover_url,seo_title,seo_description,faq,keywords,og_image,canonical_url,noindex,display_mode,published_at";
 export function validSlug(value:unknown){return typeof value==="string"&&/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)&&value.length<=120;}
 export function validString(value:unknown,max=500){return typeof value==="string"&&value.length<=max?value:null;}
 export function faqList(value:unknown){
