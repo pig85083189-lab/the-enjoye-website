@@ -14,6 +14,13 @@ export async function courseCmsAccess() {
  const db=createClient(configuredUrl,key,{auth:{persistSession:false,autoRefreshToken:false}});
  return {db,organizationId:"62bd49b6-a4c3-4da1-b53e-4746923685f1",userId:auth.membership.authUserId};
 }
+export function courseBookingCatalog(){
+ const url=process.env.COURSE_CMS_BOOKING_SUPABASE_URL;
+ const key=process.env.COURSE_CMS_BOOKING_SUPABASE_SERVICE_ROLE_KEY;
+ if(url!=="https://knccefcxncglgpmvgqlp.supabase.co"||!key)return null;
+ return createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}});
+}
+export const COURSE_BOOKING_ORG="f59c48df-68d1-4718-822c-f03e21aa5d9d";
 export const COURSE_FIELDS="id,organization_id,service_id,slug,title,category,html,cover_url,seo_title,seo_description,faq,keywords,og_image,canonical_url,noindex,updated_at";
 export const PUBLISHED_FIELDS="draft_id,organization_id,service_id,slug,title,category,sanitized_html,cover_url,seo_title,seo_description,faq,keywords,og_image,canonical_url,noindex,published_at";
 export function validSlug(value:unknown){return typeof value==="string"&&/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)&&value.length<=120;}
