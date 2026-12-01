@@ -1,4 +1,5 @@
 "use client";
+import ServiceHoursSettings from "./ServiceHoursSettings";
 import { useCallback,useEffect,useRef,useState } from "react";
 import { ImagePlus,MessageCircle,Search,Send,RefreshCw,CheckCircle2 } from "lucide-react";
 
@@ -160,6 +161,7 @@ export default function StaffConsultationCenter(){
  return <div className="space-y-5">
   <div className="flex flex-wrap justify-between gap-3 items-center"><div><p className="text-xs tracking-widest text-secondary-text">THE ENJOYE · CUSTOMER CARE</p><h1 className="mt-1 text-2xl font-semibold text-text">即時美容諮詢</h1><p className="mt-1 text-sm text-secondary-text">僅顯示目前帳號獲授權的會員對話</p></div>
    <button type="button" onClick={()=>void loadThreads()} className="rounded-xl border border-border bg-surface px-3 py-2 text-sm flex items-center gap-2"><RefreshCw size={15}/>更新</button></div>
+  {manager&&<ServiceHoursSettings/>}
   <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
    {[["待回覆",stats.pending],["進行中",stats.active],["未讀訊息",stats.unread],["今日已完成",stats.completedToday]].map(([label,value])=><div key={label} className="rounded-2xl border border-border bg-surface px-4 py-4"><p className="text-xs text-secondary-text">{label}</p><p className="mt-2 text-2xl font-semibold text-text">{value}</p></div>)}
   </div>
