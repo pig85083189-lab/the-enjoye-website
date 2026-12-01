@@ -1,4 +1,6 @@
 import { GET as readStoredValueBalance } from "@/app/api/staff/stored-value/balance/route";
+import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
+import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
 import { NextResponse } from "next/server";
 import { CONSULTATION_ORG,staffConsultationContext,staffConversation } from "@/lib/live-consultation/server";
 
@@ -43,10 +45,20 @@ export async function GET(_request:Request,{params}:Params){
   ctx.db.from("member_treatment_mirrors").select("completed_at,service_name,status")
    .eq("organization_id",CONSULTATION_ORG).eq("customer_id",verified.customer_id)
    .order("completed_at",{ascending:false}).limit(5),
-  ctx.db.from("customer_packages").select("name_snapshot,session_count_snapshot,status")
+  ctx.db.from("customer_packages").select("id,name_snapshot,session_count_snapshot,status,expires_at")
    .eq("organization_id",CONSULTATION_ORG).eq("customer_id",verified.customer_id)
    .order("created_at",{ascending:false}).limit(5),
  ]);
+ const identity=await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});
+ const canReadFinance=identity.status==="ok"&&canCheckout(identity.membership);
+ const packageRows=canReadFinance&&!packages.error?packages.data||[]:[];
+ const ids=packageRows.map(p=>p.id);
+ const ledger=ids.length?await ctx.db.from("package_ledger_balances").select("customer_package_id,ledger_balance").eq("organization_id",CONSULTATION_ORG).in("customer_package_id",ids):null;
+ const packageSummary=packageRows.map(p=>{
+  const matches=ledger&&!ledger.error?(ledger.data||[]).filter(l=>l.customer_package_id===p.id):[];
+  const value=matches.length===1?matches[0].ledger_balance:null;
+  return {id:p.id,name:p.name_snapshot,total:p.session_count_snapshot,status:p.status,expiresAt:p.expires_at,remaining:typeof value==="number"&&Number.isSafeInteger(value)&&value>=0?value:null};
+ });
  const balanceUrl=new URL(_request.url);
  balanceUrl.pathname="/api/staff/stored-value/balance";
  balanceUrl.search="";
@@ -62,7 +74,7 @@ export async function GET(_request:Request,{params}:Params){
   profile:{name:customer.data.preferred_name||customer.data.full_name,phone:customer.data.phone||null,lastVisitDate:customer.data.last_visit_date},
   appointments:appointments.error?[]:appointments.data||[],
   treatments:treatments.error?[]:treatments.data||[],
-  packages:packages.error?[]:packages.data||[],
+  packages:packageSummary,
   balance,notice:"本畫面僅顯示授權會員的唯讀摘要。未取得授權或無法驗證的財務資料不顯示。",
  },{headers});
 }
