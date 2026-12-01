@@ -1,4 +1,5 @@
 "use client";
+import { useConsultationUnread } from "@/components/live-consultation/ConsultationNotificationProvider";
 
 import { useMemo } from "react";
 import Link from "next/link";
@@ -16,6 +17,7 @@ import { cn } from "@/lib/utils";
 
 export function BottomNavigation() {
   const pathname = usePathname();
+  const unread = useConsultationUnread();
   const { requestNavigate } = useLeaveGuard();
   const { membership } = useOrganization();
 
@@ -64,7 +66,7 @@ export function BottomNavigation() {
               moreActive ? "text-primary" : "text-secondary-text",
             )}
           >
-            <MoreHorizontal className="h-5 w-5" aria-hidden />
+            <span className="relative"><MoreHorizontal className="h-5 w-5" aria-hidden />{unread>0&&<span aria-label={unread+" 則未讀諮詢"} className="absolute -right-3 -top-2 rounded-full bg-red-600 px-1 text-[10px] text-white">{unread>99?"99+":unread}</span>}</span>
             <span className="font-medium">更多</span>
           </Link>
         </li>
