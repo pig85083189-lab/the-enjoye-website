@@ -19,7 +19,12 @@ export async function processConsultationLine(db: SupabaseClient, messageId: str
  const latest=await db.rpc("live_consultation_line_decision",{p_message_id:messageId});
  if(latest.error)return "confirmation_required";
  if(latest.data!=="eligible")return finish("skipped",null);
- const result=await sendConsultationLine({...recipient,retryKey:token});
+ const verifiedRecipient=await resolveRecipient(messageId);
+ if(!verifiedRecipient||verifiedRecipient.customerId!==recipient.customerId||verifiedRecipient.subjectHash!==recipient.subjectHash||verifiedRecipient.organizationId!==recipient.organizationId)return finish("skipped",null);
+ const finalDecision=await db.rpc("live_consultation_line_decision",{p_message_id:messageId});
+ if(finalDecision.error)return "confirmation_required";
+ if(finalDecision.data!=="eligible")return finish("skipped",null);
+ const result=await sendConsultationLine({...verifiedRecipient,retryKey:token});
  if(result.status==="uncertain")return "confirmation_required";
  return finish(result.status,result.reference);
 }
