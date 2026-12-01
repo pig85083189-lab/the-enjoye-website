@@ -7,6 +7,7 @@ type Message={id:string;sender_kind:"member"|"staff";kind:string;body:string;ima
 type Pending={id:string;body:string;file?:File;state:"sending"|"failed"};
 type Staff={id:string;display_name:string;role:string};
 type Template={id:string;title:string;body:string};
+type Card={slug:string;title:string;coverUrl:string|null;priceMinor?:number;durationMinutes?:number};
 const fmt=(raw:string)=>new Date(raw).toLocaleString("zh-TW",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
 const statusText=(status:string)=>status==="pending"?"待回覆":status==="active"?"進行中":"已完成";
 export default function StaffConsultationCenter(){
@@ -14,6 +15,7 @@ export default function StaffConsultationCenter(){
  const [stats,setStats]=useState({pending:0,active:0,unread:0,completedToday:0}),[filter,setFilter]=useState("all"),[search,setSearch]=useState("");
  const [draft,setDraft]=useState(""),[error,setError]=useState(""),[pending,setPending]=useState<Pending[]>([]),[staff,setStaff]=useState<Staff[]>([]),[templates,setTemplates]=useState<Template[]>([]);
  const [manager,setManager]=useState(false),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
+ const [courses,setCourses]=useState<Card[]>([]),[articles,setArticles]=useState<Card[]>([]);
  const bottom=useRef<HTMLDivElement>(null),filePicker=useRef<HTMLInputElement>(null),last=useRef("");
  const loadThreads=useCallback(async()=>{
   try{
@@ -39,6 +41,7 @@ export default function StaffConsultationCenter(){
   void loadThreads();
   void fetch("/api/staff/live-consultations/templates").then(r=>r.ok?r.json():null).then(r=>{if(r)setTemplates(r.templates||[])}).catch(()=>{});
   void fetch("/api/staff/live-consultations/staff").then(r=>r.ok?r.json():null).then(r=>{if(r)setStaff(r.staff||[])}).catch(()=>{});
+  void fetch("/api/staff/live-consultations/catalog").then(r=>r.ok?r.json():null).then(r=>{if(r){setCourses(r.courses||[]);setArticles(r.articles||[])}}).catch(()=>{});
   const t=setInterval(()=>{if(document.visibilityState==="visible")void loadThreads()},6500);
   const visibility=()=>{if(document.visibilityState==="visible")void loadThreads()};
   document.addEventListener("visibilitychange",visibility);
@@ -119,13 +122,24 @@ export default function StaffConsultationCenter(){
      <div className="flex-1 min-h-[350px] max-h-[550px] overflow-y-auto p-4 space-y-4 bg-background/40">
       {messages.map(m=><div key={m.id} className={"flex flex-col "+(m.sender_kind==="staff"?"items-end":"items-start")}>
        <div className={"max-w-[84%] rounded-2xl px-4 py-2 text-sm leading-7 whitespace-pre-wrap break-words "+(m.sender_kind==="staff"?"bg-primary-light text-text":"bg-white border border-border text-text")}>
-        {m.kind==="image"?(m.imageUrl?<a href={m.imageUrl} rel="noreferrer" target="_blank"><img src={m.imageUrl} alt="諮詢圖片" className="max-w-full max-h-64 rounded-xl"/></a>:"圖片連結更新中"):m.body}
+        {m.kind==="image"?(m.imageUrl?<a href={m.imageUrl} rel="noreferrer" target="_blank"><img src={m.imageUrl} alt="諮詢圖片" className="max-w-full max-h-64 rounded-xl"/></a>:"圖片連結更新中")
+         :(m.kind==="course"||m.kind==="article")?<RecommendationCard data={m.body} kind={m.kind}/>:m.body}
        </div><small className="mt-1 text-[10px] text-secondary-text">{fmt(m.created_at)} · {m.sender_kind==="staff"?"已送達":"會員"}</small>
       </div>)}
       {pending.map(p=><div key={p.id} className="flex flex-col items-end"><div className="max-w-[80%] rounded-2xl bg-primary-light px-4 py-2 text-sm">{p.body}</div><small className="mt-1 text-[10px] text-secondary-text">{p.state==="sending"?"傳送中…":<button type="button" className="text-red-600 underline" onClick={()=>active&&void submit(active,p)}>傳送失敗 · 重試</button>}</small></div>)}
       <div ref={bottom}/>
      </div>
      <div className="border-t border-border p-3">
+      <div className="flex flex-wrap gap-2 pb-3">
+       <select className="min-w-0 max-w-[270px] rounded-xl border border-border bg-background p-2 text-xs" defaultValue=""
+        aria-label="分享課程推薦" onChange={e=>{if(active&&e.target.value){void mutate(active,{action:"recommend",kind:"course",slug:e.target.value,clientMessageId:crypto.randomUUID()});e.currentTarget.value=""}}}>
+        <option value="">＋ 傳送正式課程卡片</option>{courses.map(c=><option key={c.slug} value={c.slug}>{c.title} · NT$ {c.priceMinor?.toLocaleString("zh-TW")}</option>)}
+       </select>
+       <select className="min-w-0 max-w-[270px] rounded-xl border border-border bg-background p-2 text-xs" defaultValue=""
+        aria-label="分享保養文章" onChange={e=>{if(active&&e.target.value){void mutate(active,{action:"recommend",kind:"article",slug:e.target.value,clientMessageId:crypto.randomUUID()});e.currentTarget.value=""}}}>
+        <option value="">＋ 傳送保養建議文章</option>{articles.map(c=><option key={c.slug} value={c.slug}>{c.title}</option>)}
+       </select>
+      </div>
       <div className="flex items-center gap-2 overflow-x-auto pb-3">{templates.map(t=><button type="button" key={t.id} title={t.body} onClick={()=>setDraft(t.body)} className="shrink-0 rounded-full border border-border px-3 py-1.5 text-xs">{t.title}</button>)}{manager&&<button type="button" onClick={()=>void addTemplate()} className="shrink-0 text-xs text-primary underline">＋常用回覆</button>}</div>
       <input ref={filePicker} hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{pick(e.target.files?.[0]||null);e.target.value=""}}/>
       <div className="flex items-end gap-2"><button type="button" aria-label="上傳諮詢圖片" onClick={()=>filePicker.current?.click()} className="rounded-xl border border-border p-3"><ImagePlus size={18}/></button>
@@ -138,4 +152,17 @@ export default function StaffConsultationCenter(){
   </div>
   {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
  </div>;
+}
+
+function RecommendationCard({data,kind}:{data:string;kind:string}){
+ let c:Card;try{c=JSON.parse(data)}catch{return <span>推薦內容暫時無法顯示</span>}
+ if(!c||typeof c.slug!=="string"||typeof c.title!=="string")return <span>推薦內容暫時無法顯示</span>;
+ const base="https://the-enjoye-member.vercel.app";
+ const href=kind==="course"?base+"/courses/"+encodeURIComponent(c.slug):base+"/care/"+encodeURIComponent(c.slug);
+ return <div className="min-w-0 max-w-xs">
+  {c.coverUrl&&<img alt="" src={c.coverUrl} className="max-h-36 w-full rounded-xl object-cover"/>}
+  <strong className="block mt-2">{c.title}</strong>
+  {kind==="course"&&<p className="text-xs">NT$ {Number(c.priceMinor||0).toLocaleString("zh-TW")} · {c.durationMinutes} 分鐘</p>}
+  <a className="mt-2 inline-block text-xs underline" href={href} target="_blank" rel="noreferrer">查看{kind==="course"?"課程":"文章"}</a>
+ </div>
 }
