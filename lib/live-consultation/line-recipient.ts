@@ -33,7 +33,14 @@ export async function resolveConsultationLineRecipient(db: SupabaseClient,messag
  const formalBinding=await formalDb.from("line_customer_bindings").select("id,customer_uuid,verified,status,confirmed_at,captured_at,bind_method,unbound_at").eq("organization_id",org).eq("line_user_id_hash",hash).limit(2);
  if(formalBinding.error||formalBinding.data?.length!==1)return null;
  const fb=formalBinding.data[0];
- if(fb.customer_uuid!==customerId||fb.unbound_at||fb.verified!==true||fb.status!=="active"||!fb.confirmed_at||!fb.captured_at||fb.bind_method!=="webhook_code")return null;
+ const bookingOrg="f59c48df-68d1-4718-822c-f03e21aa5d9d";
+ const pairs=await db.from("member_booking_finance_identity_links").select("booking_customer_id,finance_confirmation_id,revoked_at").eq("organization_id",CONSULTATION_ORG).eq("booking_organization_id",bookingOrg).eq("finance_customer_id",customerId).limit(2);
+ if(pairs.error||pairs.data?.length!==1||pairs.data[0].revoked_at||pairs.data[0].booking_customer_id!==fb.customer_uuid)return null;
+ const confirmation=await db.from("member_finance_binding_challenges").select("id").eq("id",pairs.data[0].finance_confirmation_id).eq("organization_id",CONSULTATION_ORG).eq("confirmed_customer_id",customerId).eq("status","CONFIRMED").not("confirmed_at","is",null).maybeSingle();
+ if(confirmation.error||!confirmation.data)return null;
+ const bookingCustomer=await formalDb.from("customers").select("id,status").eq("organization_id",bookingOrg).eq("id",fb.customer_uuid).maybeSingle();
+ if(bookingCustomer.error||bookingCustomer.data?.status!=="ACTIVE")return null;
+ if(fb.unbound_at||fb.verified!==true||fb.status!=="active"||!fb.confirmed_at||!fb.captured_at||fb.bind_method!=="webhook_code")return null;
  const formalSecret=await formalDb.from("line_customer_binding_secrets").select("line_user_id_cipher").eq("organization_id",org).eq("binding_id",fb.id).maybeSingle();
  if(formalSecret.error||!formalSecret.data?.line_user_id_cipher)return null;
  const recipient={organizationId:org,customerId,verified:b.verified===true,status:b.status,confirmedAt:b.confirmed_at,capturedAt:b.captured_at,bindMethod:b.bind_method,hasSecret:true,customerStatus:customer.data.status};
