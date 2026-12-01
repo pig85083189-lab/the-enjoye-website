@@ -1,6 +1,6 @@
 import "server-only";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
-import { createServiceRoleClient } from "@/lib/supabase/admin";
+import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const CONSULTATION_ORG = "62bd49b6-a4c3-4da1-b53e-4746923685f1";
@@ -15,7 +15,7 @@ export type StaffConsultationContext = {
 export async function staffConsultationContext(): Promise<StaffConsultationContext | null> {
   const resolved = await getAuthenticatedStaffMembership({ organizationId: CONSULTATION_STAFF_ORG });
   if (resolved.status !== "ok" || !["OWNER", "MANAGER", "STAFF"].includes(resolved.membership.role)) return null;
-  const db = createServiceRoleClient();
+  const db = createBeautyOsFinanceClient();
   if (!db) return null;
   return {
     db, membershipId: resolved.membership.id, role: resolved.membership.role,
