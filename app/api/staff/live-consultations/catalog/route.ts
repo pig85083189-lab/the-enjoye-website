@@ -24,7 +24,7 @@ export async function GET() {
     const result=await booking.from("services").select("id,name,price_minor,duration_minutes")
       .eq("organization_id","f59c48df-68d1-4718-822c-f03e21aa5d9d").eq("is_active",true).in("id",ids);
     if(result.error)return NextResponse.json({error:"BOOKING_CATALOG_UNAVAILABLE"},{status:503,headers:noStore});
-    services=result.data||[];
+    services=(result.data||[]).map(s=>({id:s.id,name:s.name,price_minor:Number(s.price_minor),duration_minutes:s.duration_minutes}));
   }
   const byId=new Map(services.map(s=>[s.id,s]));
   return NextResponse.json({
