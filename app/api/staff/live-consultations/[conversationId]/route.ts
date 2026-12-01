@@ -18,11 +18,11 @@ export async function GET(request: NextRequest, props: Params) {
   const after = request.nextUrl.searchParams.get("after");
   let query = ctx.db.from("live_consultation_messages")
     .select("id,conversation_id,sender_kind,kind,body,attachment_path,created_at,client_message_id")
-    .eq("conversation_id", row.id).eq("organization_id", CONSULTATION_ORG).order("created_at", { ascending: true }).limit(150);
+    .eq("conversation_id", row.id).eq("organization_id", CONSULTATION_ORG).order("created_at",{ascending:Boolean(after)}).order("id",{ascending:Boolean(after)}).limit(150);
   if (after && !Number.isNaN(Date.parse(after))) query = query.gt("created_at", after);
   const result = await query;
   if (result.error) return fail(503, "MESSAGES_UNAVAILABLE");
-  return NextResponse.json({ messages: await signedMessagePictures(ctx.db, result.data || []), status: row.status,
+  return NextResponse.json({ messages: await signedMessagePictures(ctx.db,after?(result.data||[]):(result.data||[]).reverse()), status: row.status,
     assignedMembershipId: row.assigned_membership_id, memberReadAt: row.member_read_at,
     staffReadAt: row.staff_read_at }, { headers });
 }
