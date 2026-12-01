@@ -27,14 +27,19 @@ export async function POST(req:NextRequest,{params}:Params){
  const objectPath=CONSULTATION_ORG+"/"+conversationId+"/"+randomUUID()+"."+ext;
  const upload=await ctx.db.storage.from(CONSULTATION_BUCKET).upload(objectPath,data,{contentType:file.type,upsert:false});
  if(upload.error)return fail(503,"UPLOAD_FAILED");
+ const secondCheck=await ctx.db.from("live_consultation_messages").select("id")
+ .eq("conversation_id",conversationId).eq("sender_kind","staff").eq("client_message_id",clientMessageId).maybeSingle();
+ if(secondCheck.error){await ctx.db.storage.from(CONSULTATION_BUCKET).remove([objectPath]);return fail(503,"DUPLICATE_CHECK_FAILED")}
+ if(secondCheck.data){await ctx.db.storage.from(CONSULTATION_BUCKET).remove([objectPath]);return NextResponse.json({ok:true,id:secondCheck.data.id,duplicate:true},{headers})}
  const message=await ctx.db.from("live_consultation_messages").insert({
  conversation_id:conversationId,organization_id:CONSULTATION_ORG,sender_kind:"staff",sender_key:ctx.membershipId,
  client_message_id:clientMessageId,kind:"image",body:"",attachment_path:objectPath,
  }).select("id,created_at").single();
  if(message.error||!message.data){await ctx.db.storage.from(CONSULTATION_BUCKET).remove([objectPath]);return fail(503,"MESSAGE_FAILED")}
- await ctx.db.from("live_consultation_attachments").insert({
+ const attachment=await ctx.db.from("live_consultation_attachments").insert({
  message_id:message.data.id,conversation_id:conversationId,object_path:objectPath,mime_type:file.type,bytes:file.size,
  });
+ if(attachment.error)return fail(503,"ATTACHMENT_AUDIT_FAILED");
  await ctx.db.from("live_consultation_conversations").update({
  status:"active",last_message_at:message.data.created_at,updated_at:new Date().toISOString(),
  }).eq("id",conversationId).eq("organization_id",CONSULTATION_ORG);
