@@ -20,6 +20,29 @@ export default function StaffConsultationCenter(){
  const [profileOpen,setProfileOpen]=useState(false);
  const bottom=useRef<HTMLDivElement>(null),filePicker=useRef<HTMLInputElement>(null),last=useRef("");
  const activeRef=useRef<string|null>(null),messageSequence=useRef(0),threadsBusy=useRef(false);
+ const historyOwner=useRef<string|null>(null),historyBusy=useRef(false);
+ const [older,setOlder]=useState<Message[]>([]),[hasOlder,setHasOlder]=useState(false),[loadingOlder,setLoadingOlder]=useState(false);
+ const historyCursor=useRef<{id:string;created_at:string}|null>(null);
+ const historyStarted=useRef(false);
+ const resetHistory=(id:string|null)=>{historyOwner.current=id;historyCursor.current=null;historyStarted.current=false;setOlder([]);setHasOlder(false)};
+ const loadOlder=async()=>{
+  const id=historyOwner.current,cursor=historyCursor.current;
+  if(!id||!cursor||historyBusy.current)return;
+  historyBusy.current=true;setLoadingOlder(true);
+  try{
+   const r=await fetch("/api/staff/live-consultations/"+id+"?"+new URLSearchParams({before:cursor.created_at,beforeId:cursor.id}),{cache:"no-store"});
+   if(!r.ok)throw Error("無法載入更早訊息");
+   const data=await r.json();if(historyOwner.current!==id)return;
+   const rows:Message[]=data.messages||[];
+   historyStarted.current=true;
+   if(rows.length)historyCursor.current=rows[0];
+   setOlder(old=>Array.from(new Map([...rows,...old].map(m=>[m.id,m])).values()));
+   setHasOlder(Boolean(data.hasMore));
+  }catch{if(historyOwner.current===id)setError("無法載入更早訊息，請重試")}
+  finally{historyBusy.current=false;setLoadingOlder(false)}
+ };
+ const displayedMessages=Array.from(new Map([...older,...messages].map(m=>[m.id,m])).values()).sort((a,b)=>Date.parse(a.created_at)-Date.parse(b.created_at)||a.id.localeCompare(b.id));
+
  const loadThreads=useCallback(async()=>{
   if(threadsBusy.current)return;
   threadsBusy.current=true;
@@ -38,7 +61,8 @@ export default function StaffConsultationCenter(){
   const res=await fetch("/api/staff/live-consultations/"+id,{cache:"no-store"});
   if(activeRef.current!==id||sequence!==messageSequence.current)return;
   if(!res.ok){setError("無法讀取對話");return}
-  const payload=await res.json();if(activeRef.current!==id||sequence!==messageSequence.current)return;setMessages(payload.messages||[]);
+  const payload=await res.json();if(activeRef.current!==id||sequence!==messageSequence.current)return;setMessages(old=>{if(!historyStarted.current)return payload.messages||[];return Array.from(new Map([...old,...(payload.messages||[])].map((m:Message)=>[m.id,m])).values()) as Message[]});
+  if(!historyStarted.current){historyCursor.current=payload.messages?.[0]||null;setHasOlder(Boolean(payload.hasMore))}
   const arr:Message[]=payload.messages||[];
   const confirmed=new Set(arr.filter(m=>m.sender_kind==="staff").map(m=>m.client_message_id));
   setPending(old=>old.filter(p=>p.conversationId!==id||!confirmed.has(p.id)));
@@ -122,7 +146,7 @@ export default function StaffConsultationCenter(){
    <section className="rounded-2xl border border-border bg-surface min-w-0 overflow-hidden">
     <div className="border-b border-border px-4 py-4"><label className="flex items-center gap-2 rounded-xl bg-background border border-border px-3"><Search size={16} className="text-secondary-text"/><input className="h-10 w-full bg-transparent text-sm outline-none" placeholder="搜尋會員或問題" value={search} onChange={e=>setSearch(e.target.value)}/></label>
     <select className="mt-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" aria-label="諮詢狀態篩選" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">全部狀態</option><option value="pending">待回覆</option><option value="active">進行中</option><option value="completed">已完成</option></select></div>
-    <div className="max-h-[630px] overflow-y-auto">{!ready?<p className="p-5 text-sm text-secondary-text">載入諮詢中…</p>:visible.length===0?<p className="p-5 text-sm text-secondary-text">目前沒有符合條件的諮詢</p>:visible.map(t=><button type="button" key={t.id} onClick={()=>{if(activeRef.current===t.id)return;activeRef.current=t.id;messageSequence.current++;setMessages([]);setDraft("");setProfile(null);setProfileOpen(false);setActive(t.id)}} className={"w-full border-b border-border px-4 py-4 text-left hover:bg-primary-light/40 "+(active===t.id?"bg-primary-light/60":"")}>
+    <div className="max-h-[630px] overflow-y-auto">{!ready?<p className="p-5 text-sm text-secondary-text">載入諮詢中…</p>:visible.length===0?<p className="p-5 text-sm text-secondary-text">目前沒有符合條件的諮詢</p>:visible.map(t=><button type="button" key={t.id} onClick={()=>{if(activeRef.current===t.id)return;activeRef.current=t.id;resetHistory(t.id);messageSequence.current++;setMessages([]);setDraft("");setProfile(null);setProfileOpen(false);setActive(t.id)}} className={"w-full border-b border-border px-4 py-4 text-left hover:bg-primary-light/40 "+(active===t.id?"bg-primary-light/60":"")}>
      <div className="flex gap-2 items-center justify-between"><strong className="truncate text-sm text-text">{t.displayName}</strong><small className="text-[10px] text-secondary-text">{fmt(t.latestAt)}</small></div>
      <div className="mt-1 flex items-center gap-2"><span className="text-xs text-secondary-text truncate flex-1">{t.latestMessage||t.topic}</span>{t.unreadCount>0&&<b className="rounded-full bg-primary px-2 py-0.5 text-[10px] text-white">{t.unreadCount}</b>}</div>
      <div className="mt-2 flex justify-between text-[10px] text-secondary-text"><span>{t.topic}</span><span>{statusText(t.status)}</span></div>
@@ -150,7 +174,8 @@ export default function StaffConsultationCenter(){
        </div>:null}<p className="mt-2 text-secondary-text">{profile?.notice||"讀取中…"}</p>
      </aside>}
      <div className="flex-1 min-h-[350px] max-h-[550px] overflow-y-auto p-4 space-y-4 bg-background/40">
-      {messages.map(m=><div key={m.id} className={"flex flex-col "+(m.sender_kind==="staff"?"items-end":"items-start")}>
+      {hasOlder&&<button type="button" disabled={loadingOlder} onClick={()=>void loadOlder()} className="text-xs underline">{loadingOlder?"載入中…":"載入更早訊息"}</button>}
+     {displayedMessages.map(m=><div key={m.id} className={"flex flex-col "+(m.sender_kind==="staff"?"items-end":"items-start")}>
        <div className={"max-w-[84%] rounded-2xl px-4 py-2 text-sm leading-7 whitespace-pre-wrap break-words "+(m.sender_kind==="staff"?"bg-primary-light text-text":"bg-white border border-border text-text")}>
         {m.kind==="image"?(m.imageUrl?<a href={m.imageUrl} rel="noreferrer" target="_blank"><img src={m.imageUrl} alt="諮詢圖片" className="max-w-full max-h-64 rounded-xl"/></a>:"圖片連結更新中")
          :(m.kind==="course"||m.kind==="article")?<RecommendationCard data={m.body} kind={m.kind}/>:m.body}
