@@ -4,15 +4,21 @@ import { CONSULTATION_ORG, staffConsultationContext } from "@/lib/live-consultat
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const noStore = { "Cache-Control": "private, no-store" };
-export async function GET() {
+export async function GET(request: Request) {
   const ctx = await staffConsultationContext();
   if (!ctx) return NextResponse.json({ error: "NOT_AUTHORIZED" }, { status: 403, headers: noStore });
+  const params = new URL(request.url).searchParams;
+  const history = params.get("history") === "1";
+  const page = Number(params.get("page") || "0");
+  if(history && (!Number.isSafeInteger(page)||page<0||page>10000)) return NextResponse.json({error:"INVALID_PAGE"},{status:400,headers:noStore});
   let query = ctx.db.from("live_consultation_conversations").select("id,topic,status,assigned_membership_id,line_subject_hash,last_message_at,member_read_at,staff_read_at,completed_at,created_at")
-    .eq("organization_id", CONSULTATION_ORG).order("last_message_at", { ascending: false, nullsFirst: false }).limit(150);
+    .eq("organization_id", CONSULTATION_ORG).order("last_message_at", { ascending: false, nullsFirst: false }).order("id",{ascending:false});
+  query = history ? query.eq("status","completed").range(page*50,page*50+50) : query.limit(150);
   if (!ctx.manager) query = query.eq("assigned_membership_id", ctx.membershipId);
   const { data, error } = await query;
   if (error) return NextResponse.json({ error: "LIST_UNAVAILABLE" }, { status: 503, headers: noStore });
-  const rows = data || [];
+  const hasMore = history && (data?.length || 0)>50;
+  const rows = history ? (data || []).slice(0,50) : data || [];
   const hashes = [...new Set(rows.map(c => c.line_subject_hash))];
   const names = new Map<string, { display_name: string | null; picture_url: string | null }>();
   if (hashes.length) {
@@ -72,7 +78,7 @@ export async function GET() {
     };
   });
   return NextResponse.json({
-    consultations,
+    consultations, hasMore,
     stats: {
       pending: consultations.filter(c => c.status === "pending").length,
       active: consultations.filter(c => c.status === "active").length,
