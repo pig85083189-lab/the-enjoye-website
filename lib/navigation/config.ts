@@ -219,6 +219,16 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     requiredPermissions: ["service.read"],
   },
   {
+    id: "live-consultations",
+    label: "即時諮詢",
+    href: "/staff/live-consultations",
+    icon: MessageCircle,
+    group: "crm",
+    status: "ready",
+    description: "LINE 會員即時美容諮詢與對話管理",
+    roles: ["OWNER", "MANAGER", "STAFF"],
+  },
+  {
     id: "follow-ups",
     label: "追蹤",
     href: "/staff/follow-ups",
