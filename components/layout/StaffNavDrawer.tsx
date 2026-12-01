@@ -1,4 +1,5 @@
 "use client";
+import { useConsultationUnread } from "@/components/live-consultation/ConsultationNotificationProvider";
 
 import { useEffect, useMemo } from "react";
 import { X } from "lucide-react";
@@ -19,6 +20,7 @@ interface StaffNavDrawerProps {
 
 /** Tablet / mobile full IA drawer — Esc to close. */
 export function StaffNavDrawer({ open, onClose }: StaffNavDrawerProps) {
+  const unread = useConsultationUnread();
   const { organization, membership } = useOrganization();
 
   const grouped = useMemo(() => {
@@ -87,7 +89,7 @@ export function StaffNavDrawer({ open, onClose }: StaffNavDrawerProps) {
                           inactiveClassName="text-secondary-text hover:bg-[#FAF7F5] hover:text-text"
                         >
                           <Icon className="h-5 w-5" aria-hidden />
-                          <span className="flex-1">{item.label}</span>
+                          <span className="flex-1">{item.label}</span>{item.id==="live-consultations"&&unread>0&&<span aria-label={unread+" 則未讀諮詢"} className="rounded-full bg-red-600 px-2 py-0.5 text-[10px] text-white">{unread>99?"99+":unread}</span>}
                           {item.badge ? (
                             <span className="rounded-full bg-primary-light px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-primary">
                               {item.badge}
