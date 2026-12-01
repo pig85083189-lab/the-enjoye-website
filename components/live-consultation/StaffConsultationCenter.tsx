@@ -13,12 +13,14 @@ const statusText=(status:string)=>status==="pending"?"待回覆":status==="activ
 export default function StaffConsultationCenter(){
  const [threads,setThreads]=useState<Thread[]>([]),[active,setActive]=useState<string|null>(null),[messages,setMessages]=useState<Message[]>([]);
  const [stats,setStats]=useState({pending:0,active:0,unread:0,completedToday:0}),[filter,setFilter]=useState("all"),[historyMode,setHistoryMode]=useState(false),[search,setSearch]=useState("");
+ const [historyPage,setHistoryPage]=useState(0),[historyRows,setHistoryRows]=useState<Thread[]>([]),[historyMore,setHistoryMore]=useState(false),[historyLoading,setHistoryLoading]=useState(false);
  const [draft,setDraft]=useState(""),[error,setError]=useState(""),[pending,setPending]=useState<Pending[]>([]),[staff,setStaff]=useState<Staff[]>([]),[templates,setTemplates]=useState<Template[]>([]);
  const [manager,setManager]=useState(false),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
  const [courses,setCourses]=useState<Card[]>([]),[articles,setArticles]=useState<Card[]>([]);
  const [profile,setProfile]=useState<null|{profile?:{name:string|null;phone:string|null;lastVisitDate:string|null};appointments?:Array<{starts_at:string;service_name_snapshot:string}>;treatments?:Array<{completed_at:string;service_name:string}>;packages?:Array<{id:string;name:string;total:number;remaining:number|null;status:string;expiresAt:string|null}>;balance?:number|null;notice?:string}>(null);
  const [profileOpen,setProfileOpen]=useState(false);
  const bottom=useRef<HTMLDivElement>(null),filePicker=useRef<HTMLInputElement>(null),last=useRef("");
+ const historyModeRef=useRef(false);
  const activeRef=useRef<string|null>(null),messageSequence=useRef(0),threadsBusy=useRef(false);
  const messageBusy=useRef<string|null>(null);
  const historyOwner=useRef<string|null>(null),historyBusy=useRef(false);
@@ -52,7 +54,7 @@ export default function StaffConsultationCenter(){
    if(!res.ok)throw Error("無法讀取諮詢清單");
    const payload=await res.json();
    const rows:Thread[]=payload.consultations||[];
-   if(activeRef.current&&!rows.some(t=>t.id===activeRef.current)){activeRef.current=null;messageSequence.current++;setActive(null);setMessages([]);resetHistory(null);setProfile(null);setProfileOpen(false);setDraft("");}
+   if(activeRef.current&&!rows.some(t=>t.id===activeRef.current)&&!historyModeRef.current){activeRef.current=null;messageSequence.current++;setActive(null);setMessages([]);resetHistory(null);setProfile(null);setProfileOpen(false);setDraft("");}
    setThreads(rows);setStats(payload.stats);setManager(Boolean(payload.manager));setError("");
   }catch(e){setError(e instanceof Error?e.message:"連線中斷")}
   finally{threadsBusy.current=false;setReady(true)}
@@ -146,8 +148,15 @@ export default function StaffConsultationCenter(){
   if(!res.ok){setError("儲存範本失敗");return}
   const data=await res.json();setTemplates(old=>[...old,data.template]);
  };
- const selected=threads.find(t=>t.id===active)||null;
- const visible=threads.filter(t=>(historyMode?t.status==="completed":t.status!=="completed"&&(filter==="all"||t.status===filter))&&(!search.trim()||(t.displayName+t.topic+t.latestMessage).toLowerCase().includes(search.trim().toLowerCase())));
+ useEffect(()=>{
+  if(!historyMode)return;
+  let cancelled=false;
+  setHistoryLoading(true);setHistoryRows([]);setHistoryMore(false);
+  fetch("/api/staff/live-consultations?history=1&page="+historyPage,{cache:"no-store"}).then(async r=>{if(!r.ok)throw Error("無法載入歷史諮詢");return r.json()}).then(data=>{if(!cancelled){setHistoryRows(data.consultations||[]);setHistoryMore(Boolean(data.hasMore))}}).catch(()=>{if(!cancelled)setError("無法載入歷史諮詢")}).finally(()=>{if(!cancelled)setHistoryLoading(false)});
+  return()=>{cancelled=true};
+ },[historyMode,historyPage]);
+ const selected=(historyMode?historyRows:threads).find(t=>t.id===active)||null;
+ const visible=(historyMode?historyRows:threads).filter(t=>(historyMode?t.status==="completed":t.status!=="completed"&&(filter==="all"||t.status===filter))&&(!search.trim()||(t.displayName+t.topic+t.latestMessage).toLowerCase().includes(search.trim().toLowerCase())));
  return <div className="space-y-5">
   <div className="flex flex-wrap justify-between gap-3 items-center"><div><p className="text-xs tracking-widest text-secondary-text">THE ENJOYE · CUSTOMER CARE</p><h1 className="mt-1 text-2xl font-semibold text-text">即時美容諮詢</h1><p className="mt-1 text-sm text-secondary-text">僅顯示目前帳號獲授權的會員對話</p></div>
    <button type="button" onClick={()=>void loadThreads()} className="rounded-xl border border-border bg-surface px-3 py-2 text-sm flex items-center gap-2"><RefreshCw size={15}/>更新</button></div>
@@ -156,13 +165,14 @@ export default function StaffConsultationCenter(){
   </div>
   <div className="grid min-h-[580px] gap-3 lg:grid-cols-[330px_minmax(0,1fr)]">
    <section className="rounded-2xl border border-border bg-surface min-w-0 overflow-hidden">
-    <div className="border-b border-border px-4 py-4"><div className="mb-3 grid grid-cols-2 gap-2" role="group" aria-label="諮詢分類">{[false,true].map(mode=><button key={String(mode)} type="button" aria-pressed={historyMode===mode} onClick={()=>{setHistoryMode(mode);setFilter("all")}} className={"rounded-lg border border-border px-2 py-2 text-xs "+(historyMode===mode?"bg-primary-light text-primary":"bg-background")}>{mode?"歷史諮詢":"即時諮詢"}</button>)}</div><label className="flex items-center gap-2 rounded-xl bg-background border border-border px-3"><Search size={16} className="text-secondary-text"/><input className="h-10 w-full bg-transparent text-sm outline-none" placeholder="搜尋會員或問題" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+    <div className="border-b border-border px-4 py-4"><div className="mb-3 grid grid-cols-2 gap-2" role="group" aria-label="諮詢分類">{[false,true].map(mode=><button key={String(mode)} type="button" aria-pressed={historyMode===mode} onClick={()=>{historyModeRef.current=mode;setHistoryMode(mode);setHistoryPage(0);setFilter("all");activeRef.current=null;messageSequence.current++;setActive(null);setMessages([]);resetHistory(null);setProfile(null);setProfileOpen(false);setDraft("")}} className={"rounded-lg border border-border px-2 py-2 text-xs "+(historyMode===mode?"bg-primary-light text-primary":"bg-background")}>{mode?"歷史諮詢":"即時諮詢"}</button>)}</div><label className="flex items-center gap-2 rounded-xl bg-background border border-border px-3"><Search size={16} className="text-secondary-text"/><input className="h-10 w-full bg-transparent text-sm outline-none" placeholder="搜尋會員或問題" value={search} onChange={e=>setSearch(e.target.value)}/></label>
     {!historyMode&&<select className="mt-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" aria-label="諮詢狀態篩選" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">全部狀態</option><option value="pending">待回覆</option><option value="active">進行中</option></select>}</div>
-    <div className="max-h-[630px] overflow-y-auto">{!ready?<p className="p-5 text-sm text-secondary-text">載入諮詢中…</p>:visible.length===0?<p className="p-5 text-sm text-secondary-text">目前沒有符合條件的諮詢</p>:visible.map(t=><button type="button" key={t.id} onClick={()=>{if(activeRef.current===t.id)return;activeRef.current=t.id;resetHistory(t.id);messageSequence.current++;setMessages([]);setDraft("");setProfile(null);setProfileOpen(false);setActive(t.id)}} className={"w-full border-b border-border px-4 py-4 text-left hover:bg-primary-light/40 "+(active===t.id?"bg-primary-light/60":"")}>
+    <div className="max-h-[630px] overflow-y-auto">{(!ready||historyMode&&historyLoading)?<p className="p-5 text-sm text-secondary-text">載入諮詢中…</p>:visible.length===0?<p className="p-5 text-sm text-secondary-text">目前沒有符合條件的諮詢</p>:visible.map(t=><button type="button" key={t.id} onClick={()=>{if(activeRef.current===t.id)return;activeRef.current=t.id;resetHistory(t.id);messageSequence.current++;setMessages([]);setDraft("");setProfile(null);setProfileOpen(false);setActive(t.id)}} className={"w-full border-b border-border px-4 py-4 text-left hover:bg-primary-light/40 "+(active===t.id?"bg-primary-light/60":"")}>
      <div className="flex gap-2 items-center justify-between"><strong className="truncate text-sm text-text">{t.displayName}</strong><small className="text-[10px] text-secondary-text">{fmt(t.latestAt)}</small></div>
      <div className="mt-1 flex items-center gap-2"><span className="text-xs text-secondary-text truncate flex-1">{t.latestMessage||t.topic}</span>{t.unreadCount>0&&<b className="rounded-full bg-primary px-2 py-0.5 text-[10px] text-white">{t.unreadCount}</b>}</div>
      <div className="mt-2 flex justify-between text-[10px] text-secondary-text"><span>{t.topic}</span><span>{statusText(t.status)}</span></div>
     </button>)}</div>
+    {historyMode&&<div className="flex items-center justify-between border-t border-border p-3 text-xs"><button type="button" disabled={historyLoading||historyPage===0} onClick={()=>{setHistoryPage(p=>p-1);activeRef.current=null;setActive(null);setMessages([]);resetHistory(null)}}>上一頁</button><span>第 {historyPage+1} 頁</span><button type="button" disabled={historyLoading||!historyMore} onClick={()=>{setHistoryPage(p=>p+1);activeRef.current=null;setActive(null);setMessages([]);resetHistory(null)}}>下一頁</button></div>}
    </section>
    <section className="rounded-2xl border border-border bg-surface min-w-0 flex flex-col overflow-hidden">
     {!selected?<div className="m-auto flex flex-col items-center gap-3 p-10 text-center text-secondary-text"><MessageCircle size={36}/><p className="text-sm">選擇左側的會員諮詢開始回覆</p></div>:<>
