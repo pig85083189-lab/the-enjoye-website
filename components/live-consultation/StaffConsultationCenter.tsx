@@ -12,7 +12,7 @@ const fmt=(raw:string)=>new Date(raw).toLocaleString("zh-TW",{month:"2-digit",da
 const statusText=(status:string)=>status==="pending"?"待回覆":status==="active"?"進行中":"已完成";
 export default function StaffConsultationCenter(){
  const [threads,setThreads]=useState<Thread[]>([]),[active,setActive]=useState<string|null>(null),[messages,setMessages]=useState<Message[]>([]);
- const [stats,setStats]=useState({pending:0,active:0,unread:0,completedToday:0}),[filter,setFilter]=useState("all"),[search,setSearch]=useState("");
+ const [stats,setStats]=useState({pending:0,active:0,unread:0,completedToday:0}),[filter,setFilter]=useState("all"),[historyMode,setHistoryMode]=useState(false),[search,setSearch]=useState("");
  const [draft,setDraft]=useState(""),[error,setError]=useState(""),[pending,setPending]=useState<Pending[]>([]),[staff,setStaff]=useState<Staff[]>([]),[templates,setTemplates]=useState<Template[]>([]);
  const [manager,setManager]=useState(false),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
  const [courses,setCourses]=useState<Card[]>([]),[articles,setArticles]=useState<Card[]>([]);
@@ -147,7 +147,7 @@ export default function StaffConsultationCenter(){
   const data=await res.json();setTemplates(old=>[...old,data.template]);
  };
  const selected=threads.find(t=>t.id===active)||null;
- const visible=threads.filter(t=>(filter==="all"||t.status===filter)&&(!search.trim()||(t.displayName+t.topic+t.latestMessage).toLowerCase().includes(search.trim().toLowerCase())));
+ const visible=threads.filter(t=>(historyMode?t.status==="completed":t.status!=="completed"&&(filter==="all"||t.status===filter))&&(!search.trim()||(t.displayName+t.topic+t.latestMessage).toLowerCase().includes(search.trim().toLowerCase())));
  return <div className="space-y-5">
   <div className="flex flex-wrap justify-between gap-3 items-center"><div><p className="text-xs tracking-widest text-secondary-text">THE ENJOYE · CUSTOMER CARE</p><h1 className="mt-1 text-2xl font-semibold text-text">即時美容諮詢</h1><p className="mt-1 text-sm text-secondary-text">僅顯示目前帳號獲授權的會員對話</p></div>
    <button type="button" onClick={()=>void loadThreads()} className="rounded-xl border border-border bg-surface px-3 py-2 text-sm flex items-center gap-2"><RefreshCw size={15}/>更新</button></div>
@@ -156,8 +156,8 @@ export default function StaffConsultationCenter(){
   </div>
   <div className="grid min-h-[580px] gap-3 lg:grid-cols-[330px_minmax(0,1fr)]">
    <section className="rounded-2xl border border-border bg-surface min-w-0 overflow-hidden">
-    <div className="border-b border-border px-4 py-4"><label className="flex items-center gap-2 rounded-xl bg-background border border-border px-3"><Search size={16} className="text-secondary-text"/><input className="h-10 w-full bg-transparent text-sm outline-none" placeholder="搜尋會員或問題" value={search} onChange={e=>setSearch(e.target.value)}/></label>
-    <select className="mt-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" aria-label="諮詢狀態篩選" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">全部狀態</option><option value="pending">待回覆</option><option value="active">進行中</option><option value="completed">已完成</option></select></div>
+    <div className="border-b border-border px-4 py-4"><div className="mb-3 grid grid-cols-2 gap-2" role="group" aria-label="諮詢分類">{[false,true].map(mode=><button key={String(mode)} type="button" aria-pressed={historyMode===mode} onClick={()=>{setHistoryMode(mode);setFilter("all")}} className={"rounded-lg border border-border px-2 py-2 text-xs "+(historyMode===mode?"bg-primary-light text-primary":"bg-background")}>{mode?"歷史諮詢":"即時諮詢"}</button>)}</div><label className="flex items-center gap-2 rounded-xl bg-background border border-border px-3"><Search size={16} className="text-secondary-text"/><input className="h-10 w-full bg-transparent text-sm outline-none" placeholder="搜尋會員或問題" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+    {!historyMode&&<select className="mt-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" aria-label="諮詢狀態篩選" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">全部狀態</option><option value="pending">待回覆</option><option value="active">進行中</option></select>}</div>
     <div className="max-h-[630px] overflow-y-auto">{!ready?<p className="p-5 text-sm text-secondary-text">載入諮詢中…</p>:visible.length===0?<p className="p-5 text-sm text-secondary-text">目前沒有符合條件的諮詢</p>:visible.map(t=><button type="button" key={t.id} onClick={()=>{if(activeRef.current===t.id)return;activeRef.current=t.id;resetHistory(t.id);messageSequence.current++;setMessages([]);setDraft("");setProfile(null);setProfileOpen(false);setActive(t.id)}} className={"w-full border-b border-border px-4 py-4 text-left hover:bg-primary-light/40 "+(active===t.id?"bg-primary-light/60":"")}>
      <div className="flex gap-2 items-center justify-between"><strong className="truncate text-sm text-text">{t.displayName}</strong><small className="text-[10px] text-secondary-text">{fmt(t.latestAt)}</small></div>
      <div className="mt-1 flex items-center gap-2"><span className="text-xs text-secondary-text truncate flex-1">{t.latestMessage||t.topic}</span>{t.unreadCount>0&&<b className="rounded-full bg-primary px-2 py-0.5 text-[10px] text-white">{t.unreadCount}</b>}</div>
