@@ -2,11 +2,14 @@
 import { createContext,useContext,useEffect,useRef,useState,type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
+import { useLeaveGuard } from "@/features/treatments/LeaveGuard";
+import { shouldUseLeaveGuard } from "@/lib/navigation";
 const Context=createContext({count:0});
 export const useConsultationUnread=()=>useContext(Context).count;
 export function ConsultationNotificationProvider({children,identity}:{children:ReactNode;identity:string}){
  const [count,setCount]=useState(0),[notice,setNotice]=useState(false),[sound,setSound]=useState(false);
  const last=useRef<string|null|undefined>(undefined),seen=useRef(new Set<string>()),audio=useRef<AudioContext|null>(null),soundRef=useRef(false);
+ const {requestNavigate}=useLeaveGuard();
  const pathname=usePathname(),pathRef=useRef(pathname);pathRef.current=pathname;
  useEffect(()=>{
   let alive=true,busy=false;const controller=new AbortController();
@@ -37,5 +40,5 @@ export function ConsultationNotificationProvider({children,identity}:{children:R
  },[identity]);
  useEffect(()=>{if(pathname.startsWith("/staff/live-consultations"))setNotice(false)},[pathname]);
  const toggle=async()=>{if(soundRef.current){soundRef.current=false;setSound(false);return}try{const a=audio.current??new AudioContext();audio.current=a;await a.resume();soundRef.current=a.state==="running";setSound(soundRef.current)}catch{setSound(false)}};
- return <Context.Provider value={{count}}>{children}{notice&&count>0&&<aside role="status" className="fixed right-4 top-16 z-50 w-[min(22rem,calc(100vw-2rem))] rounded-2xl border border-border bg-surface p-4 text-text shadow-lg"><div className="flex items-center justify-between gap-2"><strong>您有新的諮詢訊息</strong><button type="button" aria-label="關閉通知" onClick={()=>setNotice(false)}>×</button></div><p className="mt-2 text-sm">目前有 {count} 則未讀訊息</p><Link className="mt-3 inline-block text-sm underline" href="/staff/live-consultations" onClick={()=>setNotice(false)}>查看對話</Link></aside>}<div className="fixed bottom-24 right-4 z-30 min-[1200px]:bottom-4"><button type="button" aria-pressed={sound} onClick={()=>void toggle()} className="rounded-full border border-border bg-surface px-3 py-2 text-xs text-text shadow-sm">諮詢提示音：{sound?"開啟":"關閉"}</button></div></Context.Provider>
+ return <Context.Provider value={{count}}>{children}{notice&&count>0&&<aside role="status" className="fixed right-4 top-16 z-50 w-[min(22rem,calc(100vw-2rem))] rounded-2xl border border-border bg-surface p-4 text-text shadow-lg"><div className="flex items-center justify-between gap-2"><strong>您有新的諮詢訊息</strong><button type="button" aria-label="關閉通知" onClick={()=>setNotice(false)}>×</button></div><p className="mt-2 text-sm">目前有 {count} 則未讀訊息</p><Link className="mt-3 inline-block text-sm underline" href="/staff/live-consultations" onClick={event=>{if(shouldUseLeaveGuard(pathname)){event.preventDefault();requestNavigate("/staff/live-consultations")}setNotice(false)}}>查看對話</Link></aside>}{pathname.startsWith("/staff/live-consultations")&&<div className="fixed bottom-24 right-4 z-30 min-[1200px]:bottom-4"><button type="button" aria-pressed={sound} onClick={()=>void toggle()} className="rounded-full border border-border bg-surface px-3 py-2 text-xs text-text shadow-sm">諮詢提示音：{sound?"開啟":"關閉"}</button></div>}</Context.Provider>
 }
