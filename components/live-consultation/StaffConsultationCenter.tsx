@@ -4,7 +4,7 @@ import { ImagePlus,MessageCircle,Search,Send,RefreshCw,CheckCircle2 } from "luci
 
 type Thread={id:string;topic:string;status:string;assignedMembershipId:string|null;displayName:string;avatar:string|null;latestMessage:string;latestAt:string;unreadCount:number};
 type Message={id:string;sender_kind:"member"|"staff";kind:string;body:string;imageUrl:string|null;created_at:string;client_message_id:string};
-type Pending={id:string;body:string;file?:File;state:"sending"|"failed"};
+type Pending={conversationId:string;id:string;body:string;file?:File;state:"sending"|"failed"};
 type Staff={id:string;display_name:string;role:string};
 type Template={id:string;title:string;body:string};
 type Card={slug:string;title:string;coverUrl:string|null;priceMinor?:number;durationMinutes?:number};
@@ -19,25 +19,35 @@ export default function StaffConsultationCenter(){
  const [profile,setProfile]=useState<null|{profile?:{name:string|null;phone:string|null;lastVisitDate:string|null};appointments?:Array<{starts_at:string;service_name_snapshot:string}>;treatments?:Array<{completed_at:string;service_name:string}>;notice?:string}>(null);
  const [profileOpen,setProfileOpen]=useState(false);
  const bottom=useRef<HTMLDivElement>(null),filePicker=useRef<HTMLInputElement>(null),last=useRef("");
+ const activeRef=useRef<string|null>(null),messageSequence=useRef(0),threadsBusy=useRef(false);
  const loadThreads=useCallback(async()=>{
+  if(threadsBusy.current)return;
+  threadsBusy.current=true;
   try{
    const res=await fetch("/api/staff/live-consultations",{cache:"no-store"});
    if(!res.ok)throw Error("無法讀取諮詢清單");
    const payload=await res.json();
    setThreads(payload.consultations||[]);setStats(payload.stats);setManager(Boolean(payload.manager));setError("");
   }catch(e){setError(e instanceof Error?e.message:"連線中斷")}
-  finally{setReady(true)}
+  finally{threadsBusy.current=false;setReady(true)}
  },[]);
  const loadMessages=useCallback(async(id:string)=>{
+  if(activeRef.current!==id)return;
+  const sequence=++messageSequence.current;
+  try{
   const res=await fetch("/api/staff/live-consultations/"+id,{cache:"no-store"});
+  if(activeRef.current!==id||sequence!==messageSequence.current)return;
   if(!res.ok){setError("無法讀取對話");return}
-  const payload=await res.json();setMessages(payload.messages||[]);
+  const payload=await res.json();if(activeRef.current!==id||sequence!==messageSequence.current)return;setMessages(payload.messages||[]);
   const arr:Message[]=payload.messages||[];
+  const confirmed=new Set(arr.filter(m=>m.sender_kind==="staff").map(m=>m.client_message_id));
+  setPending(old=>old.filter(p=>p.conversationId!==id||!confirmed.has(p.id)));
   const current=arr.at(-1)?.id||"";
   if(current!==last.current){last.current=current;setTimeout(()=>bottom.current?.scrollIntoView({behavior:"smooth"}),50)}
   if(document.visibilityState==="visible"&&arr.length&&arr.at(-1)?.sender_kind==="member"){
    await fetch("/api/staff/live-consultations/"+id,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"read"})});
   }
+  }catch{if(activeRef.current===id&&sequence===messageSequence.current)setError("連線中斷，將自動重新連線")}
  },[]);
  useEffect(()=>{
   void loadThreads();
@@ -47,14 +57,17 @@ export default function StaffConsultationCenter(){
   const t=setInterval(()=>{if(document.visibilityState==="visible")void loadThreads()},6500);
   const visibility=()=>{if(document.visibilityState==="visible")void loadThreads()};
   document.addEventListener("visibilitychange",visibility);
-  return()=>{clearInterval(t);document.removeEventListener("visibilitychange",visibility)};
+  window.addEventListener("online",visibility);
+  return()=>{clearInterval(t);document.removeEventListener("visibilitychange",visibility);window.removeEventListener("online",visibility)};
  },[loadThreads]);
  useEffect(()=>{
   if(!active)return;
   last.current="";void loadMessages(active);
   setProfile(null);setProfileOpen(false);
   const t=setInterval(()=>{if(document.visibilityState==="visible")void loadMessages(active)},2700);
-  return()=>clearInterval(t);
+  const recover=()=>{if(document.visibilityState==="visible")void loadMessages(active)};
+  window.addEventListener("online",recover);document.addEventListener("visibilitychange",recover);
+  return()=>{clearInterval(t);window.removeEventListener("online",recover);document.removeEventListener("visibilitychange",recover)};
  },[active,loadMessages]);
  const mutate=async(id:string,payload:object)=>{
   setBusy(true);setError("");
@@ -81,13 +94,13 @@ export default function StaffConsultationCenter(){
  };
  const send=()=>{
   if(!active||!draft.trim()||draft.length>4000)return;
-  const p:Pending={id:crypto.randomUUID(),body:draft.trim(),state:"sending"};
+  const p:Pending={conversationId:active,id:crypto.randomUUID(),body:draft.trim(),state:"sending"};
   setPending(list=>[...list,p]);setDraft("");void submit(active,p);
  };
  const pick=(file:File|null)=>{
   if(!active||!file)return;
   if(!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>5242880){setError("圖片格式須為 JPG、PNG、WebP，且小於 5 MB");return}
-  const p:Pending={id:crypto.randomUUID(),body:"圖片",file,state:"sending"};
+  const p:Pending={conversationId:active,id:crypto.randomUUID(),body:"圖片",file,state:"sending"};
   setPending(list=>[...list,p]);void submit(active,p);
  };
  const addTemplate=async()=>{
@@ -109,7 +122,7 @@ export default function StaffConsultationCenter(){
    <section className="rounded-2xl border border-border bg-surface min-w-0 overflow-hidden">
     <div className="border-b border-border px-4 py-4"><label className="flex items-center gap-2 rounded-xl bg-background border border-border px-3"><Search size={16} className="text-secondary-text"/><input className="h-10 w-full bg-transparent text-sm outline-none" placeholder="搜尋會員或問題" value={search} onChange={e=>setSearch(e.target.value)}/></label>
     <select className="mt-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" aria-label="諮詢狀態篩選" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">全部狀態</option><option value="pending">待回覆</option><option value="active">進行中</option><option value="completed">已完成</option></select></div>
-    <div className="max-h-[630px] overflow-y-auto">{!ready?<p className="p-5 text-sm text-secondary-text">載入諮詢中…</p>:visible.length===0?<p className="p-5 text-sm text-secondary-text">目前沒有符合條件的諮詢</p>:visible.map(t=><button type="button" key={t.id} onClick={()=>{setActive(t.id);setPending([])}} className={"w-full border-b border-border px-4 py-4 text-left hover:bg-primary-light/40 "+(active===t.id?"bg-primary-light/60":"")}>
+    <div className="max-h-[630px] overflow-y-auto">{!ready?<p className="p-5 text-sm text-secondary-text">載入諮詢中…</p>:visible.length===0?<p className="p-5 text-sm text-secondary-text">目前沒有符合條件的諮詢</p>:visible.map(t=><button type="button" key={t.id} onClick={()=>{if(activeRef.current===t.id)return;activeRef.current=t.id;messageSequence.current++;setMessages([]);setDraft("");setProfile(null);setProfileOpen(false);setActive(t.id)}} className={"w-full border-b border-border px-4 py-4 text-left hover:bg-primary-light/40 "+(active===t.id?"bg-primary-light/60":"")}>
      <div className="flex gap-2 items-center justify-between"><strong className="truncate text-sm text-text">{t.displayName}</strong><small className="text-[10px] text-secondary-text">{fmt(t.latestAt)}</small></div>
      <div className="mt-1 flex items-center gap-2"><span className="text-xs text-secondary-text truncate flex-1">{t.latestMessage||t.topic}</span>{t.unreadCount>0&&<b className="rounded-full bg-primary px-2 py-0.5 text-[10px] text-white">{t.unreadCount}</b>}</div>
      <div className="mt-2 flex justify-between text-[10px] text-secondary-text"><span>{t.topic}</span><span>{statusText(t.status)}</span></div>
@@ -125,7 +138,7 @@ export default function StaffConsultationCenter(){
         if(profileOpen){setProfileOpen(false);return}
         const r=await fetch("/api/staff/live-consultations/"+selected.id+"/profile",{cache:"no-store"});
         if(!r.ok){setError("無法讀取會員資料");return}
-        setProfile(await r.json());setProfileOpen(true);
+        const data=await r.json();if(activeRef.current!==selected.id)return;setProfile(data);setProfileOpen(true);
       }}>會員資料</button>
      </div></header>
      {profileOpen&&<aside className="border-b border-border bg-primary-light/20 px-4 py-3 text-xs text-text">
@@ -143,7 +156,7 @@ export default function StaffConsultationCenter(){
          :(m.kind==="course"||m.kind==="article")?<RecommendationCard data={m.body} kind={m.kind}/>:m.body}
        </div><small className="mt-1 text-[10px] text-secondary-text">{fmt(m.created_at)} · {m.sender_kind==="staff"?"已送達":"會員"}</small>
       </div>)}
-      {pending.map(p=><div key={p.id} className="flex flex-col items-end"><div className="max-w-[80%] rounded-2xl bg-primary-light px-4 py-2 text-sm">{p.body}</div><small className="mt-1 text-[10px] text-secondary-text">{p.state==="sending"?"傳送中…":<button type="button" className="text-red-600 underline" onClick={()=>active&&void submit(active,p)}>傳送失敗 · 重試</button>}</small></div>)}
+      {pending.filter(p=>p.conversationId===active).map(p=><div key={p.id} className="flex flex-col items-end"><div className="max-w-[80%] rounded-2xl bg-primary-light px-4 py-2 text-sm">{p.body}</div><small className="mt-1 text-[10px] text-secondary-text">{p.state==="sending"?"傳送中…":<button type="button" className="text-red-600 underline" onClick={()=>active===p.conversationId&&void submit(p.conversationId,p)}>傳送失敗 · 重試</button>}</small></div>)}
       <div ref={bottom}/>
      </div>
      <div className="border-t border-border p-3">
