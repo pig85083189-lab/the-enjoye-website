@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { ConsultationNotificationProvider } from "@/components/live-consultation/ConsultationNotificationProvider";
 import { Menu } from "lucide-react";
 import { BottomNavigation } from "@/components/layout/BottomNavigation";
 import { StaffNavDrawer } from "@/components/layout/StaffNavDrawer";
@@ -161,7 +162,7 @@ export function StaffShell({ children, initialUser }: StaffShellProps) {
   return (
     <OrganizationProvider>
       <LeaveGuardProvider>
-        <StaffShellChrome>{children}</StaffShellChrome>
+        <ConsultationNotificationProvider identity={snapshot}><StaffShellChrome>{children}</StaffShellChrome></ConsultationNotificationProvider>
       </LeaveGuardProvider>
     </OrganizationProvider>
   );
