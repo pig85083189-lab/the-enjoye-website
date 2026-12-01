@@ -7,7 +7,7 @@ const noStore = { "Cache-Control": "private, no-store" };
 export async function GET() {
   const ctx = await staffConsultationContext();
   if (!ctx) return NextResponse.json({ error: "NOT_AUTHORIZED" }, { status: 403, headers: noStore });
-  let query = ctx.db.from("live_consultation_conversations").select("id,topic,status,assigned_membership_id,line_subject_hash,last_message_at,member_read_at,staff_read_at,created_at")
+  let query = ctx.db.from("live_consultation_conversations").select("id,topic,status,assigned_membership_id,line_subject_hash,last_message_at,member_read_at,staff_read_at,completed_at,created_at")
     .eq("organization_id", CONSULTATION_ORG).order("last_message_at", { ascending: false, nullsFirst: false }).limit(150);
   if (!ctx.manager) query = query.eq("assigned_membership_id", ctx.membershipId);
   const { data, error } = await query;
@@ -37,7 +37,7 @@ export async function GET() {
       pending: consultations.filter(c => c.status === "pending").length,
       active: consultations.filter(c => c.status === "active").length,
       unread: consultations.reduce((sum,c) => sum+c.unreadCount,0),
-      completedToday: consultations.filter(c => c.status === "completed" && c.latestAt.slice(0,10) === new Date().toISOString().slice(0,10)).length,
+      completedToday: rows.filter(c => c.status === "completed" && !!c.completed_at && c.completed_at.slice(0,10) === new Date().toISOString().slice(0,10)).length,
     }, manager: ctx.manager,
   }, { headers: noStore });
 }
