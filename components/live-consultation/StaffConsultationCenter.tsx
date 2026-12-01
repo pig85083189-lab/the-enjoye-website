@@ -1,0 +1,141 @@
+"use client";
+import { useCallback,useEffect,useRef,useState } from "react";
+import { ImagePlus,MessageCircle,Search,Send,RefreshCw,CheckCircle2 } from "lucide-react";
+
+type Thread={id:string;topic:string;status:string;assignedMembershipId:string|null;displayName:string;avatar:string|null;latestMessage:string;latestAt:string;unreadCount:number};
+type Message={id:string;sender_kind:"member"|"staff";kind:string;body:string;imageUrl:string|null;created_at:string;client_message_id:string};
+type Pending={id:string;body:string;file?:File;state:"sending"|"failed"};
+type Staff={id:string;display_name:string;role:string};
+type Template={id:string;title:string;body:string};
+const fmt=(raw:string)=>new Date(raw).toLocaleString("zh-TW",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
+const statusText=(status:string)=>status==="pending"?"待回覆":status==="active"?"進行中":"已完成";
+export default function StaffConsultationCenter(){
+ const [threads,setThreads]=useState<Thread[]>([]),[active,setActive]=useState<string|null>(null),[messages,setMessages]=useState<Message[]>([]);
+ const [stats,setStats]=useState({pending:0,active:0,unread:0,completedToday:0}),[filter,setFilter]=useState("all"),[search,setSearch]=useState("");
+ const [draft,setDraft]=useState(""),[error,setError]=useState(""),[pending,setPending]=useState<Pending[]>([]),[staff,setStaff]=useState<Staff[]>([]),[templates,setTemplates]=useState<Template[]>([]);
+ const [manager,setManager]=useState(false),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
+ const bottom=useRef<HTMLDivElement>(null),filePicker=useRef<HTMLInputElement>(null),last=useRef("");
+ const loadThreads=useCallback(async()=>{
+  try{
+   const res=await fetch("/api/staff/live-consultations",{cache:"no-store"});
+   if(!res.ok)throw Error("無法讀取諮詢清單");
+   const payload=await res.json();
+   setThreads(payload.consultations||[]);setStats(payload.stats);setManager(Boolean(payload.manager));setError("");
+  }catch(e){setError(e instanceof Error?e.message:"連線中斷")}
+  finally{setReady(true)}
+ },[]);
+ const loadMessages=useCallback(async(id:string)=>{
+  const res=await fetch("/api/staff/live-consultations/"+id,{cache:"no-store"});
+  if(!res.ok){setError("無法讀取對話");return}
+  const payload=await res.json();setMessages(payload.messages||[]);
+  const arr:Message[]=payload.messages||[];
+  const current=arr.at(-1)?.id||"";
+  if(current!==last.current){last.current=current;setTimeout(()=>bottom.current?.scrollIntoView({behavior:"smooth"}),50)}
+  if(document.visibilityState==="visible"&&arr.length&&arr.at(-1)?.sender_kind==="member"){
+   await fetch("/api/staff/live-consultations/"+id,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"read"})});
+  }
+ },[]);
+ useEffect(()=>{
+  void loadThreads();
+  void fetch("/api/staff/live-consultations/templates").then(r=>r.ok?r.json():null).then(r=>{if(r)setTemplates(r.templates||[])}).catch(()=>{});
+  void fetch("/api/staff/live-consultations/staff").then(r=>r.ok?r.json():null).then(r=>{if(r)setStaff(r.staff||[])}).catch(()=>{});
+  const t=setInterval(()=>{if(document.visibilityState==="visible")void loadThreads()},6500);
+  const visibility=()=>{if(document.visibilityState==="visible")void loadThreads()};
+  document.addEventListener("visibilitychange",visibility);
+  return()=>{clearInterval(t);document.removeEventListener("visibilitychange",visibility)};
+ },[loadThreads]);
+ useEffect(()=>{
+  if(!active)return;
+  last.current="";void loadMessages(active);
+  const t=setInterval(()=>{if(document.visibilityState==="visible")void loadMessages(active)},2700);
+  return()=>clearInterval(t);
+ },[active,loadMessages]);
+ const mutate=async(id:string,payload:object)=>{
+  setBusy(true);setError("");
+  try{
+   const res=await fetch("/api/staff/live-consultations/"+id,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+   if(!res.ok)throw Error("操作失敗，請稍後再試");
+   await loadThreads();await loadMessages(id);
+  }catch(e){setError(e instanceof Error?e.message:"操作失敗")}
+  finally{setBusy(false)}
+ };
+ const submit=async(id:string,item:Pending)=>{
+  setPending(items=>items.map(p=>p.id===item.id?{...p,state:"sending"}:p));
+  try{
+   let result:Response;
+   if(item.file){
+    const form=new FormData();form.append("file",item.file);form.append("clientMessageId",item.id);
+    result=await fetch("/api/staff/live-consultations/"+id+"/image",{method:"POST",body:form});
+   }else{
+    result=await fetch("/api/staff/live-consultations/"+id,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"send",text:item.body,clientMessageId:item.id})});
+   }
+   if(!result.ok)throw Error("傳送失敗");
+   setPending(items=>items.filter(p=>p.id!==item.id));await loadMessages(id);await loadThreads();
+  }catch{setPending(items=>items.map(p=>p.id===item.id?{...p,state:"failed"}:p))}
+ };
+ const send=()=>{
+  if(!active||!draft.trim()||draft.length>4000)return;
+  const p:Pending={id:crypto.randomUUID(),body:draft.trim(),state:"sending"};
+  setPending(list=>[...list,p]);setDraft("");void submit(active,p);
+ };
+ const pick=(file:File|null)=>{
+  if(!active||!file)return;
+  if(!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>5242880){setError("圖片格式須為 JPG、PNG、WebP，且小於 5 MB");return}
+  const p:Pending={id:crypto.randomUUID(),body:"圖片",file,state:"sending"};
+  setPending(list=>[...list,p]);void submit(active,p);
+ };
+ const addTemplate=async()=>{
+  const title=window.prompt("常用回覆標題");if(!title?.trim())return;
+  const body=window.prompt("回覆內容");if(!body?.trim())return;
+  const res=await fetch("/api/staff/live-consultations/templates",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title,body})});
+  if(!res.ok){setError("儲存範本失敗");return}
+  const data=await res.json();setTemplates(old=>[...old,data.template]);
+ };
+ const selected=threads.find(t=>t.id===active)||null;
+ const visible=threads.filter(t=>(filter==="all"||t.status===filter)&&(!search.trim()||(t.displayName+t.topic+t.latestMessage).toLowerCase().includes(search.trim().toLowerCase())));
+ return <div className="space-y-5">
+  <div className="flex flex-wrap justify-between gap-3 items-center"><div><p className="text-xs tracking-widest text-secondary-text">THE ENJOYE · CUSTOMER CARE</p><h1 className="mt-1 text-2xl font-semibold text-text">即時美容諮詢</h1><p className="mt-1 text-sm text-secondary-text">僅顯示目前帳號獲授權的會員對話</p></div>
+   <button type="button" onClick={()=>void loadThreads()} className="rounded-xl border border-border bg-surface px-3 py-2 text-sm flex items-center gap-2"><RefreshCw size={15}/>更新</button></div>
+  <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+   {[["待回覆",stats.pending],["進行中",stats.active],["未讀訊息",stats.unread],["今日已完成",stats.completedToday]].map(([label,value])=><div key={label} className="rounded-2xl border border-border bg-surface px-4 py-4"><p className="text-xs text-secondary-text">{label}</p><p className="mt-2 text-2xl font-semibold text-text">{value}</p></div>)}
+  </div>
+  <div className="grid min-h-[580px] gap-3 lg:grid-cols-[330px_minmax(0,1fr)]">
+   <section className="rounded-2xl border border-border bg-surface min-w-0 overflow-hidden">
+    <div className="border-b border-border px-4 py-4"><label className="flex items-center gap-2 rounded-xl bg-background border border-border px-3"><Search size={16} className="text-secondary-text"/><input className="h-10 w-full bg-transparent text-sm outline-none" placeholder="搜尋會員或問題" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+    <select className="mt-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" aria-label="諮詢狀態篩選" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">全部狀態</option><option value="pending">待回覆</option><option value="active">進行中</option><option value="completed">已完成</option></select></div>
+    <div className="max-h-[630px] overflow-y-auto">{!ready?<p className="p-5 text-sm text-secondary-text">載入諮詢中…</p>:visible.length===0?<p className="p-5 text-sm text-secondary-text">目前沒有符合條件的諮詢</p>:visible.map(t=><button type="button" key={t.id} onClick={()=>{setActive(t.id);setPending([])}} className={"w-full border-b border-border px-4 py-4 text-left hover:bg-primary-light/40 "+(active===t.id?"bg-primary-light/60":"")}>
+     <div className="flex gap-2 items-center justify-between"><strong className="truncate text-sm text-text">{t.displayName}</strong><small className="text-[10px] text-secondary-text">{fmt(t.latestAt)}</small></div>
+     <div className="mt-1 flex items-center gap-2"><span className="text-xs text-secondary-text truncate flex-1">{t.latestMessage||t.topic}</span>{t.unreadCount>0&&<b className="rounded-full bg-primary px-2 py-0.5 text-[10px] text-white">{t.unreadCount}</b>}</div>
+     <div className="mt-2 flex justify-between text-[10px] text-secondary-text"><span>{t.topic}</span><span>{statusText(t.status)}</span></div>
+    </button>)}</div>
+   </section>
+   <section className="rounded-2xl border border-border bg-surface min-w-0 flex flex-col overflow-hidden">
+    {!selected?<div className="m-auto flex flex-col items-center gap-3 p-10 text-center text-secondary-text"><MessageCircle size={36}/><p className="text-sm">選擇左側的會員諮詢開始回覆</p></div>:<>
+     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4"><div><h2 className="font-semibold text-text">{selected.displayName}</h2><p className="text-xs text-secondary-text mt-1">{selected.topic} · {statusText(selected.status)}</p></div><div className="flex flex-wrap gap-2">
+      {manager&&<select aria-label="指定美容師" className="rounded-lg border border-border bg-background px-2 py-2 text-xs" value={selected.assignedMembershipId||""} onChange={e=>e.target.value&&void mutate(selected.id,{action:"assign",membershipId:e.target.value})}><option value="">尚未指派</option>{staff.map(s=><option key={s.id} value={s.id}>{s.display_name||s.role}</option>)}</select>}
+      {!selected.assignedMembershipId&&<button type="button" disabled={busy} onClick={()=>void mutate(selected.id,{action:"take"})} className="rounded-lg bg-primary-light px-3 py-2 text-xs text-primary">接手諮詢</button>}
+      <button type="button" disabled={busy} onClick={()=>void mutate(selected.id,{action:"status",status:selected.status==="completed"?"active":"completed"})} className="flex items-center gap-1 rounded-lg border border-border px-3 py-2 text-xs"><CheckCircle2 size={14}/>{selected.status==="completed"?"重新開啟":"標記完成"}</button>
+     </div></header>
+     <div className="flex-1 min-h-[350px] max-h-[550px] overflow-y-auto p-4 space-y-4 bg-background/40">
+      {messages.map(m=><div key={m.id} className={"flex flex-col "+(m.sender_kind==="staff"?"items-end":"items-start")}>
+       <div className={"max-w-[84%] rounded-2xl px-4 py-2 text-sm leading-7 whitespace-pre-wrap break-words "+(m.sender_kind==="staff"?"bg-primary-light text-text":"bg-white border border-border text-text")}>
+        {m.kind==="image"?(m.imageUrl?<a href={m.imageUrl} rel="noreferrer" target="_blank"><img src={m.imageUrl} alt="諮詢圖片" className="max-w-full max-h-64 rounded-xl"/></a>:"圖片連結更新中"):m.body}
+       </div><small className="mt-1 text-[10px] text-secondary-text">{fmt(m.created_at)} · {m.sender_kind==="staff"?"已送達":"會員"}</small>
+      </div>)}
+      {pending.map(p=><div key={p.id} className="flex flex-col items-end"><div className="max-w-[80%] rounded-2xl bg-primary-light px-4 py-2 text-sm">{p.body}</div><small className="mt-1 text-[10px] text-secondary-text">{p.state==="sending"?"傳送中…":<button type="button" className="text-red-600 underline" onClick={()=>active&&void submit(active,p)}>傳送失敗 · 重試</button>}</small></div>)}
+      <div ref={bottom}/>
+     </div>
+     <div className="border-t border-border p-3">
+      <div className="flex items-center gap-2 overflow-x-auto pb-3">{templates.map(t=><button type="button" key={t.id} title={t.body} onClick={()=>setDraft(t.body)} className="shrink-0 rounded-full border border-border px-3 py-1.5 text-xs">{t.title}</button>)}{manager&&<button type="button" onClick={()=>void addTemplate()} className="shrink-0 text-xs text-primary underline">＋常用回覆</button>}</div>
+      <input ref={filePicker} hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{pick(e.target.files?.[0]||null);e.target.value=""}}/>
+      <div className="flex items-end gap-2"><button type="button" aria-label="上傳諮詢圖片" onClick={()=>filePicker.current?.click()} className="rounded-xl border border-border p-3"><ImagePlus size={18}/></button>
+       <textarea rows={2} value={draft} maxLength={4000} onChange={e=>setDraft(e.target.value)} placeholder="輸入美容諮詢回覆…" className="min-w-0 flex-1 resize-none rounded-xl border border-border bg-background p-3 text-sm outline-primary"/>
+       <button type="button" disabled={!draft.trim()} onClick={send} className="flex items-center gap-1 rounded-xl bg-primary px-3 py-3 text-sm text-white disabled:opacity-40"><Send size={16}/>傳送</button>
+      </div>
+     </div>
+    </>}
+   </section>
+  </div>
+  {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
+ </div>;
+}
