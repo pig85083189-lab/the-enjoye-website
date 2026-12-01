@@ -98,6 +98,13 @@ export default function StaffConsultationCenter(){
   window.addEventListener("online",recover);document.addEventListener("visibilitychange",recover);
   return()=>{clearInterval(t);window.removeEventListener("online",recover);document.removeEventListener("visibilitychange",recover)};
  },[active,loadMessages]);
+ useEffect(()=>{
+  if(!active)return;
+  const source=new EventSource("/api/staff/live-consultations/"+encodeURIComponent(active)+"/events");
+  const receive=()=>{if(activeRef.current===active&&document.visibilityState==="visible"){void loadMessages(active);void loadThreads()}};
+  source.addEventListener("refresh",receive);
+  return()=>{source.removeEventListener("refresh",receive);source.close()};
+ },[active,loadMessages,loadThreads]);
  const mutate=async(id:string,payload:object)=>{
   setBusy(true);setError("");
   try{
