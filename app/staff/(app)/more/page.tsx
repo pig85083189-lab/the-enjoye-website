@@ -1,4 +1,5 @@
 "use client";
+import { useConsultationUnread } from "@/components/live-consultation/ConsultationNotificationProvider";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -16,6 +17,7 @@ import { LogOut } from "lucide-react";
 
 export default function MorePage() {
   const router = useRouter();
+  const unread = useConsultationUnread();
   const { organization, membership, organizations } = useOrganization();
   const session = getSession();
   const grouped = groupNavigationItems(getMoreHubItems(membership?.role));
@@ -56,6 +58,7 @@ export default function MorePage() {
                       <div className="min-w-0 flex-1">
                         <p className="text-[15px] font-semibold text-text">
                           {item.moreHubPrimary && item.clusterLabel ? item.clusterLabel : item.label}
+                          {item.id==="live-consultations"&&unread>0&&<span className="ml-2 rounded-full bg-red-600 px-2 py-0.5 text-[10px] text-white" aria-label={unread+" 則未讀諮詢"}>{unread>99?"99+":unread}</span>}
                           {item.badge ? (
                             <span className="ml-2 rounded-full bg-primary-light px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-primary">
                               {item.badge}
