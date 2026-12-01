@@ -16,7 +16,7 @@ export default function StaffConsultationCenter(){
  const [draft,setDraft]=useState(""),[error,setError]=useState(""),[pending,setPending]=useState<Pending[]>([]),[staff,setStaff]=useState<Staff[]>([]),[templates,setTemplates]=useState<Template[]>([]);
  const [manager,setManager]=useState(false),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
  const [courses,setCourses]=useState<Card[]>([]),[articles,setArticles]=useState<Card[]>([]);
- const [profile,setProfile]=useState<null|{profile?:{name:string|null;phone:string|null;lastVisitDate:string|null};appointments?:Array<{starts_at:string;service_name_snapshot:string}>;treatments?:Array<{completed_at:string;service_name:string}>;balance?:number|null;notice?:string}>(null);
+ const [profile,setProfile]=useState<null|{profile?:{name:string|null;phone:string|null;lastVisitDate:string|null};appointments?:Array<{starts_at:string;service_name_snapshot:string}>;treatments?:Array<{completed_at:string;service_name:string}>;packages?:Array<{id:string;name:string;total:number;remaining:number|null;status:string;expiresAt:string|null}>;balance?:number|null;notice?:string}>(null);
  const [profileOpen,setProfileOpen]=useState(false);
  const bottom=useRef<HTMLDivElement>(null),filePicker=useRef<HTMLInputElement>(null),last=useRef("");
  const activeRef=useRef<string|null>(null),messageSequence=useRef(0),threadsBusy=useRef(false);
@@ -181,6 +181,7 @@ export default function StaffConsultationCenter(){
        <strong>會員唯讀摘要</strong>{profile?.profile?<div className="mt-2 space-y-1">
         <p>姓名：{profile.profile.name||"未提供"}</p>
         <p>儲值金餘額：{typeof profile.balance==="number"?`NT$ ${profile.balance.toLocaleString("zh-TW")}`:"未取得授權或無可驗證餘額"}</p>
+        <div>套票紀錄：{profile.packages?.length?profile.packages.map(p=><p key={p.id}>{p.name} · 購買 {p.total} 堂 · {p.remaining===null?"剩餘堂數無法驗證":`剩餘 ${p.remaining} 堂`} · {p.status==="ACTIVE"?"有效":p.status}</p>):"無可顯示紀錄"}</div>
         <p>上次保養：{profile.profile.lastVisitDate||"無紀錄"}</p>
         <p>最近療程：{profile.treatments?.map(t=>t.service_name).filter(Boolean).join("、")||"無紀錄"}</p>
         <p>最近預約：{profile.appointments?.map(a=>a.service_name_snapshot).filter(Boolean).join("、")||"無紀錄"}</p>
