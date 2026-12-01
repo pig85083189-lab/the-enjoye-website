@@ -82,6 +82,50 @@ export async function POST(request: NextRequest, props: Params) {
     });
     return NextResponse.json({ok:true},{headers});
   }
+  if(body.action === "recommend"){
+    if(!["course","article"].includes(body.kind)||
+       typeof body.slug!=="string"||!/^[a-z0-9][a-z0-9-]{0,119}$/.test(body.slug)||
+       !/^[0-9a-f-]{36}$/i.test(String(body.clientMessageId)))return fail(400,"INVALID_RECOMMENDATION");
+    const isCourse=body.kind==="course";
+    const table=isCourse?"course_cms_publications":"care_article_publications";
+    const found=await ctx.db.from(table).select(isCourse?"slug,title,cover_url,service_id":"slug,title,cover_url")
+       .eq("organization_id",CONSULTATION_ORG).eq("slug",body.slug).not("published_at","is",null).maybeSingle();
+    if(found.error||!found.data)return fail(404,"NOT_PUBLISHED");
+    const content=found.data as {slug:string;title:string;cover_url:string|null;service_id?:string};
+    const officialBase=isCourse?process.env.COURSE_CMS_BOOKING_SUPABASE_URL:null;
+    const officialKey=isCourse?process.env.COURSE_CMS_BOOKING_SUPABASE_SERVICE_ROLE_KEY:null;
+    let priceMinor:number|null=null,durationMinutes:number|null=null;
+    if(isCourse){
+      if(officialBase!=="https://knccefcxncglgpmvgqlp.supabase.co"||!officialKey)return fail(503,"BOOKING_CATALOG_UNAVAILABLE");
+      const {createClient}=await import("@supabase/supabase-js");
+      const booking=createClient(officialBase,officialKey,{auth:{persistSession:false,autoRefreshToken:false}});
+      const service=await booking.from("services").select("price_minor,duration_minutes")
+        .eq("organization_id","f59c48df-68d1-4718-822c-f03e21aa5d9d")
+        .eq("id",content.service_id).eq("is_active",true).maybeSingle();
+      if(service.error||!service.data)return fail(404,"SERVICE_NOT_AVAILABLE");
+      priceMinor=Number(service.data.price_minor);
+      durationMinutes=service.data.duration_minutes;
+    }
+    const serialized=JSON.stringify({
+      slug:content.slug,title:content.title,coverUrl:content.cover_url,
+      priceMinor,durationMinutes
+    });
+    if(serialized.length>4000)return fail(413,"CARD_TOO_LARGE");
+    const inserted=await ctx.db.from("live_consultation_messages").upsert({
+       conversation_id:conversationId,organization_id:CONSULTATION_ORG,
+       sender_kind:"staff",sender_key:ctx.membershipId,client_message_id:body.clientMessageId,
+       kind:body.kind,body:serialized,
+    },{onConflict:"conversation_id,sender_kind,client_message_id",ignoreDuplicates:true});
+    if(inserted.error)return fail(503,"SEND_FAILED");
+    const record=await ctx.db.from("live_consultation_messages").select("id,created_at")
+       .eq("conversation_id",conversationId).eq("sender_kind","staff")
+       .eq("client_message_id",body.clientMessageId).maybeSingle();
+    if(record.error||!record.data)return fail(503,"SEND_UNCONFIRMED");
+    await ctx.db.from("live_consultation_conversations")
+       .update({status:"active",last_message_at:record.data.created_at,updated_at:new Date().toISOString()})
+       .eq("id",conversationId).eq("organization_id",CONSULTATION_ORG);
+    return NextResponse.json({ok:true,id:record.data.id},{headers});
+  }
   if (body.action !== "send" || typeof body.text !== "string" || !body.text.trim() ||
       body.text.length > 4000 || !/^[0-9a-f-]{36}$/i.test(String(body.clientMessageId))) return fail(400,"INVALID_MESSAGE");
   const message = await ctx.db.from("live_consultation_messages").upsert({
