@@ -16,13 +16,17 @@ export async function GET(request: NextRequest, props: Params) {
   const row = await staffConversation(ctx, conversationId);
   if (!row) return fail(404, "NOT_FOUND");
   const after = request.nextUrl.searchParams.get("after");
+ const before=request.nextUrl.searchParams.get("before"),beforeId=request.nextUrl.searchParams.get("beforeId");
+ if(before!==null||beforeId!==null){if(after||!before||!beforeId||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(before)||!Number.isFinite(Date.parse(before))||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(beforeId))return fail(400,"INVALID_CURSOR");}
+
   let query = ctx.db.from("live_consultation_messages")
     .select("id,conversation_id,sender_kind,kind,body,attachment_path,created_at,client_message_id")
-    .eq("conversation_id", row.id).eq("organization_id", CONSULTATION_ORG).order("created_at",{ascending:Boolean(after)}).order("id",{ascending:Boolean(after)}).limit(150);
+    .eq("conversation_id", row.id).eq("organization_id", CONSULTATION_ORG).order("created_at",{ascending:Boolean(after)}).order("id",{ascending:Boolean(after)}).limit(151);
   if (after && !Number.isNaN(Date.parse(after))) query = query.gt("created_at", after);
+  if(before&&beforeId)query=query.or(`created_at.lt.${before},and(created_at.eq.${before},id.lt.${beforeId})`);
   const result = await query;
   if (result.error) return fail(503, "MESSAGES_UNAVAILABLE");
-  return NextResponse.json({ messages: await signedMessagePictures(ctx.db,after?(result.data||[]):(result.data||[]).reverse()), status: row.status,
+  return NextResponse.json({ messages: await signedMessagePictures(ctx.db,after?(result.data||[]).slice(0,150):(result.data||[]).slice(0,150).reverse()), hasMore:(result.data||[]).length>150,status: row.status,
     assignedMembershipId: row.assigned_membership_id, memberReadAt: row.member_read_at,
     staffReadAt: row.staff_read_at }, { headers });
 }
