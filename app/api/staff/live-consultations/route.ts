@@ -25,7 +25,7 @@ export async function GET() {
         .select("conversation_id,body,kind,created_at,sender_kind")
         .eq("organization_id",CONSULTATION_ORG)
         .in("conversation_id",rows.map(c=>c.id))
-        .order("created_at",{ascending:false}).limit(10000)
+        .order("created_at",{ascending:false}).limit(1000)
     : {data:[],error:null};
   if(allMessages.error)return NextResponse.json({error:"MESSAGES_UNAVAILABLE"},{status:503,headers:noStore});
   const recentByConversation=new Map<string,{body:string;kind:string;created_at:string}>();
