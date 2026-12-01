@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { createServiceRoleClient } from "@/lib/supabase/admin";
+import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { processConsultationLine } from "@/lib/live-consultation/line-worker";
 import { resolveConsultationLineRecipient } from "@/lib/live-consultation/line-recipient";
 export const runtime="nodejs";
@@ -13,7 +13,7 @@ export async function GET(req:NextRequest){
  const expected=Buffer.from("Bearer "+(secret||""));
  if(!secret||actual.length!==expected.length||!timingSafeEqual(actual,expected))return NextResponse.json({error:"UNAUTHORIZED"},{status:401,headers});
  if(process.env.VERCEL_ENV!=="production"||process.env.BEAUTY_OS_CONSULTATION_LINE_OPEN!=="true"||process.env.BEAUTY_OS_CONSULTATION_LINE_ORG!=="org-the-enjoye")return NextResponse.json({status:"disabled"},{headers});
- const db=createServiceRoleClient();
+ const db=createBeautyOsFinanceClient();
  if(!db)return NextResponse.json({error:"CONFIG_REQUIRED"},{status:503,headers});
  const pending=await db.from("live_consultation_notifications").select("message_id").eq("channel","line").eq("status","pending").is("claim_token",null).gte("created_at",new Date(Date.now()-86400000).toISOString()).lte("created_at",new Date(Date.now()-45000).toISOString()).order("created_at",{ascending:true}).limit(100);
  if(pending.error)return NextResponse.json({error:"QUEUE_UNAVAILABLE"},{status:503,headers});
