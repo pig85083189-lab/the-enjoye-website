@@ -15,10 +15,20 @@ export async function GET(req:NextRequest){
  if(process.env.VERCEL_ENV!=="production"||process.env.BEAUTY_OS_CONSULTATION_LINE_OPEN!=="true"||process.env.BEAUTY_OS_CONSULTATION_LINE_ORG!=="org-the-enjoye")return NextResponse.json({status:"disabled"},{headers});
  const db=createServiceRoleClient();
  if(!db)return NextResponse.json({error:"CONFIG_REQUIRED"},{status:503,headers});
- const pending=await db.from("live_consultation_notifications").select("message_id").eq("channel","line").eq("status","pending").is("claim_token",null).gte("created_at",new Date(Date.now()-86400000).toISOString()).lte("created_at",new Date(Date.now()-45000).toISOString()).order("created_at",{ascending:true}).limit(5);
+ const pending=await db.from("live_consultation_notifications").select("message_id").eq("channel","line").eq("status","pending").is("claim_token",null).gte("created_at",new Date(Date.now()-86400000).toISOString()).lte("created_at",new Date(Date.now()-45000).toISOString()).order("created_at",{ascending:true}).limit(100);
  if(pending.error)return NextResponse.json({error:"QUEUE_UNAVAILABLE"},{status:503,headers});
  const counts:Record<string,number>={};
+ let attempted=0;
  for(const row of pending.data||[]){
+  if(attempted>=5)break;
+  const decision=await db.rpc("live_consultation_line_decision",{p_message_id:row.message_id});
+  if(decision.error)continue;
+  if(decision.data==="skip"){
+   await db.from("live_consultation_notifications").update({status:"skipped"}).eq("message_id",row.message_id).eq("channel","line").eq("status","pending").is("claim_token",null);
+   continue;
+  }
+  if(decision.data!=="eligible")continue;
+  attempted++;
   let status:string;
   try{status=await processConsultationLine(db,row.message_id,id=>resolveConsultationLineRecipient(db,id))}catch{status="confirmation_required"}
   counts[status]=(counts[status]||0)+1;
