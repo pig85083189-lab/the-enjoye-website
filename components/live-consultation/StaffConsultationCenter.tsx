@@ -20,6 +20,7 @@ export default function StaffConsultationCenter(){
  const [profileOpen,setProfileOpen]=useState(false);
  const bottom=useRef<HTMLDivElement>(null),filePicker=useRef<HTMLInputElement>(null),last=useRef("");
  const activeRef=useRef<string|null>(null),messageSequence=useRef(0),threadsBusy=useRef(false);
+ const messageBusy=useRef<string|null>(null);
  const historyOwner=useRef<string|null>(null),historyBusy=useRef(false);
  const [older,setOlder]=useState<Message[]>([]),[hasOlder,setHasOlder]=useState(false),[loadingOlder,setLoadingOlder]=useState(false);
  const historyCursor=useRef<{id:string;created_at:string}|null>(null);
@@ -50,17 +51,20 @@ export default function StaffConsultationCenter(){
    const res=await fetch("/api/staff/live-consultations",{cache:"no-store"});
    if(!res.ok)throw Error("無法讀取諮詢清單");
    const payload=await res.json();
-   setThreads(payload.consultations||[]);setStats(payload.stats);setManager(Boolean(payload.manager));setError("");
+   const rows:Thread[]=payload.consultations||[];
+   if(activeRef.current&&!rows.some(t=>t.id===activeRef.current)){activeRef.current=null;messageSequence.current++;setActive(null);setMessages([]);resetHistory(null);setProfile(null);setProfileOpen(false);setDraft("");}
+   setThreads(rows);setStats(payload.stats);setManager(Boolean(payload.manager));setError("");
   }catch(e){setError(e instanceof Error?e.message:"連線中斷")}
   finally{threadsBusy.current=false;setReady(true)}
  },[]);
  const loadMessages=useCallback(async(id:string)=>{
-  if(activeRef.current!==id)return;
+  if(activeRef.current!==id||messageBusy.current===id)return;
+  messageBusy.current=id;
   const sequence=++messageSequence.current;
   try{
   const res=await fetch("/api/staff/live-consultations/"+id,{cache:"no-store"});
   if(activeRef.current!==id||sequence!==messageSequence.current)return;
-  if(!res.ok){setError("無法讀取對話");return}
+  if(!res.ok){if(res.status===403||res.status===404){setMessages([]);resetHistory(null);setProfile(null);setProfileOpen(false);setDraft("");activeRef.current=null;setActive(null);messageSequence.current++;}setError("無法讀取對話");return}
   const payload=await res.json();if(activeRef.current!==id||sequence!==messageSequence.current)return;setMessages(old=>{if(!historyStarted.current)return payload.messages||[];return Array.from(new Map([...old,...(payload.messages||[])].map((m:Message)=>[m.id,m])).values()) as Message[]});
   if(!historyStarted.current){historyCursor.current=payload.messages?.[0]||null;setHasOlder(Boolean(payload.hasMore))}
   const arr:Message[]=payload.messages||[];
@@ -72,6 +76,7 @@ export default function StaffConsultationCenter(){
    await fetch("/api/staff/live-consultations/"+id,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"read"})});
   }
   }catch{if(activeRef.current===id&&sequence===messageSequence.current)setError("連線中斷，將自動重新連線")}
+ finally{if(messageBusy.current===id)messageBusy.current=null}
  },[]);
  useEffect(()=>{
   void loadThreads();
