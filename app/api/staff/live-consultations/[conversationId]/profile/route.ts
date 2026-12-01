@@ -1,3 +1,4 @@
+import { GET as readStoredValueBalance } from "@/app/api/staff/stored-value/balance/route";
 import { NextResponse } from "next/server";
 import { CONSULTATION_ORG,staffConsultationContext,staffConversation } from "@/lib/live-consultation/server";
 
@@ -23,7 +24,7 @@ export async function GET(_request:Request,{params}:Params){
  // An explicit unbound or blocked record overrides an old verified_at link.
  const bindings=await ctx.db.from("line_customer_bindings")
  .select("customer_uuid,verified,status,bound_at,confirmed_at,unbound_at,blocked_at")
- .eq("line_user_id_hash",conversation.line_subject_hash).limit(51);
+ .eq("organization_id","org-the-enjoye").eq("line_user_id_hash",conversation.line_subject_hash).limit(51);
  if(bindings.error||!bindings.data||bindings.data.length>50)
   return NextResponse.json(blank,{headers});
  const linked=bindings.data.filter(b=>b.customer_uuid===verified.customer_id);
@@ -46,11 +47,22 @@ export async function GET(_request:Request,{params}:Params){
    .eq("organization_id",CONSULTATION_ORG).eq("customer_id",verified.customer_id)
    .order("created_at",{ascending:false}).limit(5),
  ]);
+ const balanceUrl=new URL(_request.url);
+ balanceUrl.pathname="/api/staff/stored-value/balance";
+ balanceUrl.search="";
+ balanceUrl.searchParams.set("organizationId","org-the-enjoye");
+ balanceUrl.searchParams.set("customerId",verified.customer_id);
+ let balance:number|null=null;
+ try{
+  const response=await readStoredValueBalance(new Request(balanceUrl,{headers:_request.headers}));
+  if(response.ok){const data=await response.json();if(data.status==="active"&&typeof data.balanceMinor==="number"&&Number.isSafeInteger(data.balanceMinor))balance=data.balanceMinor;}
+ }catch{/* Fail closed: never substitute an estimated or zero balance. */}
+ if(!await staffConversation(ctx,conversationId))return NextResponse.json({error:"NOT_FOUND"},{status:404,headers});
  return NextResponse.json({
   profile:{name:customer.data.preferred_name||customer.data.full_name,phone:customer.data.phone||null,lastVisitDate:customer.data.last_visit_date},
   appointments:appointments.error?[]:appointments.data||[],
   treatments:treatments.error?[]:treatments.data||[],
   packages:packages.error?[]:packages.data||[],
-  balance:null,notice:"本畫面僅顯示授權會員的唯讀摘要。儲值餘額與套票實際剩餘堂數需沿用原本授權查詢，不顯示未驗證數值。",
+  balance,notice:"本畫面僅顯示授權會員的唯讀摘要。未取得授權或無法驗證的財務資料不顯示。",
  },{headers});
 }
