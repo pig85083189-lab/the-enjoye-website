@@ -1,5 +1,6 @@
 "use client";
 
+import CustomerConsultationHistory from "@/components/live-consultation/CustomerConsultationHistory";
 import { useState } from "react";
 import Link from "next/link";
 import { Card } from "@/components/ui/Card";
@@ -62,6 +63,7 @@ export function ConsultationsTab({ customerId }: ConsultationsTabProps) {
 
   return (
     <div className="space-y-4">
+      <CustomerConsultationHistory key={customerId} customerId={customerId}/>
       <div className="flex justify-end">
         <Link href={`/staff/customers/${customerId}/consultation/new`}>
           <Button variant="secondary" className="min-h-11">
