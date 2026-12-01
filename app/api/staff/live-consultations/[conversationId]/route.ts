@@ -63,7 +63,7 @@ export async function POST(request: NextRequest, props: Params) {
   }
   if (body.action === "status" && ["active","completed"].includes(body.status)) {
     const result = await ctx.db.from("live_consultation_conversations").update({
-      status:body.status,updated_at:new Date().toISOString(),
+      status:body.status,completed_at:body.status==="completed"?new Date().toISOString():null,updated_at:new Date().toISOString(),
     }).eq("id",conversationId).eq("organization_id",CONSULTATION_ORG);
     return result.error ? fail(503,"STATUS_FAILED") : NextResponse.json({ok:true},{headers});
   }
