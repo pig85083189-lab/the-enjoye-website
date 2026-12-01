@@ -16,6 +16,8 @@ export default function StaffConsultationCenter(){
  const [draft,setDraft]=useState(""),[error,setError]=useState(""),[pending,setPending]=useState<Pending[]>([]),[staff,setStaff]=useState<Staff[]>([]),[templates,setTemplates]=useState<Template[]>([]);
  const [manager,setManager]=useState(false),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
  const [courses,setCourses]=useState<Card[]>([]),[articles,setArticles]=useState<Card[]>([]);
+ const [profile,setProfile]=useState<null|{profile?:{name:string|null;phone:string|null;lastVisitDate:string|null};appointments?:Array<{starts_at:string;service_name_snapshot:string}>;treatments?:Array<{completed_at:string;service_name:string}>;notice?:string}>(null);
+ const [profileOpen,setProfileOpen]=useState(false);
  const bottom=useRef<HTMLDivElement>(null),filePicker=useRef<HTMLInputElement>(null),last=useRef("");
  const loadThreads=useCallback(async()=>{
   try{
@@ -50,6 +52,7 @@ export default function StaffConsultationCenter(){
  useEffect(()=>{
   if(!active)return;
   last.current="";void loadMessages(active);
+  setProfile(null);setProfileOpen(false);
   const t=setInterval(()=>{if(document.visibilityState==="visible")void loadMessages(active)},2700);
   return()=>clearInterval(t);
  },[active,loadMessages]);
@@ -118,7 +121,21 @@ export default function StaffConsultationCenter(){
       {manager&&<select aria-label="指定美容師" className="rounded-lg border border-border bg-background px-2 py-2 text-xs" value={selected.assignedMembershipId||""} onChange={e=>e.target.value&&void mutate(selected.id,{action:"assign",membershipId:e.target.value})}><option value="">尚未指派</option>{staff.map(s=><option key={s.id} value={s.id}>{s.display_name||s.role}</option>)}</select>}
       {!selected.assignedMembershipId&&<button type="button" disabled={busy} onClick={()=>void mutate(selected.id,{action:"take"})} className="rounded-lg bg-primary-light px-3 py-2 text-xs text-primary">接手諮詢</button>}
       <button type="button" disabled={busy} onClick={()=>void mutate(selected.id,{action:"status",status:selected.status==="completed"?"active":"completed"})} className="flex items-center gap-1 rounded-lg border border-border px-3 py-2 text-xs"><CheckCircle2 size={14}/>{selected.status==="completed"?"重新開啟":"標記完成"}</button>
+      <button type="button" className="rounded-lg border border-border px-3 py-2 text-xs" onClick={async()=>{
+        if(profileOpen){setProfileOpen(false);return}
+        const r=await fetch("/api/staff/live-consultations/"+selected.id+"/profile",{cache:"no-store"});
+        if(!r.ok){setError("無法讀取會員資料");return}
+        setProfile(await r.json());setProfileOpen(true);
+      }}>會員資料</button>
      </div></header>
+     {profileOpen&&<aside className="border-b border-border bg-primary-light/20 px-4 py-3 text-xs text-text">
+       <strong>會員唯讀摘要</strong>{profile?.profile?<div className="mt-2 space-y-1">
+        <p>姓名：{profile.profile.name||"未提供"}</p>
+        <p>上次保養：{profile.profile.lastVisitDate||"無紀錄"}</p>
+        <p>最近療程：{profile.treatments?.map(t=>t.service_name).filter(Boolean).join("、")||"無紀錄"}</p>
+        <p>最近預約：{profile.appointments?.map(a=>a.service_name_snapshot).filter(Boolean).join("、")||"無紀錄"}</p>
+       </div>:null}<p className="mt-2 text-secondary-text">{profile?.notice||"讀取中…"}</p>
+     </aside>}
      <div className="flex-1 min-h-[350px] max-h-[550px] overflow-y-auto p-4 space-y-4 bg-background/40">
       {messages.map(m=><div key={m.id} className={"flex flex-col "+(m.sender_kind==="staff"?"items-end":"items-start")}>
        <div className={"max-w-[84%] rounded-2xl px-4 py-2 text-sm leading-7 whitespace-pre-wrap break-words "+(m.sender_kind==="staff"?"bg-primary-light text-text":"bg-white border border-border text-text")}>
