@@ -87,8 +87,10 @@ export async function POST(request: NextRequest, props: Params) {
        typeof body.slug!=="string"||!/^[a-z0-9][a-z0-9-]{0,119}$/.test(body.slug)||
        !/^[0-9a-f-]{36}$/i.test(String(body.clientMessageId)))return fail(400,"INVALID_RECOMMENDATION");
     const isCourse=body.kind==="course";
-    const table=isCourse?"course_cms_publications":"care_article_publications";
-    const found=await ctx.db.from(table).select(isCourse?"slug,title,cover_url,service_id":"slug,title,cover_url")
+    const found=isCourse
+      ?await ctx.db.from("course_cms_publications").select("slug,title,cover_url,service_id")
+       .eq("organization_id",CONSULTATION_ORG).eq("slug",body.slug).not("published_at","is",null).maybeSingle()
+      :await ctx.db.from("care_article_publications").select("slug,title,cover_url")
        .eq("organization_id",CONSULTATION_ORG).eq("slug",body.slug).not("published_at","is",null).maybeSingle();
     if(found.error||!found.data)return fail(404,"NOT_PUBLISHED");
     const content=found.data as {slug:string;title:string;cover_url:string|null;service_id?:string};
