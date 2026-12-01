@@ -19,6 +19,30 @@ export async function GET() {
     const profiles = await ctx.db.from("line_member_profiles").select("line_subject_hash,display_name,picture_url").in("line_subject_hash", hashes);
     if (!profiles.error) for (const p of profiles.data || []) names.set(p.line_subject_hash, p);
   }
+  // Resolve names only for already authorized conversations and verified, non-revoked bindings.
+  const customerNames = new Map<string,string>();
+  if(hashes.length){
+    const [links,bindings]=await Promise.all([
+      ctx.db.from("member_line_customer_links").select("line_subject_hash,customer_id,verified_at").eq("organization_id",CONSULTATION_ORG).in("line_subject_hash",hashes).not("verified_at","is",null).limit(1001),
+      ctx.db.from("line_customer_bindings").select("line_user_id_hash,customer_uuid,verified,status,bound_at,confirmed_at,unbound_at,blocked_at").eq("organization_id","org-the-enjoye").in("line_user_id_hash",hashes).limit(1001)
+    ]);
+    if(!links.error&&!bindings.error&&links.data&&bindings.data&&links.data.length<1000&&bindings.data.length<1000){
+      const eligible=new Map<string,string>();
+      for(const hash of hashes){
+        const l=links.data.filter(x=>x.line_subject_hash===hash);
+        const b=bindings.data.filter(x=>x.line_user_id_hash===hash);
+        if(l.length!==1||b.length>50||b.some(x=>x.unbound_at||x.blocked_at||["unbound","blocked"].includes(x.status||"")))continue;
+        if(b.some(x=>x.customer_uuid===l[0].customer_id&&x.verified===true&&x.status==="active"&&x.confirmed_at&&x.bound_at))eligible.set(hash,l[0].customer_id);
+      }
+      if(eligible.size){
+        const customers=await ctx.db.from("customers").select("id,full_name").eq("organization_id",CONSULTATION_ORG).in("id",[...new Set(eligible.values())]);
+        if(!customers.error)for(const [hash,id] of eligible){
+          const name=customers.data?.find(x=>x.id===id)?.full_name?.trim();
+          if(name)customerNames.set(hash,name);
+        }
+      }
+    }
+  }
   // One scoped message query replaces two requests per conversation.
   const allMessages = rows.length
     ? await ctx.db.from("live_consultation_messages")
@@ -42,7 +66,7 @@ export async function GET() {
     const profile = names.get(c.line_subject_hash);
     return {
       id: c.id, topic: c.topic, status: c.status, assignedMembershipId: c.assigned_membership_id,
-      displayName: profile?.display_name || "LINE 會員", avatar: profile?.picture_url || null,
+      displayName: customerNames.get(c.line_subject_hash) || profile?.display_name || "LINE 會員", avatar: profile?.picture_url || null,
       latestMessage: recent?.kind === "image" ? "傳送了圖片" : recent?.kind === "course" ? "推薦了一項課程" : recent?.kind === "article" ? "分享了一篇保養文章" : (recent?.body || ""),
       latestAt: c.last_message_at || c.created_at, unreadCount: unreadByConversation.get(c.id) || 0,
     };
