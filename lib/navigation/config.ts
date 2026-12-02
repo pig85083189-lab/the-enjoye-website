@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   ListChecks,
   Megaphone,
+  Send,
   Gift,
   MessageCircle,
   Package,
@@ -346,6 +347,17 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     description: "顧客通知與關懷（尚未正式發送）",
     requiredPermissions: ["settings.manage"],
     roles: ["OWNER"],
+  },
+  {
+    id: "precision-broadcast",
+    label: "精準群發",
+    href: "/staff/precision-broadcast",
+    icon: Send,
+    group: "system",
+    status: "ready",
+    description: "會員專屬推播與顧客關懷（介面預覽）",
+    requiredPermissions: ["settings.manage"],
+    roles: ["OWNER", "MANAGER"],
   },
 ];
 
