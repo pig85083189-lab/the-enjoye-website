@@ -26,9 +26,9 @@ export async function resolveEncryptedConsultationRecipient(db:SupabaseClient,id
  const env=tryGetSupabaseEnv();
  if(!env||env.url.replace(/\/$/,"")!=="https://knccefcxncglgpmvgqlp.supabase.co")return null;
  const formal=createServiceRoleClient();if(!formal)return null;
- const legacy=await formal.from("line_customer_bindings").select("status,unbound_at").eq("organization_id",CONSULTATION_STAFF_ORG).eq("line_user_id_hash",hash).limit(2);
+ const legacy=await formal.from("line_customer_bindings").select("status,unbound_at,customer_uuid").eq("organization_id",CONSULTATION_STAFF_ORG).eq("line_user_id_hash",hash).limit(2);
  if(legacy.error||!legacy.data)return null;
- if(legacy.data.length>1||legacy.data.some(b=>b.unbound_at||b.status!=="active"))return null;
+ if(legacy.data.length>1||legacy.data.some(b=>b.unbound_at||b.status!=="active"||b.customer_uuid!==customerId))return null;
  const subject=decryptConsultationRecipient(registration.data.recipient_cipher,CONSULTATION_ORG,hash);
  if(!subject)return null;
  return {customerId,subjectHash:hash,recipientCipher:registration.data.recipient_cipher};
