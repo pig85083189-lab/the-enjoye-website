@@ -1,0 +1,36 @@
+"use client";
+import { useState } from "react";
+const quick=["全部會員","指定會員","指定療程顧客","久未回訪顧客","持有套票顧客","當月生日會員","諮詢未預約顧客","今日待關懷顧客"];
+const kinds=["累積消費金額","指定期間消費金額","單筆消費金額","累積消費次數","指定期間到店次數","未回訪天數","曾做過指定療程","從未做過指定療程","套票剩餘堂數","套票到期天數","套票狀況","儲值金餘額","會員點數","生日月份","預約狀況","加入會員天數"];
+const periods=["本月","最近 30 天","最近 90 天","最近半年","最近一年"];
+const field="w-full min-w-0 rounded-xl border border-[#e8ded8] bg-white px-3 py-2 text-sm";
+type Rule={kind:string;op:string;value:string;period:string};
+type Saved={name:string;logic:string;rules:Rule[]};
+const blank=():Rule=>({kind:kinds[0],op:"大於或等於",value:"",period:periods[0]});
+const choices=(kind:string)=>kind==="生日月份"?["當月生日","下個月生日"]:kind==="預約狀況"?["尚未預約","已有預約","諮詢後未預約"]:kind==="套票狀況"?["持有套票","已使用完畢","即將到期"]:[];
+const isCourse=(kind:string)=>kind.includes("指定療程");
+const valid=(r:Rule)=>r.value.trim()!==""&&(choices(r.kind).length>0||isCourse(r.kind)||(/^\d+(\.\d{1,2})?$/.test(r.value)&&Number.isFinite(Number(r.value))&&Number(r.value)>=0&&(r.kind.includes("金額")||r.kind.includes("儲值")||Number.isInteger(Number(r.value)))));
+export default function AudienceFilters(){
+ const [mode,setMode]=useState("快速選擇");
+ const [aud,setAud]=useState(quick[0]);
+ const [logic,setLogic]=useState("符合全部條件");
+ const [rules,setRules]=useState<Rule[]>([blank()]);
+ const [saved,setSaved]=useState<Saved[]>([]);
+ const [name,setName]=useState("");
+ const [notice,setNotice]=useState("");
+ const [summary,setSummary]=useState("");
+ const patch=(i:number,p:Partial<Rule>)=>{setRules(old=>old.map((r,j)=>j===i?{...r,...p}:r));setSummary("");setNotice("")};
+ const describe=(r:Rule)=>[r.kind,r.kind.includes("指定期間")?r.period:"",choices(r.kind).length||isCourse(r.kind)?"":r.op,r.value].filter(Boolean).join(" ");
+ const check=()=>{if(mode==="快速選擇"){setSummary(aud);return}if(!rules.every(valid)){setNotice("請完整填寫有效篩選條件。");return}setSummary(rules.map(describe).join(logic==="符合全部條件"?" 而且 ":" 或者 "));setNotice("")};
+ return <div className="space-y-3 text-sm"><h3 className="font-medium">選擇發送對象</h3>
+ <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#f8f5f2] p-1">{["快速選擇","進階篩選","常用篩選"].map(m=><button key={m} type="button" aria-pressed={mode===m} onClick={()=>{setMode(m);setSummary("");setNotice("")}} className={"rounded-lg px-1 py-2 "+(mode===m?"bg-[#ead9cf] font-semibold":"")}>{m}</button>)}</div>
+ {mode==="快速選擇"?<select aria-label="快速選擇發送對象" className={field} value={aud} onChange={e=>{setAud(e.target.value);setSummary("")}}>{quick.map(a=><option key={a}>{a}</option>)}</select>:mode==="常用篩選"?<div className="space-y-2"><p className="text-xs text-[#806b5b]">介面預覽：常用條件僅保留於本次頁面，尚未同步資料庫。</p>{saved.length===0&&<p className="rounded-xl bg-[#f8f5f2] p-3">尚無常用篩選，請先建立進階條件。</p>}{saved.map((s,i)=><div key={i} className="flex gap-2 rounded-xl bg-[#f8f5f2] p-2"><button type="button" className="flex-1 text-left" onClick={()=>{setRules(s.rules.map(r=>({...r})));setLogic(s.logic);setMode("進階篩選");setSummary("")}}>{s.name}</button><button type="button" aria-label={"刪除 "+s.name} onClick={()=>setSaved(old=>old.filter((_,j)=>j!==i))}>刪除</button></div>)}</div>:<div className="space-y-3">
+ <fieldset className="space-y-2"><legend>篩選方式</legend>{["符合全部條件","符合任一條件"].map(l=><label key={l} className="block"><input type="radio" name="audience-logic" checked={logic===l} onChange={()=>{setLogic(l);setSummary("")}}/> {l}（{l==="符合全部條件"?"AND":"OR"}）</label>)}</fieldset>
+ {rules.map((r,i)=><div key={i} className="space-y-2">{i>0&&<p className="text-center text-xs text-[#92755e]">{logic==="符合全部條件"?"而且":"或者"}</p>}<div className="space-y-2 rounded-xl bg-[#f8f5f2] p-3"><div className="flex justify-between"><span>條件 {i+1}</span><button type="button" disabled={rules.length===1} className="text-[#92755e] disabled:opacity-40" onClick={()=>{setRules(old=>old.filter((_,j)=>j!==i));setSummary("")}}>移除</button></div><select aria-label={"條件 "+(i+1)} className={field} value={r.kind} onChange={e=>patch(i,{kind:e.target.value,value:"",op:"大於或等於"})}>{kinds.map(k=><option key={k}>{k}</option>)}</select>
+ {r.kind.includes("指定期間")&&<select aria-label="期間" className={field} value={r.period} onChange={e=>patch(i,{period:e.target.value})}>{periods.map(p=><option key={p}>{p}</option>)}</select>}
+ {choices(r.kind).length>0?<select aria-label="條件值" className={field} value={r.value} onChange={e=>patch(i,{value:e.target.value})}><option value="">請選擇</option>{choices(r.kind).map(c=><option key={c}>{c}</option>)}</select>:isCourse(r.kind)?<input aria-label="療程名稱" className={field} placeholder="輸入療程名稱（預覽）" value={r.value} onChange={e=>patch(i,{value:e.target.value})}/>:<div className="grid grid-cols-2 gap-2"><select aria-label="比較方式" className={field} value={r.op} onChange={e=>patch(i,{op:e.target.value})}>{["大於或等於","小於或等於","等於"].map(o=><option key={o}>{o}</option>)}</select><input aria-label="數值" className={field} type="number" min="0" step={r.kind.includes("金額")||r.kind.includes("儲值")?"0.01":"1"} placeholder={r.kind.includes("金額")||r.kind.includes("儲值")?"金額（元）":r.kind.includes("天數")?"天":r.kind.includes("堂數")?"堂":r.kind.includes("點數")?"點":"次"} value={r.value} onChange={e=>patch(i,{value:e.target.value})}/></div>}</div></div>)}
+ <button type="button" disabled={rules.length>=10} className="w-full rounded-xl border border-[#e8ded8] p-2 disabled:opacity-40" onClick={()=>{setRules(old=>[...old,blank()]);setSummary("")}}>＋ 新增篩選條件</button>
+ <div className="flex gap-2"><input className={field} aria-label="常用篩選名稱" placeholder="常用篩選名稱" maxLength={40} value={name} onChange={e=>setName(e.target.value)}/><button type="button" className="shrink-0 rounded-xl bg-[#ead9cf] px-3" onClick={()=>{if(!name.trim()||!rules.every(valid)){setNotice("請填寫名稱及有效條件。");return}setSaved(old=>[...old,{name:name.trim(),logic,rules:rules.map(r=>({...r}))}]);setName("");setNotice("已儲存於本次頁面（尚未同步）。")}}>儲存</button></div></div>}
+ {mode!=="常用篩選"&&<button type="button" onClick={check} className="w-full rounded-xl bg-[#ead9cf] p-3 font-medium">預覽篩選條件</button>}
+ {notice&&<p role="status" className="text-[#806b5b]">{notice}</p>}{summary&&<div role="status" className="space-y-1 rounded-xl bg-[#f8f5f2] p-3"><p className="font-medium">本次篩選條件</p><p className="break-words">{summary}</p><p className="text-xs text-[#806b5b]">尚未串接正式會員資料，無法查詢實際人數。</p></div>}</div>;
+}
