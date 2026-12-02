@@ -15,7 +15,16 @@ export async function GET(){
  const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
  const s=await db.from("services").select("id,name").eq("organization_id",org).order("name").limit(501);
  if(s.error||s.data.length>500)return reply({error:"課程清單無法讀取"},503);
- return reply({services:s.data});
+ const links=await db.from("member_line_customer_links").select("line_subject_hash").eq("organization_id",org).not("verified_at","is",null).limit(501);
+ if(links.error||links.data.length>500)return reply({error:"會員清單無法讀取"},503);
+ const members=new Map<string,{id:string;name:string}>();
+ try{
+ for(const link of links.data){
+ const identity=await readConsultationCustomer(db,org,link.line_subject_hash,true);
+ if(identity.status==="verified")members.set(identity.customer.id,{id:identity.customer.id,name:identity.customer.full_name||identity.customer.preferred_name||"會員"});
+ }
+ }catch{return reply({error:"會員清單無法讀取"},503)}
+ return reply({services:s.data,members:Array.from(members.values())});
 }
 export async function POST(req:Request){
  const auth=await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});
@@ -27,7 +36,10 @@ export async function POST(req:Request){
  try{input=JSON.parse(raw)}catch{return reply({error:"格式錯誤"},400)}
  if(!input||typeof input!=="object")return reply({error:"格式錯誤"},400);
  const quickRules:Record<string,{kind:string;op:string;value:string;period:string}>={"久未回訪顧客":{kind:"未回訪天數",op:"大於或等於",value:"30",period:"本月"},"持有套票顧客":{kind:"套票狀況",op:"等於",value:"持有套票",period:"本月"},"當月生日會員":{kind:"生日月份",op:"等於",value:"當月生日",period:"本月"}};
- if(input.mode==="快速選擇"&&input.aud!=="全部會員"){
+ const selected=input.mode==="快速選擇"&&input.aud==="指定會員";
+ if(selected&&(!Array.isArray(input.memberIds)||input.memberIds.length<1||input.memberIds.length>500||input.memberIds.some((id:unknown)=>typeof id!=="string"||!/^[0-9a-f-]{36}$/i.test(id))))return reply({error:"請選擇有效會員"},400);
+ const selectedIds=new Set<string>(selected?input.memberIds:[]);
+ if(input.mode==="快速選擇"&&input.aud!=="全部會員"&&!selected){
  if(typeof input.aud!=="string"||!Object.prototype.hasOwnProperty.call(quickRules,input.aud))return reply({error:"此快速條件尚未串接正式資料"},422);
  input={mode:"進階篩選",logic:"符合全部條件",rules:[quickRules[input.aud]]};
  }
@@ -57,6 +69,7 @@ export async function POST(req:Request){
  const identity=await readConsultationCustomer(db,org,link.line_subject_hash,true);
  if(identity.status!=="verified"||ids.has(identity.customer.id))continue;
  ids.add(identity.customer.id);
+ if(selected&&!selectedIds.has(identity.customer.id))continue;
  const customer=await db.from("customers").select("birthday,last_visit_date").eq("organization_id",org).eq("id",identity.customer.id).eq("status","ACTIVE").single();
  if(customer.error)throw Error("customer unavailable");
  const spendNeeded=rules.some(r=>financial.includes(r.kind)&&r.kind!=="會員點數");
