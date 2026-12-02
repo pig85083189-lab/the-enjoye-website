@@ -3,6 +3,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { decryptConsultationRecipient } from "./recipient-crypto";
 import { CONSULTATION_ORG, CONSULTATION_STAFF_ORG } from "./server";
 import { createServiceRoleClient } from "@/lib/supabase/admin";
+import { createClient } from "@/lib/supabase/server";
+import { OWNER_READ_LINE_TOKEN_CIPHER_RPC } from "@/lib/line/line-command";
+import { decryptLineCredential } from "@/lib/line/line-crypto";
+import { probeConsultationLineProfile } from "./recipient-provider-probe";
 import { tryGetSupabaseEnv } from "@/lib/supabase/env";
 
 export async function diagnoseConsultationRecipient(db:SupabaseClient,id:string):Promise<string>{
@@ -29,6 +33,13 @@ export async function diagnoseConsultationRecipient(db:SupabaseClient,id:string)
  const legacy=await formal.from("line_customer_bindings").select("status,unbound_at").eq("organization_id",CONSULTATION_STAFF_ORG).eq("line_user_id_hash",hash).limit(2);
  if(legacy.error||!legacy.data)return "verification_unavailable";
  if(legacy.data.length>1||legacy.data.some(b=>b.unbound_at||b.status!=="active"))return "recipient_not_eligible";
- if(!decryptConsultationRecipient(registration.data.recipient_cipher,CONSULTATION_ORG,hash))return "credential_invalid";
- return "local_recipient_verified_provider_pending";
+ const subject=decryptConsultationRecipient(registration.data.recipient_cipher,CONSULTATION_ORG,hash);
+ if(!subject)return "credential_invalid";
+ const ownerDb=await createClient();
+ const secret=await ownerDb.rpc(OWNER_READ_LINE_TOKEN_CIPHER_RPC,{p_organization_id:CONSULTATION_STAFF_ORG});
+ const cipher=secret.data&&typeof secret.data==="object"&&"channel_access_token_cipher" in secret.data?String(secret.data.channel_access_token_cipher??""):"";
+ if(secret.error||!cipher.startsWith("v1."))return "line_credential_unavailable";
+ const token=decryptLineCredential(cipher);
+ if(!token.ok||!token.plaintext.trim())return "line_credential_unavailable";
+ return probeConsultationLineProfile(subject,token.plaintext);
 }
