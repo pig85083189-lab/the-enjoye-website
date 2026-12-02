@@ -3,6 +3,7 @@ import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { readConsultationCustomer } from "@/lib/live-consultation/member-profile";
 export const dynamic = "force-dynamic";
+const packageKinds=["套票剩餘堂數","套票到期天數","套票狀況"];
 const financial=["累積消費金額","指定期間消費金額","單筆消費金額","累積消費次數","會員點數"];
 const periods=["本月","最近 30 天","最近 90 天","最近半年","最近一年"];
 const compare=(v:number,r:{op:string;value:string})=>r.op==="等於"?v===Number(r.value):r.op==="小於或等於"?v<=Number(r.value):v>=Number(r.value);
@@ -23,8 +24,10 @@ export async function POST(req:Request){
  const rules=quick?[]:input.rules;
  if(!Array.isArray(rules)||rules.length>10||(!quick&&rules.length===0)||(!quick&&!["符合全部條件","符合任一條件"].includes(input.logic)))return reply({error:"無效條件"},400);
  for(const r of rules){
- if(!r||!["生日月份","未回訪天數",...financial].includes(r.kind))return reply({error:"此條件尚未完成正式資料驗證"},422);
+ if(!r||!["生日月份","未回訪天數",...financial,...packageKinds,"儲值金餘額"].includes(r.kind))return reply({error:"此條件尚未完成正式資料驗證"},422);
  if(r.kind==="生日月份"&&!["當月生日","下個月生日"].includes(r.value))return reply({error:"生日條件無效"},400);
+ if(r.kind==="套票狀況"&&!["持有套票","已使用完畢","即將到期"].includes(r.value))return reply({error:"套票條件無效"},400);
+ if(["套票剩餘堂數","套票到期天數","儲值金餘額"].includes(r.kind)&&(typeof r.value!=="string"||!/^\d{1,9}(\.\d{1,2})?$/.test(r.value)||!["大於或等於","小於或等於","等於"].includes(r.op)||(r.kind!=="儲值金餘額"&&!Number.isInteger(Number(r.value)))))return reply({error:"餘額條件無效"},400);
  if(financial.includes(r.kind)&&(typeof r.value!=="string"||!/^\d{1,9}(\.\d{1,2})?$/.test(r.value)||!["大於或等於","小於或等於","等於"].includes(r.op)||(!r.kind.includes("金額")&&!Number.isInteger(Number(r.value)))||(r.kind==="指定期間消費金額"&&!periods.includes(r.period))))return reply({error:"財務條件無效"},400);
  if(r.kind==="未回訪天數"&&(typeof r.value!=="string"||!/^\d{1,5}$/.test(r.value)||!["大於或等於","小於或等於","等於"].includes(r.op)))return reply({error:"天數條件無效"},400);
  }
@@ -62,7 +65,37 @@ export async function POST(req:Request){
  if(p.error)throw Error("points unavailable");
  points=Number(p.data?.balance??0);if(!Number.isSafeInteger(points))throw Error("invalid points");
  }
+ let packages:{balance:number;days:number|null;active:boolean}[]=[];
+ let wallet=0;
+ if(rules.some(r=>packageKinds.includes(r.kind))){
+ const p=await db.from("customer_packages").select("id,status,expires_at").eq("organization_id",org).eq("customer_id",identity.customer.id).limit(501);
+ if(p.error||p.data.length>500)throw Error("packages unavailable");
+ for(const row of p.data){
+ if(row.status!=="ACTIVE")continue;
+ const b=await db.from("package_ledger_balances").select("ledger_balance").eq("organization_id",org).eq("customer_package_id",row.id).maybeSingle();
+ if(b.error||!b.data)throw Error("package ledger unavailable");
+ const balance=Number(b.data.ledger_balance);
+ if(!Number.isSafeInteger(balance)||balance<0)throw Error("invalid package balance");
+ const days=row.expires_at?Math.floor((Date.parse(row.expires_at)-Date.now())/86400000):null;
+ if(days!==null&&!Number.isFinite(days))throw Error("invalid expiry");
+ packages.push({balance,days,active:days===null||Date.parse(row.expires_at)>Date.now()});
+ }
+ }
+ if(rules.some(r=>r.kind==="儲值金餘額")){
+ const a=await db.from("stored_value_accounts").select("id").eq("organization_id",org).eq("customer_id",identity.customer.id).eq("status","ACTIVE").limit(2);
+ if(a.error||a.data.length>1)throw Error("wallet identity unavailable");
+ if(a.data.length){
+ const b=await db.from("stored_value_ledger_balances").select("ledger_balance_minor").eq("organization_id",org).eq("account_id",a.data[0].id).eq("customer_id",identity.customer.id).maybeSingle();
+ if(b.error||!b.data)throw Error("wallet ledger unavailable");
+ wallet=Number(b.data.ledger_balance_minor);if(!Number.isSafeInteger(wallet)||wallet<0)throw Error("invalid wallet");
+ }
+ }
  const results=rules.map(r=>{
+ if(r.kind==="儲值金餘額")return compare(wallet/100,r);
+ if(r.kind==="套票剩餘堂數")return packages.some(p=>p.active&&p.balance>0&&compare(p.balance,r));
+ if(r.kind==="套票到期天數")return packages.some(p=>p.active&&p.balance>0&&p.days!==null&&compare(p.days,r));
+ if(r.kind==="套票狀況")return packages.some(p=>r.value==="持有套票"?p.active&&p.balance>0:r.value==="已使用完畢"?p.balance===0:p.active&&p.balance>0&&p.days!==null&&p.days<=14);
+
  if(r.kind==="會員點數")return compare(points,r);
  if(r.kind==="累積消費次數")return compare(spending.length,r);
  if(r.kind==="單筆消費金額")return spending.some(t=>compare(t.amount/100,r));
