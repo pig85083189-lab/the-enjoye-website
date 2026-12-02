@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import ServiceHoursSettings from "./ServiceHoursSettings";
 import { useCallback,useEffect,useRef,useState } from "react";
 import { ImagePlus,MessageCircle,Search,Send,RefreshCw,CheckCircle2 } from "lucide-react";
@@ -172,6 +173,7 @@ export default function StaffConsultationCenter(){
  const visible=(historyMode?historyRows:threads).filter(t=>(historyMode?t.status==="completed":t.status!=="completed"&&(filter==="all"||t.status===filter))&&(!search.trim()||(t.displayName+t.topic+t.latestMessage).toLowerCase().includes(search.trim().toLowerCase())));
  return <div className="space-y-5">
   <div className="flex flex-wrap justify-between gap-3 items-center"><div><p className="text-xs tracking-widest text-secondary-text">THE ENJOYE · CUSTOMER CARE</p><h1 className="mt-1 text-2xl font-semibold text-text">即時美容諮詢</h1><p className="mt-1 text-sm text-secondary-text">僅顯示目前帳號獲授權的會員對話</p></div>
+   {manager&&<Link href="/staff/live-consultations/notifications" className="ml-auto rounded-xl border border-border bg-surface px-3 py-2 text-sm">通知紀錄</Link>}
    <button type="button" onClick={()=>void loadThreads()} className="rounded-xl border border-border bg-surface px-3 py-2 text-sm flex items-center gap-2"><RefreshCw size={15}/>更新</button></div>
   {manager&&<ServiceHoursSettings/>}
   <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

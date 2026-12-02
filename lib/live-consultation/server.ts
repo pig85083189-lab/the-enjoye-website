@@ -36,7 +36,11 @@ export async function signedMessagePictures(db: SupabaseClient, messages: any[])
   return Promise.all(messages.map(async (message) => {
     const { attachment_path, line_subject_hash, sender_key, ...safe } = message;
     void line_subject_hash; void sender_key;
-    if (message.kind !== "image" || !attachment_path) return { ...safe, imageUrl: null };
+    const parts = typeof attachment_path === "string" ? attachment_path.split("/") : [];
+    if (message.kind !== "image" || parts.length !== 3 || parts[0] !== CONSULTATION_ORG ||
+        parts[1] !== message.conversation_id || !/^[0-9a-f-]{36}\.(jpg|png|webp)$/i.test(parts[2])) {
+      return { ...safe, imageUrl: null };
+    }
     const result = await db.storage.from(CONSULTATION_BUCKET).createSignedUrl(attachment_path, 90);
     return { ...safe, imageUrl: result.error ? null : result.data.signedUrl };
   }));

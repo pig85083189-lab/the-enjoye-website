@@ -24,23 +24,27 @@ export async function GET(req:NextRequest){
  const credential=await legacy.from("line_official_account_secrets").select("channel_access_token_cipher").eq("organization_id","org-the-enjoye").maybeSingle();
  const cipher=credential.data?.channel_access_token_cipher;
  if(account.error||account.data?.token_configured!==true||String(account.data.channel_id)!=="2009219238"||account.data.bot_basic_id!=="@357gospk"||credential.error||typeof cipher!=="string"||!cipher.startsWith("v1."))return NextResponse.json({error:"CREDENTIAL_UNAVAILABLE"},{status:503,headers});
- const pending=await db.from("live_consultation_notifications").select("message_id").eq("channel","line").eq("status","pending").is("claim_token",null).gte("created_at",new Date(Date.now()-86400000).toISOString()).lte("created_at",new Date(Date.now()-45000).toISOString()).order("created_at",{ascending:true}).limit(100);
- if(pending.error)return NextResponse.json({error:"QUEUE_UNAVAILABLE"},{status:503,headers});
+ const now=new Date().toISOString();
+ const leaseExpired=new Date(Date.now()-120000).toISOString();
+ const freshCutoff=new Date(Date.now()-45000).toISOString();
+ const queue=db.from("live_consultation_notifications").select("message_id").eq("channel","line");
+ const [processing,retries,pending]=await Promise.all([
+  db.from("live_consultation_notifications").select("message_id").eq("channel","line")
+   .eq("status","processing").lte("claimed_at",leaseExpired).order("claimed_at").limit(20),
+  db.from("live_consultation_notifications").select("message_id").eq("channel","line")
+   .in("status",["pending","uncertain"]).lte("next_attempt_at",now).order("next_attempt_at").limit(20),
+  queue.eq("status","pending").is("next_attempt_at",null).lte("created_at",freshCutoff).order("created_at").limit(100),
+ ]);
+ if(processing.error||retries.error||pending.error)return NextResponse.json({error:"QUEUE_UNAVAILABLE"},{status:503,headers});
  const counts:Record<string,number>={};
  let attempted=0;
- for(const row of pending.data||[]){
-  if(attempted>=5)break;
-  const decision=await db.rpc("live_consultation_line_decision",{p_message_id:row.message_id});
-  if(decision.error)continue;
-  if(decision.data==="skip"){
-   await db.from("live_consultation_notifications").update({status:"skipped"}).eq("message_id",row.message_id).eq("channel","line").eq("status","pending").is("claim_token",null);
-   continue;
-  }
-  if(decision.data!=="eligible")continue;
-  attempted++;
+ // Queue decisions are cheap database transactions; bound the slower LINE work.
+ for(const id of new Set([...processing.data,...retries.data,...pending.data].map(row=>row.message_id))){
+  if(attempted>=3)break;
   let status:string;
-  try{status=await processEncryptedConsultationAuto(db,row.message_id,cipher)}catch{status="confirmation_required"}
+  try{status=await processEncryptedConsultationAuto(db,id,cipher)}catch{status="confirmation_required"}
   counts[status]=(counts[status]||0)+1;
+  if(status!=="not_claimed")attempted++;
  }
  return NextResponse.json({counts},{headers});
 }

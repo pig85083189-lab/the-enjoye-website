@@ -35,13 +35,21 @@ export async function POST(req:NextRequest,{params}:Params){
  conversation_id:conversationId,organization_id:CONSULTATION_ORG,sender_kind:"staff",sender_key:ctx.membershipId,
  client_message_id:clientMessageId,kind:"image",body:"",attachment_path:objectPath,
  }).select("id,created_at").single();
- if(message.error||!message.data){await ctx.db.storage.from(CONSULTATION_BUCKET).remove([objectPath]);return fail(503,"MESSAGE_FAILED")}
+ if(message.error?.code==="23505"){
+  await ctx.db.storage.from(CONSULTATION_BUCKET).remove([objectPath]);
+  const duplicate=await ctx.db.from("live_consultation_messages").select("id")
+   .eq("organization_id",CONSULTATION_ORG).eq("conversation_id",conversationId)
+   .eq("sender_kind","staff").eq("client_message_id",clientMessageId).maybeSingle();
+  if(duplicate.data)return NextResponse.json({ok:true,id:duplicate.data.id,duplicate:true},{headers});
+ }
+ if(message.error||!message.data)return fail(503,"MESSAGE_FAILED");
  const attachment=await ctx.db.from("live_consultation_attachments").insert({
  message_id:message.data.id,conversation_id:conversationId,object_path:objectPath,mime_type:file.type,bytes:file.size,
  });
  if(attachment.error)return fail(503,"ATTACHMENT_AUDIT_FAILED");
  await ctx.db.from("live_consultation_conversations").update({
  status:"active",last_message_at:message.data.created_at,updated_at:new Date().toISOString(),
- }).eq("id",conversationId).eq("organization_id",CONSULTATION_ORG);
+ }).eq("id",conversationId).eq("organization_id",CONSULTATION_ORG)
+  .or(`last_message_at.is.null,last_message_at.lt.${message.data.created_at}`);
  return NextResponse.json({ok:true,id:message.data.id},{headers});
 }

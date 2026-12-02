@@ -144,7 +144,8 @@ export async function POST(request: NextRequest, props: Params) {
     if(record.error||!record.data)return fail(503,"SEND_UNCONFIRMED");
     await ctx.db.from("live_consultation_conversations")
        .update({status:"active",last_message_at:record.data.created_at,updated_at:new Date().toISOString()})
-       .eq("id",conversationId).eq("organization_id",CONSULTATION_ORG);
+       .eq("id",conversationId).eq("organization_id",CONSULTATION_ORG)
+       .or(`last_message_at.is.null,last_message_at.lt.${record.data.created_at}`);
     return NextResponse.json({ok:true,id:record.data.id},{headers});
   }
   if (body.action !== "send" || typeof body.text !== "string" || !body.text.trim() ||
@@ -159,6 +160,7 @@ export async function POST(request: NextRequest, props: Params) {
   if (!latest.data || latest.error) return fail(503,"SEND_UNCONFIRMED");
   await ctx.db.from("live_consultation_conversations").update({
     status:"active",last_message_at:latest.data.created_at,updated_at:new Date().toISOString(),
-  }).eq("id",conversationId).eq("organization_id",CONSULTATION_ORG);
+  }).eq("id",conversationId).eq("organization_id",CONSULTATION_ORG)
+    .or(`last_message_at.is.null,last_message_at.lt.${latest.data.created_at}`);
   return NextResponse.json({ok:true,id:latest.data.id},{headers});
 }
