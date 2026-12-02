@@ -22,12 +22,12 @@ export async function processEncryptedConsultationAuto(db: SupabaseClient, messa
   };
   let result: AutomaticLineResult;
   try {
-    const current = await resolveEncryptedConsultationRecipient(db, messageId);
+    const current = await resolveEncryptedConsultationRecipient(db, messageId, true);
     result = current
       ? await sendEncryptedConsultationAuto({
         ...current, messageId, tokenCipher, retryKey: lease.retry,
         recheck: async () => {
-          const latest = await resolveEncryptedConsultationRecipient(db, messageId);
+          const latest = await resolveEncryptedConsultationRecipient(db, messageId, true);
           if (!latest || latest.customerId !== current.customerId || latest.subjectHash !== current.subjectHash ||
               latest.recipientCipher !== current.recipientCipher) return "recipient_changed";
           return await recheck() ? "eligible" : "defer";
@@ -35,7 +35,9 @@ export async function processEncryptedConsultationAuto(db: SupabaseClient, messa
       })
       : { status: "skipped", reason: "recipient_unavailable" };
   } catch {
-    result = { status: "uncertain", reason: "confirmation_required" };
+    // The transport classifies errors after the push starts. Exceptions here
+    // come from recipient lookup or the preflight recheck.
+    result = { status: "retry", reason: "profile_temporarily_unavailable" };
   }
   const finish = await db.rpc("live_consultation_line_finish_v2", {
     p_message_id: messageId,
