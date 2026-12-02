@@ -20,6 +20,8 @@ export default function StaffConsultationCenter(){
  const [courses,setCourses]=useState<Card[]>([]),[articles,setArticles]=useState<Card[]>([]);
  const [profile,setProfile]=useState<null|{profile?:{name:string|null;phone:string|null;lastVisitDate:string|null};appointments?:Array<{starts_at:string;service_name_snapshot:string}>;treatments?:Array<{completed_at:string;service_name:string}>;packages?:Array<{id:string;name:string;total:number;remaining:number|null;status:string;expiresAt:string|null}>;balance?:number|null;notice?:string}>(null);
  const [profileOpen,setProfileOpen]=useState(false);
+ const [historyRevision,refreshHistory]=useState(0);
+ const profileRequest=useRef(0);
  const bottom=useRef<HTMLDivElement>(null),filePicker=useRef<HTMLInputElement>(null),last=useRef("");
  const historyModeRef=useRef(false);
  const activeRef=useRef<string|null>(null),messageSequence=useRef(0),threadsBusy=useRef(false);
@@ -120,6 +122,9 @@ export default function StaffConsultationCenter(){
     activeRef.current=null;messageSequence.current++;setActive(null);setMessages([]);resetHistory(null);setProfile(null);setProfileOpen(false);setDraft("");
     const historical=next==="completed";historyModeRef.current=historical;setHistoryMode(historical);setHistoryPage(0);setFilter("all");
    }
+   if ("action" in payload && ["assign", "take", "status"].includes(String(payload.action))) {
+    refreshHistory(revision=>revision+1);
+   }
    await loadThreads();await loadMessages(id);
   }catch(e){setError(e instanceof Error?e.message:"操作失敗")}
   finally{setBusy(false)}
@@ -162,7 +167,7 @@ export default function StaffConsultationCenter(){
   setHistoryLoading(true);setHistoryRows([]);setHistoryMore(false);
   fetch("/api/staff/live-consultations?history=1&page="+historyPage,{cache:"no-store"}).then(async r=>{if(!r.ok)throw Error("無法載入歷史諮詢");return r.json()}).then(data=>{if(!cancelled){setHistoryRows(data.consultations||[]);setHistoryMore(Boolean(data.hasMore))}}).catch(()=>{if(!cancelled)setError("無法載入歷史諮詢")}).finally(()=>{if(!cancelled)setHistoryLoading(false)});
   return()=>{cancelled=true};
- },[historyMode,historyPage]);
+ },[historyMode,historyPage,historyRevision]);
  const selected=(historyMode?historyRows:threads).find(t=>t.id===active)||null;
  const visible=(historyMode?historyRows:threads).filter(t=>(historyMode?t.status==="completed":t.status!=="completed"&&(filter==="all"||t.status===filter))&&(!search.trim()||(t.displayName+t.topic+t.latestMessage).toLowerCase().includes(search.trim().toLowerCase())));
  return <div className="space-y-5">
@@ -186,26 +191,28 @@ export default function StaffConsultationCenter(){
    <section className="rounded-2xl border border-border bg-surface min-w-0 flex flex-col overflow-hidden">
     {!selected?<div className="m-auto flex flex-col items-center gap-3 p-10 text-center text-secondary-text"><MessageCircle size={36}/><p className="text-sm">選擇左側的會員諮詢開始回覆</p></div>:<>
      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4"><div><h2 className="font-semibold text-text">{selected.displayName}</h2><p className="text-xs text-secondary-text mt-1">{selected.topic} · {statusText(selected.status)}</p></div><div className="flex flex-wrap gap-2">
-      {manager&&<select aria-label="指定美容師" className="rounded-lg border border-border bg-background px-2 py-2 text-xs" value={selected.assignedMembershipId||""} disabled={busy} onChange={e=>void mutate(selected.id,{action:"assign",membershipId:e.target.value||null})}><option value="">尚未指派</option>{staff.map(s=><option key={s.id} value={s.id}>{s.display_name||s.role}</option>)}</select>}
-      {!selected.assignedMembershipId&&<button type="button" disabled={busy} onClick={()=>void mutate(selected.id,{action:"take"})} className="rounded-lg bg-primary-light px-3 py-2 text-xs text-primary">接手諮詢</button>}
+      {manager&&<select aria-label="指定美容師" className="rounded-lg border border-border bg-background px-2 py-2 text-xs" value={selected.assignedMembershipId||""} disabled={busy} onChange={e=>void mutate(selected.id,{action:"assign",membershipId:e.target.value||null})}><option value="">尚未指派</option>{selected.assignedMembershipId&&!staff.some(s=>s.id===selected.assignedMembershipId)&&<option value={selected.assignedMembershipId} disabled>目前指派人員已不在名單</option>}{staff.map(s=><option key={s.id} value={s.id}>{s.display_name||s.role}</option>)}</select>}
+      {selected.status!=="completed"&&!selected.assignedMembershipId&&<button type="button" disabled={busy} onClick={()=>void mutate(selected.id,{action:"take"})} className="rounded-lg bg-primary-light px-3 py-2 text-xs text-primary">接手諮詢</button>}
       <button type="button" disabled={busy} onClick={()=>void mutate(selected.id,{action:"status",status:selected.status==="completed"?"active":"completed"})} className="flex items-center gap-1 rounded-lg border border-border px-3 py-2 text-xs"><CheckCircle2 size={14}/>{selected.status==="completed"?"重新開啟":"標記完成"}</button>
       <button type="button" className="rounded-lg border border-border px-3 py-2 text-xs" onClick={async()=>{
+        const requestId=++profileRequest.current;
         if(profileOpen){setProfileOpen(false);return}
         setProfile(null);setProfileOpen(true);setError("");
         try{const r=await fetch("/api/staff/live-consultations/"+selected.id+"/profile",{cache:"no-store"});
         if(!r.ok)throw Error("無法讀取會員資料");
-        const data=await r.json();if(activeRef.current!==selected.id)return;setProfile(data);
-        }catch{if(activeRef.current===selected.id)setProfile({notice:"無法讀取會員資料，請關閉後重試"});}
+        const data=await r.json();if(activeRef.current!==selected.id||profileRequest.current!==requestId)return;setProfile(data);
+        }catch{if(activeRef.current===selected.id&&profileRequest.current===requestId)setProfile({notice:"無法讀取會員資料，請關閉後重試"});}
       }}>會員資料</button>
      </div></header>
      {profileOpen&&<aside className="border-b border-border bg-primary-light/20 px-4 py-3 text-xs text-text">
        <strong>會員唯讀摘要</strong>{profile?.profile?<div className="mt-2 space-y-1">
         <p>姓名：{profile.profile.name||"未提供"}</p>
+        <p>電話：{profile.profile.phone||"未提供"}</p>
         <p>儲值金餘額：{typeof profile.balance==="number"?`NT$ ${profile.balance.toLocaleString("zh-TW")}`:"未取得授權或無可驗證餘額"}</p>
         <div>套票紀錄：{profile.packages?.length?profile.packages.map(p=><p key={p.id}>{p.name} · 購買 {p.total} 堂 · {p.remaining===null?"剩餘堂數無法驗證":`剩餘 ${p.remaining} 堂`} · {p.status==="ACTIVE"?"有效":p.status}</p>):"無可顯示紀錄"}</div>
         <p>上次保養：{profile.profile.lastVisitDate||"無紀錄"}</p>
-        <p>最近療程：{profile.treatments?.map(t=>t.service_name).filter(Boolean).join("、")||"無紀錄"}</p>
-        <p>最近預約：{profile.appointments?.map(a=>a.service_name_snapshot).filter(Boolean).join("、")||"無紀錄"}</p>
+        <p>最近療程：{profile.treatments?.map(t=>[t.completed_at&&fmt(t.completed_at),t.service_name].filter(Boolean).join(" ")).join("、")||"無紀錄"}</p>
+        <p>最近預約：{profile.appointments?.map(a=>[fmt(a.starts_at),a.service_name_snapshot].filter(Boolean).join(" ")).join("、")||"無紀錄"}</p>
        </div>:null}<p className="mt-2 text-secondary-text">{profile?.notice||"讀取中…"}</p>
      </aside>}
      <div className="flex-1 min-h-[350px] max-h-[550px] overflow-y-auto p-4 space-y-4 bg-background/40">

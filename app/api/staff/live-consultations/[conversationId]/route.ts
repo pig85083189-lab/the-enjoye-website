@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readConsultationRoster } from "@/lib/live-consultation/staff-roster";
 import {
   CONSULTATION_ORG, staffConsultationContext, staffConversation, signedMessagePictures,
 } from "@/lib/live-consultation/server";
@@ -39,26 +40,45 @@ export async function POST(request: NextRequest, props: Params) {
   let body: any;
   try { body = await request.json(); } catch { return fail(400,"INVALID_JSON"); }
   if (!body || typeof body !== "object") return fail(400,"INVALID_BODY");
-  // Taking an unassigned ticket is the only action available before assignment to a STAFF actor.
-  if (body.action === "take") {
-    const lookup = await ctx.db.from("live_consultation_conversations").select("id,assigned_membership_id")
+  if (body.action === "take" || body.action === "assign") {
+    const take = body.action === "take";
+    if (!take && !ctx.manager) return fail(403, "NOT_AUTHORIZED");
+    const targetId = take ? ctx.membershipId : body.membershipId;
+    if (targetId !== null && (typeof targetId !== "string" || !targetId || targetId.length > 120)) {
+      return fail(400, "INVALID_ASSIGNEE");
+    }
+    const lookup = await ctx.db.from("live_consultation_conversations")
+      .select("assigned_membership_id,status")
       .eq("organization_id", CONSULTATION_ORG).eq("id", conversationId).maybeSingle();
-    if (!lookup.data || lookup.error) return fail(404,"NOT_FOUND");
-    if (lookup.data.assigned_membership_id && !ctx.manager) return fail(403,"ALREADY_ASSIGNED");
-    let query = ctx.db.from("live_consultation_conversations").update({
-      assigned_membership_id: ctx.membershipId, status:"active",updated_at:new Date().toISOString(),
-    }).eq("id", conversationId).eq("organization_id", CONSULTATION_ORG);
-    if (!ctx.manager) query = query.is("assigned_membership_id", null);
-    const update = await query.select("id").maybeSingle();
-    if (update.error || !update.data) return fail(409,"TAKE_CONFLICT");
-    await ctx.db.from("live_consultation_assignments").insert({
-      conversation_id:conversationId,from_membership_id:lookup.data.assigned_membership_id,
-      to_membership_id:ctx.membershipId,changed_by_membership_id:ctx.membershipId,
+    const row = lookup.data;
+    if (lookup.error || !row) return fail(404, "NOT_FOUND");
+    if (take && (row.status === "completed" || row.assigned_membership_id !== null)) {
+      return fail(409, "TAKE_CONFLICT");
+    }
+    if (targetId !== null) {
+      try {
+        if (!(await readConsultationRoster(targetId)).some(member => member.id === targetId)) {
+          return fail(400, "INVALID_ASSIGNEE");
+        }
+      } catch {
+        return fail(503, "ROSTER_UNAVAILABLE");
+      }
+    }
+    if (row.assigned_membership_id === targetId) return NextResponse.json({ ok: true }, { headers });
+    const result = await ctx.db.rpc("change_live_consultation_assignment", {
+      p_organization_id: CONSULTATION_ORG,
+      p_conversation_id: conversationId,
+      p_previous_membership_id: row.assigned_membership_id,
+      p_previous_status: row.status,
+      p_target_membership_id: targetId,
+      p_actor_membership_id: ctx.membershipId,
     });
-    return NextResponse.json({ok:true},{headers});
+    if (result.error) return fail(503, "ASSIGN_FAILED");
+    if (result.data !== true) return fail(409, "ASSIGN_CONFLICT");
+    return NextResponse.json({ ok: true }, { headers });
   }
   const row = await staffConversation(ctx, conversationId);
-  if (!row) return fail(404,"NOT_FOUND");
+  if (!row) return fail(404, "NOT_FOUND");
   if (body.action === "read") {
     const at = new Date().toISOString();
     const result = await ctx.db.from("live_consultation_conversations").update({staff_read_at:at})
@@ -66,32 +86,20 @@ export async function POST(request: NextRequest, props: Params) {
     return result.error ? fail(503,"READ_FAILED") : NextResponse.json({ok:true},{headers});
   }
   if (body.action === "status" && ["active","completed"].includes(body.status)) {
-    const result = await ctx.db.from("live_consultation_conversations").update({
-      status:body.status,completed_at:body.status==="completed"?new Date().toISOString():null,updated_at:new Date().toISOString(),
-    }).eq("id",conversationId).eq("organization_id",CONSULTATION_ORG);
-    return result.error ? fail(503,"STATUS_FAILED") : NextResponse.json({ok:true},{headers});
-  }
-  if (body.action === "assign") {
-    if (!ctx.manager || (body.membershipId !== null && typeof body.membershipId !== "string")) return fail(403,"NOT_AUTHORIZED");
-    let targetId: string|null=null;
-    if(body.membershipId!==null){
-      const target=await ctx.db.from("staff_auth_memberships").select("id").eq("id",body.membershipId)
-        .eq("organization_id","org-the-enjoye").eq("is_active",true).in("role",["OWNER","MANAGER","STAFF"]).maybeSingle();
-      if(!target.data||target.error)return fail(400,"INVALID_ASSIGNEE");
-      targetId=target.data.id;
-    }
-    if(row.assigned_membership_id===targetId)return NextResponse.json({ok:true},{headers});
-    let update=ctx.db.from("live_consultation_conversations").update({
-      assigned_membership_id:targetId,status:row.status==="completed"?"completed":targetId?"active":"pending",updated_at:new Date().toISOString(),
-    }).eq("id",conversationId).eq("organization_id",CONSULTATION_ORG).eq("status",row.status);
-    update=row.assigned_membership_id===null?update.is("assigned_membership_id",null):update.eq("assigned_membership_id",row.assigned_membership_id);
-    const result=await update.select("id").maybeSingle();
-    if(result.error||!result.data)return fail(409,"ASSIGN_CONFLICT");
-    await ctx.db.from("live_consultation_assignments").insert({
-      conversation_id:conversationId,from_membership_id:row.assigned_membership_id,
-      to_membership_id:targetId,changed_by_membership_id:ctx.membershipId,
-    });
-    return NextResponse.json({ok:true},{headers});
+    const completed = body.status === "completed";
+    if (completed === (row.status === "completed")) return NextResponse.json({ ok: true }, { headers });
+    const now = new Date().toISOString();
+    let update = ctx.db.from("live_consultation_conversations").update({
+      status: completed ? "completed" : row.assigned_membership_id ? "active" : "pending",
+      completed_at: completed ? now : null,
+      updated_at: now,
+    }).eq("id", conversationId).eq("organization_id", CONSULTATION_ORG).eq("status", row.status);
+    update = row.assigned_membership_id === null
+      ? update.is("assigned_membership_id", null)
+      : update.eq("assigned_membership_id", row.assigned_membership_id);
+    const result = await update.select("id").maybeSingle();
+    if (result.error) return fail(503, "STATUS_FAILED");
+    return result.data ? NextResponse.json({ ok: true }, { headers }) : fail(409, "STATUS_CONFLICT");
   }
   if(body.action === "recommend"){
     if(!["course","article"].includes(body.kind)||
