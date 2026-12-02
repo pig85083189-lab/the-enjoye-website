@@ -3,6 +3,9 @@ import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { readConsultationCustomer } from "@/lib/live-consultation/member-profile";
 export const dynamic = "force-dynamic";
+const financial=["累積消費金額","指定期間消費金額","單筆消費金額","累積消費次數","會員點數"];
+const periods=["本月","最近 30 天","最近 90 天","最近半年","最近一年"];
+const compare=(v:number,r:{op:string;value:string})=>r.op==="等於"?v===Number(r.value):r.op==="小於或等於"?v<=Number(r.value):v>=Number(r.value);
 const org="62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const reply=(body:object,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
 export async function POST(req:Request){
@@ -20,8 +23,9 @@ export async function POST(req:Request){
  const rules=quick?[]:input.rules;
  if(!Array.isArray(rules)||rules.length>10||(!quick&&rules.length===0)||(!quick&&!["符合全部條件","符合任一條件"].includes(input.logic)))return reply({error:"無效條件"},400);
  for(const r of rules){
- if(!r||!["生日月份","未回訪天數"].includes(r.kind))return reply({error:"此條件尚未完成正式資料驗證"},422);
+ if(!r||!["生日月份","未回訪天數",...financial].includes(r.kind))return reply({error:"此條件尚未完成正式資料驗證"},422);
  if(r.kind==="生日月份"&&!["當月生日","下個月生日"].includes(r.value))return reply({error:"生日條件無效"},400);
+ if(financial.includes(r.kind)&&(typeof r.value!=="string"||!/^\d{1,9}(\.\d{1,2})?$/.test(r.value)||!["大於或等於","小於或等於","等於"].includes(r.op)||(!r.kind.includes("金額")&&!Number.isInteger(Number(r.value)))||(r.kind==="指定期間消費金額"&&!periods.includes(r.period))))return reply({error:"財務條件無效"},400);
  if(r.kind==="未回訪天數"&&(typeof r.value!=="string"||!/^\d{1,5}$/.test(r.value)||!["大於或等於","小於或等於","等於"].includes(r.op)))return reply({error:"天數條件無效"},400);
  }
  const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫暫時無法使用"},503);
@@ -37,7 +41,39 @@ export async function POST(req:Request){
  ids.add(identity.customer.id);
  const customer=await db.from("customers").select("birthday,last_visit_date").eq("organization_id",org).eq("id",identity.customer.id).eq("status","ACTIVE").single();
  if(customer.error)throw Error("customer unavailable");
+ const spendNeeded=rules.some(r=>financial.includes(r.kind)&&r.kind!=="會員點數");
+ const pointsNeeded=rules.some(r=>r.kind==="會員點數");
+ let spending:{amount:number;date:string}[]=[];
+ let points=0;
+ if(spendNeeded){
+ const tx=await db.from("transactions").select("id,total_minor,completed_at,transaction_items(type)").eq("organization_id",org).eq("customer_id",identity.customer.id).eq("status","COMPLETED").eq("currency","TWD").is("voided_at",null).limit(1001);
+ if(tx.error||tx.data.length>1000)throw Error("transactions unavailable");
+ for(const t of tx.data){
+ const items=t.transaction_items as unknown as {type:string}[];
+ if(!Array.isArray(items)||!items.length)continue;
+ if(items.some(i=>!["SERVICE","CUSTOM","PRODUCT","PACKAGE_PURCHASE"].includes(i.type)))throw Error("unverified transaction type");
+ const amount=Number(t.total_minor);
+ if(!Number.isSafeInteger(amount)||amount<0||!t.completed_at)throw Error("invalid transaction");
+ if(amount>0)spending.push({amount,date:t.completed_at});
+ }
+ }
+ if(pointsNeeded){
+ const p=await db.from("member_points_accounts").select("balance").eq("organization_id",org).eq("customer_id",identity.customer.id).maybeSingle();
+ if(p.error)throw Error("points unavailable");
+ points=Number(p.data?.balance??0);if(!Number.isSafeInteger(points))throw Error("invalid points");
+ }
  const results=rules.map(r=>{
+ if(r.kind==="會員點數")return compare(points,r);
+ if(r.kind==="累積消費次數")return compare(spending.length,r);
+ if(r.kind==="單筆消費金額")return spending.some(t=>compare(t.amount/100,r));
+ if(r.kind==="累積消費金額")return compare(spending.reduce((s,t)=>s+t.amount,0)/100,r);
+ if(r.kind==="指定期間消費金額"){
+ const start=new Date(today+"T00:00:00+08:00");
+ if(r.period==="本月")start.setTime(Date.parse(today.slice(0,7)+"-01T00:00:00+08:00"));
+ else start.setTime(start.getTime()-({"最近 30 天":29,"最近 90 天":89,"最近半年":182,"最近一年":364}[r.period as string]??0)*86400000);
+ return compare(spending.filter(t=>Date.parse(t.date)>=start.getTime()).reduce((s,t)=>s+t.amount,0)/100,r);
+ }
+
  if(r.kind==="生日月份")return !!customer.data.birthday&&Number(String(customer.data.birthday).slice(5,7))===(r.value==="當月生日"?month:month%12+1);
  if(!customer.data.last_visit_date)return false;
  const days=Math.floor((Date.parse(today)-Date.parse(String(customer.data.last_visit_date).slice(0,10)))/86400000);
