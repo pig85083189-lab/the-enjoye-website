@@ -21,7 +21,7 @@ export async function sendEncryptedConsultationTest(input:{
  const subject=decryptConsultationRecipient(input.recipientCipher,CONSULTATION_ORG,input.subjectHash);
  const token=decryptLineCredential(input.tokenCipher);
  if(!subject||!token.ok||!token.plaintext.trim())return result("failed");
- if(await probeConsultationLineProfile(subject,token.plaintext)!=="line_profile_verified")return result("skipped");
+ if(await probeConsultationLineProfile(subject,token.plaintext)!=="line_profile_identity_verified")return result("skipped");
  try{
  const response=await fetch("https://api.line.me/v2/bot/message/push",{
  method:"POST",headers:{Authorization:"Bearer "+token.plaintext,"Content-Type":"application/json","X-Line-Retry-Key":input.retryKey},
