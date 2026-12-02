@@ -9,6 +9,14 @@ const periods=["本月","最近 30 天","最近 90 天","最近半年","最近�
 const compare=(v:number,r:{op:string;value:string})=>r.op==="等於"?v===Number(r.value):r.op==="小於或等於"?v<=Number(r.value):v>=Number(r.value);
 const org="62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const reply=(body:object,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
+export async function GET(){
+ const auth=await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});
+ if(auth.status!=="ok"||!auth.membership.isActive||!["OWNER","MANAGER"].includes(auth.membership.role))return reply({error:"無查詢權限"},403);
+ const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
+ const s=await db.from("services").select("id,name").eq("organization_id",org).order("name").limit(501);
+ if(s.error||s.data.length>500)return reply({error:"課程清單無法讀取"},503);
+ return reply({services:s.data});
+}
 export async function POST(req:Request){
  const auth=await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});
  if(auth.status!=="ok"||!auth.membership.isActive||!["OWNER","MANAGER"].includes(auth.membership.role))return reply({error:"無查詢權限"},403);
@@ -24,7 +32,9 @@ export async function POST(req:Request){
  const rules=quick?[]:input.rules;
  if(!Array.isArray(rules)||rules.length>10||(!quick&&rules.length===0)||(!quick&&!["符合全部條件","符合任一條件"].includes(input.logic)))return reply({error:"無效條件"},400);
  for(const r of rules){
- if(!r||!["生日月份","未回訪天數",...financial,...packageKinds,"儲值金餘額"].includes(r.kind))return reply({error:"此條件尚未完成正式資料驗證"},422);
+ if(!r||!["生日月份","未回訪天數",...financial,...packageKinds,"儲值金餘額","曾做過指定療程","從未做過指定療程","加入會員天數","指定期間到店次數"].includes(r.kind))return reply({error:"此條件尚未完成正式資料驗證"},422);
+ if(r.kind.includes("指定療程")&&(typeof r.value!=="string"||!/^[0-9a-f-]{36}$/i.test(r.value)))return reply({error:"請選擇正式課程"},400);
+ if(["加入會員天數","指定期間到店次數"].includes(r.kind)&&(typeof r.value!=="string"||!/^\d{1,5}$/.test(r.value)||!["大於或等於","小於或等於","等於"].includes(r.op)||(r.kind==="指定期間到店次數"&&!periods.includes(r.period))))return reply({error:"日期條件無效"},400);
  if(r.kind==="生日月份"&&!["當月生日","下個月生日"].includes(r.value))return reply({error:"生日條件無效"},400);
  if(r.kind==="套票狀況"&&!["持有套票","已使用完畢","即將到期"].includes(r.value))return reply({error:"套票條件無效"},400);
  if(["套票剩餘堂數","套票到期天數","儲值金餘額"].includes(r.kind)&&(typeof r.value!=="string"||!/^\d{1,9}(\.\d{1,2})?$/.test(r.value)||!["大於或等於","小於或等於","等於"].includes(r.op)||(r.kind!=="儲值金餘額"&&!Number.isInteger(Number(r.value)))))return reply({error:"餘額條件無效"},400);
@@ -33,7 +43,7 @@ export async function POST(req:Request){
  }
  const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫暫時無法使用"},503);
  try{
- const links=await db.from("member_line_customer_links").select("line_subject_hash").eq("organization_id",org).not("verified_at","is",null).limit(501);
+ const links=await db.from("member_line_customer_links").select("line_subject_hash,created_at").eq("organization_id",org).not("verified_at","is",null).limit(501);
  if(links.error||links.data.length>500)throw Error("lookup unavailable");
  const ids=new Set<string>();let count=0;
  const today=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
@@ -90,7 +100,26 @@ export async function POST(req:Request){
  wallet=Number(b.data.ledger_balance_minor);if(!Number.isSafeInteger(wallet)||wallet<0)throw Error("invalid wallet");
  }
  }
+ let visits:{service_id:string;completed_at:string;appointment_id:string|null;id:string}[]=[];
+ if(rules.some(r=>r.kind.includes("指定療程")||r.kind==="指定期間到店次數")){
+ for(const r of rules.filter(r=>r.kind.includes("指定療程"))){
+ const s=await db.from("services").select("id").eq("organization_id",org).eq("id",r.value).maybeSingle();
+ if(s.error||!s.data)throw Error("service unavailable");
+ }
+ const t=await db.from("treatments").select("id,service_id,completed_at,appointment_id").eq("organization_id",org).eq("customer_id",identity.customer.id).eq("status","COMPLETED").not("completed_at","is",null).limit(1001);
+ if(t.error||t.data.length>1000)throw Error("visits unavailable");
+ visits=t.data;
+ }
  const results=rules.map(r=>{
+ if(r.kind==="曾做過指定療程")return visits.some(t=>t.service_id===r.value);
+ if(r.kind==="從未做過指定療程")return !visits.some(t=>t.service_id===r.value);
+ if(r.kind==="加入會員天數"){const days=Math.floor((Date.now()-Date.parse(link.created_at))/86400000);return Number.isFinite(days)&&days>=0&&compare(days,r);}
+ if(r.kind==="指定期間到店次數"){
+ const start=Date.parse(today+"T00:00:00+08:00");
+ const cutoff=r.period==="本月"?Date.parse(today.slice(0,7)+"-01T00:00:00+08:00"):start-({"最近 30 天":29,"最近 90 天":89,"最近半年":182,"最近一年":364}[r.period as string]??0)*86400000;
+ return compare(new Set(visits.filter(t=>Date.parse(t.completed_at)>=cutoff).map(t=>t.appointment_id??t.id)).size,r);
+ }
+
  if(r.kind==="儲值金餘額")return compare(wallet/100,r);
  if(r.kind==="套票剩餘堂數")return packages.some(p=>p.active&&p.balance>0&&compare(p.balance,r));
  if(r.kind==="套票到期天數")return packages.some(p=>p.active&&p.balance>0&&p.days!==null&&compare(p.days,r));
