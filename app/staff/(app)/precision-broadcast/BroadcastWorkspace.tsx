@@ -7,6 +7,7 @@ const destinations = ["會員首頁","立即預約","課程介紹","即時美容
 const field = "w-full rounded-xl border border-[#e8ded8] bg-white px-3 py-3 text-sm text-[#57463b]";
 export default function BroadcastWorkspace(){
  const [tab,setTab]=useState(0);
+ const [count,setCount]=useState<number|null>(null);
 
  const [title,setTitle]=useState("");
  const [body,setBody]=useState("");
@@ -20,8 +21,8 @@ export default function BroadcastWorkspace(){
  <div className="grid grid-cols-3 gap-2">{["可接收推播","今日待關懷","本月已發送"].map(label=><div key={label} className="rounded-2xl bg-white p-3 md:p-5"><p className="text-xs text-[#806b5b]">{label}</p><p className="mt-2 text-2xl text-[#92755e]">—</p></div>)}</div>
  <nav aria-label="精準群發功能" className="grid grid-cols-2 gap-2 sm:grid-cols-4">{tabs.map(({label,icon:Icon},i)=><button type="button" key={label} aria-pressed={tab===i} onClick={()=>{setTab(i);setPreview(false)}} className={"flex items-center justify-center gap-2 rounded-xl p-3 text-sm "+(tab===i?"bg-[#ead9cf] font-semibold":"bg-white")}><Icon className="h-4 w-4"/>{label}</button>)}</nav>
  {tab===0?<div className="grid gap-4 lg:grid-cols-2"><section className="space-y-4 rounded-2xl bg-white p-5"><h2 className="text-lg font-semibold">建立群發通知</h2>
- <AudienceFilters />
- <div className="flex items-center justify-between rounded-xl bg-[#f7f1eb] p-3 text-sm"><span className="flex items-center gap-2"><Users className="h-4 w-4"/>預計發送對象</span><span>尚未串接</span></div>
+ <AudienceFilters onCount={setCount} />
+ <div className="flex items-center justify-between rounded-xl bg-[#f7f1eb] p-3 text-sm"><span className="flex items-center gap-2"><Users className="h-4 w-4"/>符合條件的會員</span><span>{count===null?"尚未查詢":count+" 人"}</span></div>
  <label className="block space-y-2 text-sm">通知標題<input className={field} value={title} maxLength={80} onChange={e=>setTitle(e.target.value)} placeholder="請輸入推播標題"/></label>
  <label className="block space-y-2 text-sm">通知內容<textarea className={field} rows={4} maxLength={500} value={body} onChange={e=>setBody(e.target.value)} placeholder="想對會員說些什麼呢？"/></label>
  <label className="block space-y-2 text-sm">點擊通知後前往<select className={field} value={destination} onChange={e=>setDestination(e.target.value)}>{destinations.map(d=><option key={d}>{d}</option>)}</select></label>
