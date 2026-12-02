@@ -113,6 +113,13 @@ export default function StaffConsultationCenter(){
   try{
    const res=await fetch("/api/staff/live-consultations/"+id,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
    if(!res.ok)throw Error("操作失敗，請稍後再試");
+   if("action" in payload && payload.action==="status" && activeRef.current===id){
+    const next=(payload as {status?:string}).status;
+    setThreads(old=>old.map(t=>t.id===id?{...t,status:next||t.status}:t));
+    setHistoryRows(old=>old.filter(t=>t.id!==id));
+    activeRef.current=null;messageSequence.current++;setActive(null);setMessages([]);resetHistory(null);setProfile(null);setProfileOpen(false);setDraft("");
+    const historical=next==="completed";historyModeRef.current=historical;setHistoryMode(historical);setHistoryPage(0);setFilter("all");
+   }
    await loadThreads();await loadMessages(id);
   }catch(e){setError(e instanceof Error?e.message:"操作失敗")}
   finally{setBusy(false)}
@@ -179,14 +186,16 @@ export default function StaffConsultationCenter(){
    <section className="rounded-2xl border border-border bg-surface min-w-0 flex flex-col overflow-hidden">
     {!selected?<div className="m-auto flex flex-col items-center gap-3 p-10 text-center text-secondary-text"><MessageCircle size={36}/><p className="text-sm">選擇左側的會員諮詢開始回覆</p></div>:<>
      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4"><div><h2 className="font-semibold text-text">{selected.displayName}</h2><p className="text-xs text-secondary-text mt-1">{selected.topic} · {statusText(selected.status)}</p></div><div className="flex flex-wrap gap-2">
-      {manager&&<select aria-label="指定美容師" className="rounded-lg border border-border bg-background px-2 py-2 text-xs" value={selected.assignedMembershipId||""} onChange={e=>e.target.value&&void mutate(selected.id,{action:"assign",membershipId:e.target.value})}><option value="">尚未指派</option>{staff.map(s=><option key={s.id} value={s.id}>{s.display_name||s.role}</option>)}</select>}
+      {manager&&<select aria-label="指定美容師" className="rounded-lg border border-border bg-background px-2 py-2 text-xs" value={selected.assignedMembershipId||""} disabled={busy} onChange={e=>void mutate(selected.id,{action:"assign",membershipId:e.target.value||null})}><option value="">尚未指派</option>{staff.map(s=><option key={s.id} value={s.id}>{s.display_name||s.role}</option>)}</select>}
       {!selected.assignedMembershipId&&<button type="button" disabled={busy} onClick={()=>void mutate(selected.id,{action:"take"})} className="rounded-lg bg-primary-light px-3 py-2 text-xs text-primary">接手諮詢</button>}
       <button type="button" disabled={busy} onClick={()=>void mutate(selected.id,{action:"status",status:selected.status==="completed"?"active":"completed"})} className="flex items-center gap-1 rounded-lg border border-border px-3 py-2 text-xs"><CheckCircle2 size={14}/>{selected.status==="completed"?"重新開啟":"標記完成"}</button>
       <button type="button" className="rounded-lg border border-border px-3 py-2 text-xs" onClick={async()=>{
         if(profileOpen){setProfileOpen(false);return}
-        const r=await fetch("/api/staff/live-consultations/"+selected.id+"/profile",{cache:"no-store"});
-        if(!r.ok){setError("無法讀取會員資料");return}
-        const data=await r.json();if(activeRef.current!==selected.id)return;setProfile(data);setProfileOpen(true);
+        setProfile(null);setProfileOpen(true);setError("");
+        try{const r=await fetch("/api/staff/live-consultations/"+selected.id+"/profile",{cache:"no-store"});
+        if(!r.ok)throw Error("無法讀取會員資料");
+        const data=await r.json();if(activeRef.current!==selected.id)return;setProfile(data);
+        }catch{if(activeRef.current===selected.id)setProfile({notice:"無法讀取會員資料，請關閉後重試"});}
       }}>會員資料</button>
      </div></header>
      {profileOpen&&<aside className="border-b border-border bg-primary-light/20 px-4 py-3 text-xs text-text">
