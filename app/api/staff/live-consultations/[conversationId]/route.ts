@@ -72,17 +72,24 @@ export async function POST(request: NextRequest, props: Params) {
     return result.error ? fail(503,"STATUS_FAILED") : NextResponse.json({ok:true},{headers});
   }
   if (body.action === "assign") {
-    if (!ctx.manager || typeof body.membershipId !== "string") return fail(403,"NOT_AUTHORIZED");
-    const target = await ctx.db.from("staff_auth_memberships").select("id").eq("id",body.membershipId)
-      .eq("organization_id","org-the-enjoye").eq("is_active",true).in("role",["OWNER","MANAGER","STAFF"]).maybeSingle();
-    if (!target.data || target.error) return fail(400,"INVALID_ASSIGNEE");
-    const result = await ctx.db.from("live_consultation_conversations").update({
-      assigned_membership_id:target.data.id,status:"active",updated_at:new Date().toISOString(),
-    }).eq("id",conversationId).eq("organization_id",CONSULTATION_ORG);
-    if (result.error) return fail(503,"ASSIGN_FAILED");
+    if (!ctx.manager || (body.membershipId !== null && typeof body.membershipId !== "string")) return fail(403,"NOT_AUTHORIZED");
+    let targetId: string|null=null;
+    if(body.membershipId!==null){
+      const target=await ctx.db.from("staff_auth_memberships").select("id").eq("id",body.membershipId)
+        .eq("organization_id","org-the-enjoye").eq("is_active",true).in("role",["OWNER","MANAGER","STAFF"]).maybeSingle();
+      if(!target.data||target.error)return fail(400,"INVALID_ASSIGNEE");
+      targetId=target.data.id;
+    }
+    if(row.assigned_membership_id===targetId)return NextResponse.json({ok:true},{headers});
+    let update=ctx.db.from("live_consultation_conversations").update({
+      assigned_membership_id:targetId,status:row.status==="completed"?"completed":targetId?"active":"pending",updated_at:new Date().toISOString(),
+    }).eq("id",conversationId).eq("organization_id",CONSULTATION_ORG).eq("status",row.status);
+    update=row.assigned_membership_id===null?update.is("assigned_membership_id",null):update.eq("assigned_membership_id",row.assigned_membership_id);
+    const result=await update.select("id").maybeSingle();
+    if(result.error||!result.data)return fail(409,"ASSIGN_CONFLICT");
     await ctx.db.from("live_consultation_assignments").insert({
       conversation_id:conversationId,from_membership_id:row.assigned_membership_id,
-      to_membership_id:target.data.id,changed_by_membership_id:ctx.membershipId,
+      to_membership_id:targetId,changed_by_membership_id:ctx.membershipId,
     });
     return NextResponse.json({ok:true},{headers});
   }
