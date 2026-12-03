@@ -24,7 +24,16 @@ export async function GET(){
  const events=await readCareEvents(db,org,c.id,c.last_visit_date??null,now,link.line_subject_hash);
  if(events.length)members.push({id:c.id,name:c.full_name||c.preferred_name||"會員",events});
  }
- return reply({members,count:members.length,scope:"已驗證綁定會員"});
+ const history=await db.from("precision_broadcast_care_completions").select("customer_id,reason,source_key,completed_at,completed_by").eq("organization_id",org).order("completed_at",{ascending:false}).limit(100);
+ if(history.error)throw Error("history unavailable");
+ const ids=[...new Set(history.data.map(row=>row.customer_id))];
+ const names=new Map<string,string>();
+ if(ids.length){
+ const customers=await db.from("customers").select("id,full_name").eq("organization_id",org).in("id",ids);
+ if(customers.error)throw Error("customer unavailable");
+ for(const customer of customers.data)names.set(customer.id,customer.full_name);
+ }
+ return reply({members,count:members.length,history:history.data.filter(row=>names.has(row.customer_id)).map(row=>({customerId:row.customer_id,name:names.get(row.customer_id),reason:row.reason,sourceKey:row.source_key,completedAt:row.completed_at,completedBy:row.completed_by})),scope:"已驗證綁定會員",historyLimit:100});
  }catch{return reply({error:"關懷名單暫時無法讀取"},503)}
 }
 
