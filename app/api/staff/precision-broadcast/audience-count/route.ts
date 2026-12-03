@@ -132,14 +132,14 @@ export async function POST(req:Request){
  const p=await db.from("customer_packages").select("id,status,expires_at").eq("organization_id",org).eq("customer_id",identity.customer.id).limit(501);
  if(p.error||p.data.length>500)throw Error("packages unavailable");
  for(const row of p.data){
- if(row.status!=="ACTIVE")continue;
+ if(row.status!=="ACTIVE"&&!rules.some(r=>r.kind==="套票狀況"&&r.value==="已使用完畢"))continue;
  const b=await db.from("package_ledger_balances").select("ledger_balance").eq("organization_id",org).eq("customer_package_id",row.id).maybeSingle();
  if(b.error||!b.data)throw Error("package ledger unavailable");
  const balance=Number(b.data.ledger_balance);
  if(!Number.isSafeInteger(balance)||balance<0)throw Error("invalid package balance");
- const days=row.expires_at?Math.floor((Date.parse(row.expires_at)-Date.now())/86400000):null;
+ const days=row.expires_at?Math.ceil((Date.parse(row.expires_at)-Date.now())/86400000):null;
  if(days!==null&&!Number.isFinite(days))throw Error("invalid expiry");
- packages.push({balance,days,active:days===null||Date.parse(row.expires_at)>Date.now()});
+ packages.push({balance,days,active:row.status==="ACTIVE"&&(days===null||Date.parse(row.expires_at)>Date.now())});
  }
  }
  if(rules.some(r=>r.kind==="儲值金餘額")){
