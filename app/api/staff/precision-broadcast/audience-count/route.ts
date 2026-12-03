@@ -1,3 +1,4 @@
+import { courseBookingCatalog, COURSE_BOOKING_ORG } from "@/lib/course-cms/access";
 import { readCareEvents } from "@/lib/precision-broadcast/care-source";
 import { NextResponse } from "next/server";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
@@ -14,7 +15,8 @@ export async function GET(){
  const auth=await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});
  if(auth.status!=="ok"||!auth.membership.isActive||!["OWNER","MANAGER"].includes(auth.membership.role))return reply({error:"無查詢權限"},403);
  const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
- const s=await db.from("services").select("id,name").eq("organization_id",org).order("name").limit(501);
+ const booking=courseBookingCatalog();if(!booking)return reply({error:"正式課程連線尚未設定"},503);
+ const s=await booking.from("services").select("id,name").eq("organization_id",COURSE_BOOKING_ORG).neq("id","bd4c1822-5375-48b6-a4f4-dd231da10ef2").order("name").limit(501);
  if(s.error||s.data.length>500)return reply({error:"課程清單無法讀取"},503);
  const links=await db.from("member_line_customer_links").select("line_subject_hash").eq("organization_id",org).not("verified_at","is",null).limit(501);
  if(links.error||links.data.length>500)return reply({error:"會員清單無法讀取"},503);
@@ -74,6 +76,17 @@ export async function POST(req:Request){
  matches.push({id:profile.id,name:identity.status==="verified"?(identity.customer.full_name||identity.customer.preferred_name||profile.display_name||"會員"):(profile.display_name||"會員"),binding:identity.status==="verified"?"已驗證綁定":"尚未通過顧客綁定驗證"});
  }
  return reply({count:matches.length,members:matches,scope:"會員網站 LINE 帳號",pushReady:false});
+ }
+ const courseRules=rules.filter(r=>r.kind.includes("指定療程"));
+ if(courseRules.length){
+ const booking=courseBookingCatalog();if(!booking)return reply({error:"正式課程連線尚未設定"},503);
+ for(const r of courseRules){
+ const s=await booking.from("services").select("id,name,app_id").eq("organization_id",COURSE_BOOKING_ORG).eq("id",r.value).neq("id","bd4c1822-5375-48b6-a4f4-dd231da10ef2").maybeSingle();
+ if(s.error||!s.data)return reply({error:"找不到正式課程"},422);
+ const local=await db.from("services").select("id,name,app_id").eq("organization_id",org).eq("id",r.value).maybeSingle();
+ if(local.error)throw Error("service mapping unavailable");
+ if(local.data&&(local.data.name!==s.data.name||local.data.app_id!==s.data.app_id))return reply({error:"此課程的歷史療程對應尚待確認，暫不提供篩選結果"},409);
+ }
  }
  const links=await db.from("member_line_customer_links").select("line_subject_hash,created_at").eq("organization_id",org).not("verified_at","is",null).limit(501);
  if(links.error||links.data.length>500)throw Error("lookup unavailable");
@@ -140,10 +153,7 @@ export async function POST(req:Request){
  }
  let visits:{service_id:string;completed_at:string;appointment_id:string|null;id:string}[]=[];
  if(rules.some(r=>r.kind.includes("指定療程")||r.kind==="指定期間到店次數")){
- for(const r of rules.filter(r=>r.kind.includes("指定療程"))){
- const s=await db.from("services").select("id").eq("organization_id",org).eq("id",r.value).maybeSingle();
- if(s.error||!s.data)throw Error("service unavailable");
- }
+
  const t=await db.from("treatments").select("id,service_id,completed_at,appointment_id").eq("organization_id",org).eq("customer_id",identity.customer.id).eq("status","COMPLETED").not("completed_at","is",null).limit(1001);
  if(t.error||t.data.length>1000)throw Error("visits unavailable");
  visits=t.data;
