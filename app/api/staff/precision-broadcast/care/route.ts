@@ -27,3 +27,28 @@ export async function GET(){
  return reply({members,count:members.length,scope:"已驗證綁定會員"});
  }catch{return reply({error:"關懷名單暫時無法讀取"},503)}
 }
+
+export async function POST(req:Request){
+ const auth=await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});
+ if(auth.status!=="ok"||!auth.membership.isActive||!["OWNER","MANAGER"].includes(auth.membership.role))return reply({error:"無操作權限"},403);
+ if(req.headers.get("origin")!==new URL(req.url).origin)return reply({error:"來源驗證失敗"},403);
+ const raw=await req.text();
+ if(raw.length>1000)return reply({error:"格式錯誤"},400);
+ let id:unknown;
+ try{id=JSON.parse(raw).customerId}catch{return reply({error:"格式錯誤"},400)}
+ if(typeof id!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))return reply({error:"會員無效"},400);
+ const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
+ try{
+ const links=await db.from("member_line_customer_links").select("line_subject_hash").eq("organization_id",org).eq("customer_id",id).not("verified_at","is",null).limit(2);
+ if(links.error)throw Error("identity unavailable");
+ if(links.data.length!==1)return reply({error:"會員資格無效"},404);
+ const identity=await readConsultationCustomer(db,org,links.data[0].line_subject_hash,true);
+ if(identity.status!=="verified"||identity.customer.id!==id)return reply({error:"會員資格無效"},404);
+ const events=await readCareEvents(db,org,id,identity.customer.last_visit_date??null,new Date().toISOString(),links.data[0].line_subject_hash);
+ if(!events.length)return reply({completed:true});
+ const rows=events.map(e=>({organization_id:org,customer_id:id,reason:e.reason,source_key:e.sourceKey,completed_by:auth.membership.id}));
+ const result=await db.from("precision_broadcast_care_completions").upsert(rows,{onConflict:"organization_id,customer_id,reason,source_key",ignoreDuplicates:true});
+ if(result.error)throw Error("completion unavailable");
+ return reply({completed:true});
+ }catch{return reply({error:"關懷完成儲存失敗"},503)}
+}
