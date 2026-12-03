@@ -64,7 +64,7 @@ export async function POST(req:Request){
  try{
  const links=await db.from("member_line_customer_links").select("line_subject_hash,created_at").eq("organization_id",org).not("verified_at","is",null).limit(501);
  if(links.error||links.data.length>500)throw Error("lookup unavailable");
- const ids=new Set<string>();let count=0;
+ const ids=new Set<string>();const matches:{id:string;name:string;binding:string}[]=[];
  const today=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
  const month=Number(today.slice(5,7));
  for(const link of links.data){
@@ -76,7 +76,7 @@ export async function POST(req:Request){
  if(customer.error)throw Error("customer unavailable");
  if(care){
  const events=await readCareEvents(db,org,identity.customer.id,customer.data.last_visit_date,new Date().toISOString(),link.line_subject_hash);
- if(events.length)count++;
+ if(events.length)matches.push({id:identity.customer.id,name:identity.customer.full_name||identity.customer.preferred_name||"會員",binding:"已驗證綁定"});
  continue;
  }
  const spendNeeded=rules.some(r=>financial.includes(r.kind)&&r.kind!=="會員點數");
@@ -185,8 +185,8 @@ export async function POST(req:Request){
  if(!Number.isFinite(days)||days<0)return false;
  const n=Number(r.value);return r.op==="等於"?days===n:r.op==="小於或等於"?days<=n:days>=n;
  });
- if(quick||(input.logic==="符合全部條件"?results.every(Boolean):results.some(Boolean)))count++;
+ if(quick||(input.logic==="符合全部條件"?results.every(Boolean):results.some(Boolean)))matches.push({id:identity.customer.id,name:identity.customer.full_name||identity.customer.preferred_name||"會員",binding:"已驗證綁定"});
  }
- return reply({count,scope:"已驗證且有效的綁定會員",pushReady:false});
+ return reply({count:matches.length,members:matches,scope:"已驗證且有效的綁定會員",pushReady:false});
  }catch{return reply({error:"會員查詢暫時無法完成，請稍後再試"},503)}
 }
