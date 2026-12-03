@@ -15,7 +15,7 @@ export async function readCareEvents(db:Db,org:string,customerId:string,lastVisi
  if(t.error)throw Error("care treatment unavailable");
  if(t.data?.completed_at)events.push({reason:"post_treatment",sourceKey:t.data.id,date:t.data.completed_at});
  const suggested=t.data?.follow_up?.suggestedDate;
- if(typeof suggested==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(suggested)&&Number.isFinite(Date.parse(suggested)))events.push({reason:"recommended_date",sourceKey:t.data.id+":"+suggested,date:suggested});
+ if(t.data&&typeof suggested==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(suggested)&&Number.isFinite(Date.parse(suggested)))events.push({reason:"recommended_date",sourceKey:t.data.id+":"+suggested,date:suggested});
  if(lastVisit)events.push({reason:"inactive",sourceKey:lastVisit,date:lastVisit});
  const p=await db.from("customer_packages").select("id,expires_at").eq("organization_id",org).eq("customer_id",customerId).eq("status","ACTIVE").not("expires_at","is",null).limit(501);
  if(p.error||p.data.length>500)throw Error("care packages unavailable");
