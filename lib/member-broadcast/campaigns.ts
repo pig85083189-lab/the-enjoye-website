@@ -1,7 +1,7 @@
 import "server-only";
 import { createHmac } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { sendMemberBroadcastPush } from "./send-push";
 
 export const memberBroadcastOrg = "62bd49b6-a4c3-4da1-b53e-4746923685f1";
@@ -63,6 +63,13 @@ export async function memberBroadcastAudience(
     p_body: draft.body.trim(), p_mode: draft.mode, p_at: scheduledAt, p_subjects: subjects,
   });
   if (saved.error) throw saved.error;
+  if (saved.data === true && draft.mode === "immediate") {
+    const id = draft.id;
+    after(async () => {
+      try { await processMemberBroadcast(db, id); }
+      catch { console.error("Immediate broadcast processing deferred to queue"); }
+    });
+  }
   return saved.data === true ? broadcastReply({ id: draft.id, status: "pending" }, 202)
     : broadcastReply({ error: "通知未建立，請重新確認發送對象。" }, 409);
 }
