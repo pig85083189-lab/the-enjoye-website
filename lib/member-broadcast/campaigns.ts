@@ -48,9 +48,8 @@ export async function memberBroadcastAudience(
   let scheduledAt = new Date().toISOString();
   if (draft.mode === "scheduled") {
     if (!scheduleEnabled()) return broadcastReply({ error: "正式排程發送尚未開放" }, 409);
-    const testSubject = process.env.MEMBER_BROADCAST_SINGLE_TEST_SUBJECT_HASH;
-    if (!testSubject || subjects.length !== 1 || subjects[0] !== testSubject) {
-      return broadcastReply({ error: "目前排程僅開放 Jin 測試，請重新篩選並確認單一會員。" }, 409);
+    if (subjects.length !== 1) {
+      return broadcastReply({ error: "目前排程僅開放杜宜欣測試，請重新篩選並確認單一會員。" }, 409);
     }
     if (typeof draft.localTime !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(draft.localTime)) {
       return broadcastReply({ error: "請填寫台灣時間" }, 400);
@@ -75,7 +74,7 @@ export async function memberBroadcastAudience(
     });
   }
   return saved.data === true ? broadcastReply({ id: draft.id, status: "pending" }, 202)
-    : broadcastReply({ error: "通知未建立，請重新確認發送對象。" }, 409);
+    : broadcastReply({ error: "通知未建立，請重新確認發送對象。預約排程目前僅限杜宜欣。" }, 409);
 }
 
 export async function processMemberBroadcast(db: SupabaseClient, id: string | null, pilot = false) {
