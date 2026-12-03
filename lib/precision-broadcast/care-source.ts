@@ -1,7 +1,7 @@
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { pendingCareEvents, type CareEvent } from "./care-rules";
 type Db=NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>;
-export async function readCareEvents(db:Db,org:string,customerId:string,lastVisit:string|null,now:string){
+export async function readCareEvents(db:Db,org:string,customerId:string,lastVisit:string|null,now:string,lineSubjectHash:string){
  const events:CareEvent[]=[];
  const t=await db.from("treatments").select("id,completed_at").eq("organization_id",org).eq("customer_id",customerId).eq("status","COMPLETED").not("completed_at","is",null).order("completed_at",{ascending:false}).limit(1).maybeSingle();
  if(t.error)throw Error("care treatment unavailable");
@@ -16,6 +16,13 @@ export async function readCareEvents(db:Db,org:string,customerId:string,lastVisi
  }
  const a=await db.from("appointments").select("id").eq("organization_id",org).eq("customer_id",customerId).eq("status","BOOKED").gte("starts_at",now).limit(1);
  if(a.error)throw Error("care booking unavailable");
+ const conversation=await db.from("live_consultation_conversations").select("id,completed_at").eq("organization_id",org).eq("line_subject_hash",lineSubjectHash).eq("status","completed").not("completed_at","is",null).order("completed_at",{ascending:false}).limit(1).maybeSingle();
+ if(conversation.error)throw Error("care consultation unavailable");
+ if(conversation.data?.completed_at&&!a.data.length){
+ const booked=await db.from("appointments").select("id").eq("organization_id",org).eq("customer_id",customerId).neq("status","CANCELLED").gte("created_at",conversation.data.completed_at).limit(1);
+ if(booked.error)throw Error("care consultation booking unavailable");
+ if(!booked.data.length)events.push({reason:"post_consultation",sourceKey:conversation.data.id,date:conversation.data.completed_at});
+ }
  const d=await db.from("precision_broadcast_care_completions").select("reason,source_key").eq("organization_id",org).eq("customer_id",customerId).limit(1001);
  if(d.error||d.data.length>1000)throw Error("care completions unavailable");
  return pendingCareEvents({now,events,hasFutureBooking:a.data.length>0,completed:d.data.map(r=>({reason:r.reason,sourceKey:r.source_key}))});
