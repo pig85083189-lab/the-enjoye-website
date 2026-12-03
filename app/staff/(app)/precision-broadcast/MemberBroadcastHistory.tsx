@@ -35,16 +35,24 @@ export default function MemberBroadcastHistory({ scheduled }: { scheduled: boole
 
   useEffect(() => {
     const controller = new AbortController();
+    let inFlight = false;
+    const refresh = () => {
+    if (inFlight || controller.signal.aborted || document.visibilityState !== "visible") return;
+    inFlight = true;
     fetch(api + "?" + new URLSearchParams({ page: String(page), scheduled: scheduled ? "1" : "0" }), {
       cache: "no-store", signal: controller.signal,
     }).then(async response => {
       if (!response.ok) throw Error();
       const data = await response.json();
-      if (!controller.signal.aborted) { setRows(data.rows); setMore(data.hasMore); }
+      if (!controller.signal.aborted) { setRows(data.rows); setMore(data.hasMore); setError(""); }
     }).catch(() => {
       if (!controller.signal.aborted) setError("無法讀取發送紀錄，請稍後重試。");
-    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
+    }).finally(() => { inFlight = false; if (!controller.signal.aborted) setLoading(false); });
+    };
+    refresh();
+    const timer = setInterval(refresh, 3000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { controller.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
   }, [page, revision, scheduled]);
 
   async function cancel(id: string) {
