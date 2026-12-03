@@ -85,8 +85,11 @@ export async function processMemberBroadcast(db: SupabaseClient, id: string | nu
   });
   if (start.error) throw start.error;
   const outcomes: string[] = [];
-  if (push) {
-    const jobs = await Promise.all(Array.from({ length: pilot ? 2 : 4 }, () =>
+  const deadline = Date.now() + 14000;
+  const maxBatches = pilot || id !== null ? 1 : 3;
+  for (let batch = 0; push && batch < maxBatches && Date.now() < deadline; batch++) {
+    const before = outcomes.length;
+    const jobs = await Promise.all(Array.from({ length: pilot ? 2 : id !== null ? 4 : 12 }, () =>
       db.rpc("member_broadcast_claim", {
         p_org: memberBroadcastOrg, p_id: id, p_schedule: schedule, p_pilot: pilot,
       })));
@@ -104,6 +107,7 @@ export async function processMemberBroadcast(db: SupabaseClient, id: string | nu
       if (finish.error || finish.data !== true) throw new Error("Delivery confirmation unavailable");
       outcomes.push(status);
     }));
+    if (outcomes.length === before) break;
   }
   const settle = await db.rpc("member_broadcast_settle", { p_org: memberBroadcastOrg });
   if (settle.error) throw settle.error;
