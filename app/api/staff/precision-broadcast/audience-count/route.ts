@@ -1,3 +1,4 @@
+import { readCareEvents } from "@/lib/precision-broadcast/care-source";
 import { NextResponse } from "next/server";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
@@ -36,10 +37,11 @@ export async function POST(req:Request){
  try{input=JSON.parse(raw)}catch{return reply({error:"格式錯誤"},400)}
  if(!input||typeof input!=="object")return reply({error:"格式錯誤"},400);
  const quickRules:Record<string,{kind:string;op:string;value:string;period:string}>={"諮詢未預約顧客":{kind:"預約狀況",op:"等於",value:"諮詢後未預約",period:"本月"},"久未回訪顧客":{kind:"未回訪天數",op:"大於或等於",value:"30",period:"本月"},"持有套票顧客":{kind:"套票狀況",op:"等於",value:"持有套票",period:"本月"},"當月生日會員":{kind:"生日月份",op:"等於",value:"當月生日",period:"本月"}};
+ const care=input.mode==="快速選擇"&&input.aud==="今日待關懷顧客";
  const selected=input.mode==="快速選擇"&&input.aud==="指定會員";
  if(selected&&(!Array.isArray(input.memberIds)||input.memberIds.length<1||input.memberIds.length>500||input.memberIds.some((id:unknown)=>typeof id!=="string"||!/^[0-9a-f-]{36}$/i.test(id))))return reply({error:"請選擇有效會員"},400);
  const selectedIds=new Set<string>(selected?input.memberIds:[]);
- if(input.mode==="快速選擇"&&input.aud!=="全部會員"&&!selected){
+ if(input.mode==="快速選擇"&&input.aud!=="全部會員"&&!selected&&!care){
  if(typeof input.aud!=="string"||!Object.prototype.hasOwnProperty.call(quickRules,input.aud))return reply({error:"此快速條件尚未串接正式資料"},422);
  input={mode:"進階篩選",logic:"符合全部條件",rules:[quickRules[input.aud]]};
  }
@@ -72,6 +74,11 @@ export async function POST(req:Request){
  if(selected&&!selectedIds.has(identity.customer.id))continue;
  const customer=await db.from("customers").select("birthday,last_visit_date").eq("organization_id",org).eq("id",identity.customer.id).eq("status","ACTIVE").single();
  if(customer.error)throw Error("customer unavailable");
+ if(care){
+ const events=await readCareEvents(db,org,identity.customer.id,customer.data.last_visit_date,new Date().toISOString(),link.line_subject_hash);
+ if(events.length)count++;
+ continue;
+ }
  const spendNeeded=rules.some(r=>financial.includes(r.kind)&&r.kind!=="會員點數");
  const pointsNeeded=rules.some(r=>r.kind==="會員點數");
  let spending:{amount:number;date:string}[]=[];
