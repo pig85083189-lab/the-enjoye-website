@@ -1,3 +1,4 @@
+import { memberBroadcastAudience } from "@/lib/member-broadcast/campaigns";
 import { courseBookingCatalog, COURSE_BOOKING_ORG } from "@/lib/course-cms/access";
 import { readCareEvents } from "@/lib/precision-broadcast/care-source";
 import { NextResponse } from "next/server";
@@ -38,6 +39,7 @@ export async function POST(req:Request){
  let input:any;
  try{input=JSON.parse(raw)}catch{return reply({error:"格式錯誤"},400)}
  if(!input||typeof input!=="object")return reply({error:"格式錯誤"},400);
+ const broadcastCommand: unknown = input.broadcast;
  const quickRules:Record<string,{kind:string;op:string;value:string;period:string}>={"諮詢未預約顧客":{kind:"預約狀況",op:"等於",value:"諮詢後未預約",period:"本月"},"久未回訪顧客":{kind:"未回訪天數",op:"大於或等於",value:"30",period:"本月"},"持有套票顧客":{kind:"套票狀況",op:"等於",value:"持有套票",period:"本月"},"當月生日會員":{kind:"生日月份",op:"等於",value:"當月生日",period:"本月"}};
  const care=input.mode==="快速選擇"&&input.aud==="今日待關懷顧客";
  const selected=input.mode==="快速選擇"&&input.aud==="指定會員";
@@ -67,15 +69,15 @@ export async function POST(req:Request){
  if(quick&&input.aud==="全部會員"){
  const profiles=await db.from("line_member_profiles").select("id,line_subject_hash,display_name").order("id").limit(501);
  if(profiles.error||profiles.data.length>500)throw Error("member profiles unavailable");
- const matches:{id:string;name:string;binding:string}[]=[];
+ const matches:{id:string;name:string;binding:string;hash:string}[]=[];
  const seen=new Set<string>();
  for(const profile of profiles.data){
  if(!profile.line_subject_hash||seen.has(profile.line_subject_hash))continue;
  seen.add(profile.line_subject_hash);
  const identity=await readConsultationCustomer(db,org,profile.line_subject_hash,true);
- matches.push({id:profile.id,name:identity.status==="verified"?(identity.customer.full_name||identity.customer.preferred_name||profile.display_name||"會員"):(profile.display_name||"會員"),binding:identity.status==="verified"?"已驗證綁定":"尚未通過顧客綁定驗證"});
+ matches.push({id:profile.id,hash:profile.line_subject_hash,name:identity.status==="verified"?(identity.customer.full_name||identity.customer.preferred_name||profile.display_name||"會員"):(profile.display_name||"會員"),binding:identity.status==="verified"?"已驗證綁定":"尚未通過顧客綁定驗證"});
  }
- return reply({count:matches.length,members:matches,scope:"會員網站 LINE 帳號",pushReady:false});
+ return await memberBroadcastAudience(db,auth.membership.id,matches,"會員網站 LINE 帳號",broadcastCommand);
  }
  const courseRules=rules.filter(r=>r.kind.includes("指定療程"));
  if(courseRules.length){
@@ -90,7 +92,7 @@ export async function POST(req:Request){
  }
  const links=await db.from("member_line_customer_links").select("line_subject_hash,created_at").eq("organization_id",org).not("verified_at","is",null).limit(501);
  if(links.error||links.data.length>500)throw Error("lookup unavailable");
- const ids=new Set<string>();const matches:{id:string;name:string;binding:string}[]=[];
+ const ids=new Set<string>();const matches:{id:string;name:string;binding:string;hash:string}[]=[];
  const today=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
  const month=Number(today.slice(5,7));
  for(const link of links.data){
@@ -102,7 +104,7 @@ export async function POST(req:Request){
  if(customer.error)throw Error("customer unavailable");
  if(care){
  const events=await readCareEvents(db,org,identity.customer.id,customer.data.last_visit_date,new Date().toISOString(),link.line_subject_hash);
- if(events.length)matches.push({id:identity.customer.id,name:identity.customer.full_name||identity.customer.preferred_name||"會員",binding:"已驗證綁定"});
+ if(events.length)matches.push({id:identity.customer.id,hash:link.line_subject_hash,name:identity.customer.full_name||identity.customer.preferred_name||"會員",binding:"已驗證綁定"});
  continue;
  }
  const spendNeeded=rules.some(r=>financial.includes(r.kind)&&r.kind!=="會員點數");
@@ -223,8 +225,8 @@ export async function POST(req:Request){
  if(!Number.isFinite(days)||days<0)return false;
  const n=Number(r.value);return r.op==="等於"?days===n:r.op==="小於或等於"?days<=n:days>=n;
  });
- if(quick||(input.logic==="符合全部條件"?results.every(Boolean):results.some(Boolean)))matches.push({id:identity.customer.id,name:identity.customer.full_name||identity.customer.preferred_name||"會員",binding:"已驗證綁定"});
+ if(quick||(input.logic==="符合全部條件"?results.every(Boolean):results.some(Boolean)))matches.push({id:identity.customer.id,hash:link.line_subject_hash,name:identity.customer.full_name||identity.customer.preferred_name||"會員",binding:"已驗證綁定"});
  }
- return reply({count:matches.length,members:matches,scope:"已驗證且有效的綁定會員",pushReady:false});
+ return await memberBroadcastAudience(db,auth.membership.id,matches,"已驗證且有效的綁定會員",broadcastCommand);
  }catch{return reply({error:"會員查詢暫時無法完成，請稍後再試"},503)}
 }
