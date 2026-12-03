@@ -1,0 +1,22 @@
+import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
+import { pendingCareEvents, type CareEvent } from "./care-rules";
+type Db=NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>;
+export async function readCareEvents(db:Db,org:string,customerId:string,lastVisit:string|null,now:string){
+ const events:CareEvent[]=[];
+ const t=await db.from("treatments").select("id,completed_at").eq("organization_id",org).eq("customer_id",customerId).eq("status","COMPLETED").not("completed_at","is",null).order("completed_at",{ascending:false}).limit(1).maybeSingle();
+ if(t.error)throw Error("care treatment unavailable");
+ if(t.data?.completed_at)events.push({reason:"post_treatment",sourceKey:t.data.id,date:t.data.completed_at});
+ if(lastVisit)events.push({reason:"inactive",sourceKey:lastVisit,date:lastVisit});
+ const p=await db.from("customer_packages").select("id,expires_at").eq("organization_id",org).eq("customer_id",customerId).eq("status","ACTIVE").not("expires_at","is",null).limit(501);
+ if(p.error||p.data.length>500)throw Error("care packages unavailable");
+ for(const row of p.data){
+ const b=await db.from("package_ledger_balances").select("ledger_balance").eq("organization_id",org).eq("customer_package_id",row.id).maybeSingle();
+ if(b.error||!b.data)throw Error("care balance unavailable");
+ if(Number(b.data.ledger_balance)>0&&row.expires_at)events.push({reason:"package_expiry",sourceKey:row.id+":"+row.expires_at,date:row.expires_at});
+ }
+ const a=await db.from("appointments").select("id").eq("organization_id",org).eq("customer_id",customerId).eq("status","BOOKED").gte("starts_at",now).limit(1);
+ if(a.error)throw Error("care booking unavailable");
+ const d=await db.from("precision_broadcast_care_completions").select("reason,source_key").eq("organization_id",org).eq("customer_id",customerId).limit(1001);
+ if(d.error||d.data.length>1000)throw Error("care completions unavailable");
+ return pendingCareEvents({now,events,hasFutureBooking:a.data.length>0,completed:d.data.map(r=>({reason:r.reason,sourceKey:r.source_key}))});
+}
