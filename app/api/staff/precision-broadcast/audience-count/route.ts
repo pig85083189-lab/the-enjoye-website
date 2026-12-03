@@ -35,7 +35,7 @@ export async function POST(req:Request){
  let input:any;
  try{input=JSON.parse(raw)}catch{return reply({error:"格式錯誤"},400)}
  if(!input||typeof input!=="object")return reply({error:"格式錯誤"},400);
- const quickRules:Record<string,{kind:string;op:string;value:string;period:string}>={"久未回訪顧客":{kind:"未回訪天數",op:"大於或等於",value:"30",period:"本月"},"持有套票顧客":{kind:"套票狀況",op:"等於",value:"持有套票",period:"本月"},"當月生日會員":{kind:"生日月份",op:"等於",value:"當月生日",period:"本月"}};
+ const quickRules:Record<string,{kind:string;op:string;value:string;period:string}>={"諮詢未預約顧客":{kind:"預約狀況",op:"等於",value:"諮詢後未預約",period:"本月"},"久未回訪顧客":{kind:"未回訪天數",op:"大於或等於",value:"30",period:"本月"},"持有套票顧客":{kind:"套票狀況",op:"等於",value:"持有套票",period:"本月"},"當月生日會員":{kind:"生日月份",op:"等於",value:"當月生日",period:"本月"}};
  const selected=input.mode==="快速選擇"&&input.aud==="指定會員";
  if(selected&&(!Array.isArray(input.memberIds)||input.memberIds.length<1||input.memberIds.length>500||input.memberIds.some((id:unknown)=>typeof id!=="string"||!/^[0-9a-f-]{36}$/i.test(id))))return reply({error:"請選擇有效會員"},400);
  const selectedIds=new Set<string>(selected?input.memberIds:[]);
@@ -49,7 +49,7 @@ export async function POST(req:Request){
  if(!Array.isArray(rules)||rules.length>10||(!quick&&rules.length===0)||(!quick&&!["符合全部條件","符合任一條件"].includes(input.logic)))return reply({error:"無效條件"},400);
  for(const r of rules){
  if(!r||!["生日月份","未回訪天數",...financial,...packageKinds,"儲值金餘額","曾做過指定療程","從未做過指定療程","加入會員天數","指定期間到店次數","預約狀況"].includes(r.kind))return reply({error:"此條件尚未完成正式資料驗證"},422);
- if(r.kind==="預約狀況"&&!["尚未預約","已有預約"].includes(r.value))return reply({error:"諮詢後未預約條件尚待跨系統驗證"},422);
+ if(r.kind==="預約狀況"&&!["尚未預約","已有預約","諮詢後未預約"].includes(r.value))return reply({error:"預約條件無效"},422);
  if(r.kind.includes("指定療程")&&(typeof r.value!=="string"||!/^[0-9a-f-]{36}$/i.test(r.value)))return reply({error:"請選擇正式課程"},400);
  if(["加入會員天數","指定期間到店次數"].includes(r.kind)&&(typeof r.value!=="string"||!/^\d{1,5}$/.test(r.value)||!["大於或等於","小於或等於","等於"].includes(r.op)||(r.kind==="指定期間到店次數"&&!periods.includes(r.period))))return reply({error:"日期條件無效"},400);
  if(r.kind==="生日月份"&&!["當月生日","下個月生日"].includes(r.value))return reply({error:"生日條件無效"},400);
@@ -134,8 +134,18 @@ export async function POST(req:Request){
  if(a.error)throw Error("appointments unavailable");
  hasBooking=a.data.length>0;
  }
+ let consultationUnbooked=false;
+ if(rules.some(r=>r.kind==="預約狀況"&&r.value==="諮詢後未預約")&&!hasBooking){
+ const conversation=await db.from("live_consultation_conversations").select("completed_at").eq("organization_id",org).eq("line_subject_hash",link.line_subject_hash).eq("status","completed").not("completed_at","is",null).order("completed_at",{ascending:false}).limit(1).maybeSingle();
+ if(conversation.error)throw Error("consultation unavailable");
+ if(conversation.data?.completed_at){
+ const booking=await db.from("appointments").select("id").eq("organization_id",org).eq("customer_id",identity.customer.id).neq("status","CANCELLED").gte("created_at",conversation.data.completed_at).limit(1);
+ if(booking.error)throw Error("booking unavailable");
+ consultationUnbooked=booking.data.length===0;
+ }
+ }
  const results=rules.map(r=>{
- if(r.kind==="預約狀況")return r.value==="已有預約"?hasBooking:!hasBooking;
+ if(r.kind==="預約狀況")return r.value==="諮詢後未預約"?consultationUnbooked:r.value==="已有預約"?hasBooking:!hasBooking;
 
  if(r.kind==="曾做過指定療程")return visits.some(t=>t.service_id===r.value);
  if(r.kind==="從未做過指定療程")return !visits.some(t=>t.service_id===r.value);
