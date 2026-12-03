@@ -38,7 +38,7 @@ export default function BroadcastWorkspace(){
     const response=await fetch("/api/staff/member-broadcast/pilot?id="+crypto.randomUUID(),{method:"POST"});
     const result=await response.json();
     setSendNotice(result.results?.includes("accepted")?"推播服務已接受測試請求，請確認手機通知。":
-      result.status==="requires_one_device"?"指定測試會員需要恰好一台已訂閱裝置。":
+      result.status==="requires_one_device"?"指定測試會員需要一至兩台已訂閱裝置。":
       result.status==="disabled"?"單一會員測試尚未啟用或設定。":
       "未取得推播服務接受確認，請查看發送紀錄。");
     return;
@@ -53,7 +53,7 @@ export default function BroadcastWorkspace(){
    });
    const result=await response.json();
    if(!response.ok){setSendNotice(result.error||"提交失敗");return;}
-   setSendNotice(scheduled?"排程已建立。":"已提交，由背景工作開始處理。");
+   setSendNotice(scheduled?"排程已建立。":"已提交，立即處理中。");
    setTab(scheduled?2:3);
   }catch{setSendNotice("操作結果暫時無法確認，請先查看發送紀錄。");}
   finally{requestBusy.current=false;setSendBusy(false);}
