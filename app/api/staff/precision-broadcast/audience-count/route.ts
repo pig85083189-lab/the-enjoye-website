@@ -159,10 +159,20 @@ export async function POST(req:Request){
  visits=t.data;
  }
  let hasBooking=false;
+ let bookingIdentity:Awaited<ReturnType<typeof readConsultationCustomer>>|null=null;
+ const bookingDb=rules.some(r=>r.kind==="預約狀況")?courseBookingCatalog():null;
  if(rules.some(r=>r.kind==="預約狀況")){
  const a=await db.from("appointments").select("id").eq("organization_id",org).eq("customer_id",identity.customer.id).eq("status","BOOKED").gte("starts_at",new Date().toISOString()).limit(1);
  if(a.error)throw Error("appointments unavailable");
  hasBooking=a.data.length>0;
+ if(!bookingDb)throw Error("official booking unavailable");
+ bookingIdentity=await readConsultationCustomer(bookingDb,COURSE_BOOKING_ORG,link.line_subject_hash,false);
+ if(bookingIdentity.status==="invalid")throw Error("booking identity unavailable");
+ if(bookingIdentity.status==="verified"){
+ const official=await bookingDb.from("appointments").select("id").eq("organization_id",COURSE_BOOKING_ORG).eq("customer_id",bookingIdentity.customer.id).eq("status","BOOKED").gte("starts_at",new Date().toISOString()).limit(1);
+ if(official.error)throw Error("official appointments unavailable");
+ hasBooking=hasBooking||official.data.length>0;
+ }
  }
  let consultationUnbooked=false;
  if(rules.some(r=>r.kind==="預約狀況"&&r.value==="諮詢後未預約")&&!hasBooking){
@@ -172,6 +182,11 @@ export async function POST(req:Request){
  const booking=await db.from("appointments").select("id").eq("organization_id",org).eq("customer_id",identity.customer.id).neq("status","CANCELLED").gte("created_at",conversation.data.completed_at).limit(1);
  if(booking.error)throw Error("booking unavailable");
  consultationUnbooked=booking.data.length===0;
+ if(consultationUnbooked&&bookingDb&&bookingIdentity?.status==="verified"){
+ const official=await bookingDb.from("appointments").select("id").eq("organization_id",COURSE_BOOKING_ORG).eq("customer_id",bookingIdentity.customer.id).neq("status","CANCELLED").gte("created_at",conversation.data.completed_at).limit(1);
+ if(official.error)throw Error("official booking history unavailable");
+ consultationUnbooked=official.data.length===0;
+ }
  }
  }
  const results=rules.map(r=>{
