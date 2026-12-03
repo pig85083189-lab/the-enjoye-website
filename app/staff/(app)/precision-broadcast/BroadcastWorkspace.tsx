@@ -17,13 +17,30 @@ export default function BroadcastWorkspace(){
  const [filter,setFilter]=useState("全部");
  const [care,setCare]=useState<{id:string;name:string;events:{reason:string;sourceKey:string;date:string}[]}[]|null>(null);
  const [careError,setCareError]=useState(false);
+ const [savingCare,setSavingCare]=useState<string|null>(null);
+ const [careNotice,setCareNotice]=useState("");
+ const [careRevision,setCareRevision]=useState(0);
+ async function completeCare(id:string){
+ if(savingCare)return;
+ setSavingCare(id);setCareNotice("");
+ try{
+ const response=await fetch("/api/staff/precision-broadcast/care",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({customerId:id})});
+ if(!response.ok)throw Error("care completion");
+ const result=await response.json();
+ if(result.completed!==true)throw Error("care completion");
+ setCare(old=>old?.filter(m=>m.id!==id)??null);
+ setCount(null);
+ setCareNotice("關懷已完成");
+ setCareRevision(n=>n+1);
+ }catch{setCareNotice("儲存失敗，請稍後再試。")}finally{setSavingCare(null)}
+ }
  useEffect(()=>{
  if(tab!==1)return;
  const controller=new AbortController();
  setCare(null);setCareError(false);
  fetch("/api/staff/precision-broadcast/care",{cache:"no-store",signal:controller.signal}).then(async r=>{if(!r.ok)throw Error("care");const d=await r.json();if(!Array.isArray(d.members))throw Error("care");if(!controller.signal.aborted)setCare(d.members)}).catch(()=>{if(!controller.signal.aborted)setCareError(true)});
  return ()=>controller.abort();
- },[tab]);
+ },[tab,careRevision]);
  const reasonLabels:Record<string,string>={post_treatment:"療程後關懷",inactive:"久未回訪",post_consultation:"諮詢後未預約",recommended_date:"下次保養提醒",package_expiry:"套票即將到期"};
  return <main className="mx-auto max-w-6xl space-y-5 rounded-3xl bg-[#f8f5f2] p-4 text-[#403832] md:p-7">
  <header className="flex items-center justify-between"><div><p className="text-xs tracking-widest text-[#a07872]">THE ENJOYE</p><h1 className="mt-2 text-2xl font-semibold">精準群發</h1><p className="mt-1 text-sm text-[#806b5b]">讓每一份關懷，傳遞給適合的會員。</p></div><Send className="h-10 w-10 rounded-xl bg-[#eee2d8] p-2 text-[#92755e]"/></header>
@@ -38,6 +55,6 @@ export default function BroadcastWorkspace(){
  <label className="block space-y-2 text-sm">點擊通知後前往<select className={field} value={destination} onChange={e=>setDestination(e.target.value)}>{destinations.map(d=><option key={d}>{d}</option>)}</select></label>
  <fieldset className="space-y-2 text-sm"><legend>發送時間</legend><div className="flex gap-5"><label><input type="radio" name="timing" checked={!scheduled} onChange={()=>setScheduled(false)}/> 立即發送</label><label><input type="radio" name="timing" checked={scheduled} onChange={()=>setScheduled(true)}/> 預約發送</label></div>{scheduled&&<div className="grid gap-2 sm:grid-cols-2"><input aria-label="發送日期" type="date" className={field}/><input aria-label="發送時間" type="time" defaultValue="10:00" className={field}/></div>}</fieldset>
  <button type="button" onClick={()=>setPreview(true)} className="w-full rounded-xl bg-[#92755e] p-3 font-medium text-white">預覽推播通知</button>
- </section><section className="rounded-2xl bg-[#eee4da] p-5"><h2 className="text-center text-sm">會員手機通知預覽</h2><p className="my-5 text-center text-4xl font-light">10:30</p>{preview?<div className="space-y-2 rounded-2xl bg-white p-4"><p className="flex items-center gap-2 text-xs text-[#806b5b]"><Bell className="h-4 w-4"/>THE ENJOYE</p><h3 className="break-words font-semibold">{title||"專屬保養提醒"}</h3><p className="whitespace-pre-wrap break-words text-sm">{body||"為自己安排一段美好的保養時光。"}</p><p className="text-xs text-[#806b5b]">點擊後前往：{destination}</p></div>:<p className="rounded-xl bg-white/70 p-4 text-center text-sm">填寫內容後即可預覽</p>}<p className="mt-4 text-center text-xs">僅供預覽，不會實際發送</p></section></div>:<section className="space-y-4 rounded-2xl bg-white p-5"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">{tab===1?"今日顧客關懷":tabs[tab].label}</h2>{tab===2&&<button type="button" className="rounded-xl bg-[#ead9cf] px-4 py-2 text-sm" onClick={()=>{setScheduled(true);setTab(0)}}>＋ 新增</button>}</div>{tab===1&&<div className="flex flex-wrap gap-2">{["全部","待關懷","已完成"].map(f=><button type="button" key={f} aria-pressed={filter===f} onClick={()=>setFilter(f)} className={"rounded-xl px-4 py-2 text-sm "+(filter===f?"bg-[#ead9cf]":"bg-[#f8f5f2]")}>{f}</button>)}</div>}{tab===1?<div className="space-y-3" aria-live="polite">{filter==="已完成"?<p>完成紀錄尚未啟用</p>:careError?<p role="alert">關懷名單讀取失敗，請稍後重新進入。</p>:care===null?<p>正在讀取關懷名單…</p>:care.length===0?<p>目前沒有待關懷會員</p>:<><p className="text-sm">待關懷 {care.length} 位會員</p>{care.map(member=><article key={member.id} className="rounded-xl border border-[#e8ded8] p-4"><h3 className="font-semibold">{member.name}</h3><ul className="mt-2 space-y-1 text-sm">{member.events.map(event=><li key={event.reason+":"+event.sourceKey}>{reasonLabels[event.reason]??"關懷提醒"} · {event.date.slice(0,10)}</li>)}</ul></article>)}</>}</div>:<div className="rounded-xl border border-dashed border-[#e8ded8] p-8 text-center text-sm text-[#806b5b]">{tab===2?"排程服務尚未啟用":"發送服務尚未啟用，暫無紀錄"}</div>}</section>}
+ </section><section className="rounded-2xl bg-[#eee4da] p-5"><h2 className="text-center text-sm">會員手機通知預覽</h2><p className="my-5 text-center text-4xl font-light">10:30</p>{preview?<div className="space-y-2 rounded-2xl bg-white p-4"><p className="flex items-center gap-2 text-xs text-[#806b5b]"><Bell className="h-4 w-4"/>THE ENJOYE</p><h3 className="break-words font-semibold">{title||"專屬保養提醒"}</h3><p className="whitespace-pre-wrap break-words text-sm">{body||"為自己安排一段美好的保養時光。"}</p><p className="text-xs text-[#806b5b]">點擊後前往：{destination}</p></div>:<p className="rounded-xl bg-white/70 p-4 text-center text-sm">填寫內容後即可預覽</p>}<p className="mt-4 text-center text-xs">僅供預覽，不會實際發送</p></section></div>:<section className="space-y-4 rounded-2xl bg-white p-5"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">{tab===1?"今日顧客關懷":tabs[tab].label}</h2>{tab===2&&<button type="button" className="rounded-xl bg-[#ead9cf] px-4 py-2 text-sm" onClick={()=>{setScheduled(true);setTab(0)}}>＋ 新增</button>}</div>{tab===1&&<div className="flex flex-wrap gap-2">{["全部","待關懷","已完成"].map(f=><button type="button" key={f} aria-pressed={filter===f} onClick={()=>setFilter(f)} className={"rounded-xl px-4 py-2 text-sm "+(filter===f?"bg-[#ead9cf]":"bg-[#f8f5f2]")}>{f}</button>)}</div>}{tab===1?<div className="space-y-3" aria-live="polite">{careNotice&&<p role="status">{careNotice}</p>}{filter==="已完成"?<p>完成紀錄尚未啟用</p>:careError?<p role="alert">關懷名單讀取失敗，請稍後重新進入。</p>:care===null?<p>正在讀取關懷名單…</p>:care.length===0?<p>目前沒有待關懷會員</p>:<><p className="text-sm">待關懷 {care.length} 位會員</p>{care.map(member=><article key={member.id} className="rounded-xl border border-[#e8ded8] p-4"><h3 className="font-semibold">{member.name}</h3><ul className="mt-2 space-y-1 text-sm">{member.events.map(event=><li key={event.reason+":"+event.sourceKey}>{reasonLabels[event.reason]??"關懷提醒"} · {event.date.slice(0,10)}</li>)}</ul><button type="button" disabled={savingCare!==null} onClick={()=>{if(window.confirm("確定完成此會員目前所有待關懷事項？"))void completeCare(member.id)}} className="mt-3 w-full rounded-xl bg-[#92755e] p-3 text-sm text-white disabled:opacity-50">{savingCare===member.id?"儲存中…":"標記關懷完成"}</button></article>)}</>}</div>:<div className="rounded-xl border border-dashed border-[#e8ded8] p-8 text-center text-sm text-[#806b5b]">{tab===2?"排程服務尚未啟用":"發送服務尚未啟用，暫無紀錄"}</div>}</section>}
  <footer className="text-center text-xs text-[#806b5b]">THE ENJOYE 專屬推播 · 不使用 LINE 群發</footer></main>;
 }
