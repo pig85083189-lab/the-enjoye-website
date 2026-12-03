@@ -175,7 +175,7 @@ export async function POST(req:Request){
  }
  }
  let consultationUnbooked=false;
- if(rules.some(r=>r.kind==="預約狀況"&&r.value==="諮詢後未預約")&&!hasBooking){
+ if(rules.some(r=>r.kind==="預約狀況"&&r.value==="諮詢後未預約")){
  const conversation=await db.from("live_consultation_conversations").select("completed_at").eq("organization_id",org).eq("line_subject_hash",link.line_subject_hash).eq("status","completed").not("completed_at","is",null).order("completed_at",{ascending:false}).limit(1).maybeSingle();
  if(conversation.error)throw Error("consultation unavailable");
  if(conversation.data?.completed_at){
