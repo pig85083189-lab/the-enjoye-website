@@ -62,6 +62,19 @@ export async function POST(req:Request){
  }
  const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫暫時無法使用"},503);
  try{
+ if(quick&&input.aud==="全部會員"){
+ const profiles=await db.from("line_member_profiles").select("id,line_subject_hash,display_name").order("id").limit(501);
+ if(profiles.error||profiles.data.length>500)throw Error("member profiles unavailable");
+ const matches:{id:string;name:string;binding:string}[]=[];
+ const seen=new Set<string>();
+ for(const profile of profiles.data){
+ if(!profile.line_subject_hash||seen.has(profile.line_subject_hash))continue;
+ seen.add(profile.line_subject_hash);
+ const identity=await readConsultationCustomer(db,org,profile.line_subject_hash,true);
+ matches.push({id:profile.id,name:identity.status==="verified"?(identity.customer.full_name||identity.customer.preferred_name||profile.display_name||"會員"):(profile.display_name||"會員"),binding:identity.status==="verified"?"已驗證綁定":"尚未通過顧客綁定驗證"});
+ }
+ return reply({count:matches.length,members:matches,scope:"會員網站 LINE 帳號",pushReady:false});
+ }
  const links=await db.from("member_line_customer_links").select("line_subject_hash,created_at").eq("organization_id",org).not("verified_at","is",null).limit(501);
  if(links.error||links.data.length>500)throw Error("lookup unavailable");
  const ids=new Set<string>();const matches:{id:string;name:string;binding:string}[]=[];
