@@ -1,7 +1,15 @@
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
-import { pendingCareEvents, type CareEvent } from "./care-rules";
+import { pendingCareEvents, defaultCareSettings, type CareSettings, type CareReason, type CareEvent } from "./care-rules";
 type Db=NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>;
 export async function readCareEvents(db:Db,org:string,customerId:string,lastVisit:string|null,now:string,lineSubjectHash:string){
+ const settingsResult=await db.from("precision_broadcast_care_settings").select("*").eq("organization_id",org).single();
+ if(settingsResult.error||!settingsResult.data)throw Error("care settings unavailable");
+ const settings={} as CareSettings;
+ for(const key of Object.keys(defaultCareSettings) as CareReason[]){
+ const days=settingsResult.data[key+"_days"],enabled=settingsResult.data[key+"_enabled"];
+ if(typeof enabled!=="boolean"||!Number.isInteger(days)||days<0||days>365)throw Error("invalid care settings");
+ settings[key]={days,enabled};
+ }
  const events:CareEvent[]=[];
  const t=await db.from("treatments").select("id,completed_at,follow_up").eq("organization_id",org).eq("customer_id",customerId).eq("status","COMPLETED").not("completed_at","is",null).order("completed_at",{ascending:false}).limit(1).maybeSingle();
  if(t.error)throw Error("care treatment unavailable");
@@ -27,5 +35,5 @@ export async function readCareEvents(db:Db,org:string,customerId:string,lastVisi
  }
  const d=await db.from("precision_broadcast_care_completions").select("reason,source_key").eq("organization_id",org).eq("customer_id",customerId).limit(1001);
  if(d.error||d.data.length>1000)throw Error("care completions unavailable");
- return pendingCareEvents({now,events,hasFutureBooking:a.data.length>0,completed:d.data.map(r=>({reason:r.reason,sourceKey:r.source_key}))});
+ return pendingCareEvents({now,events,settings,hasFutureBooking:a.data.length>0,completed:d.data.map(r=>({reason:r.reason,sourceKey:r.source_key}))});
 }
