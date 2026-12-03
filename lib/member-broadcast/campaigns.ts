@@ -76,7 +76,7 @@ export async function processMemberBroadcast(db: SupabaseClient, id: string | nu
   if (start.error) throw start.error;
   const outcomes: string[] = [];
   if (push) {
-    const jobs = await Promise.all(Array.from({ length: pilot ? 1 : 4 }, () =>
+    const jobs = await Promise.all(Array.from({ length: pilot ? 2 : 4 }, () =>
       db.rpc("member_broadcast_claim", {
         p_org: memberBroadcastOrg, p_id: id, p_schedule: schedule, p_pilot: pilot,
       })));
