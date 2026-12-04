@@ -93,4 +93,29 @@ $;
 revoke all on function public.special_activity_draw_review(uuid,text,uuid) from public,anon,authenticated,service_role;
 -- Requires pgcrypto in extensions schema; verify before installation.
 -- Runtime execution remains revoked pending identity and transaction tests.
+-- Manual entitlement grant: server must verify staff role and canonical member identity.
+create function public.special_activity_grant_review(p_org uuid,p_activity uuid,p_member text,p_grant_key uuid,p_count integer)
+returns public.special_activity_entitlements
+language plpgsql security invoker set search_path='' as $
+declare
+ a public.special_activity_designs%rowtype;
+ e public.special_activity_entitlements%rowtype;
+begin
+ if p_org is null or p_activity is null or p_member is null or length(btrim(p_member)) not between 1 and 200 or p_grant_key is null or p_count is null or p_count not between 1 and 100 then raise exception 'invalid_grant'; end if;
+ select * into a from public.special_activity_designs where id=p_activity and organization_id=p_org for update;
+ if not found then raise exception 'activity_not_found'; end if;
+ select * into e from public.special_activity_entitlements where grant_key=p_grant_key;
+ if found then
+ if e.activity_id<>p_activity or e.member_id<>p_member or e.granted<>p_count then raise exception 'grant_key_conflict'; end if;
+ return e;
+ end if;
+ if a.status<>'published' or a.published_design->>'eligibility' is distinct from 'manual' then raise exception 'manual_grant_not_allowed'; end if;
+ if nullif(a.published_design->>'endsAt','') is not null and now()>=((a.published_design->>'endsAt')::timestamp at time zone 'Asia/Taipei') then raise exception 'ended'; end if;
+ if p_count>coalesce((a.published_design->>'maxEntries')::integer,1) then raise exception 'entry_limit'; end if;
+ if exists(select 1 from public.special_activity_entitlements where activity_id=p_activity and member_id=p_member) then raise exception 'already_granted'; end if;
+ insert into public.special_activity_entitlements(activity_id,member_id,grant_key,granted) values(p_activity,p_member,p_grant_key,p_count) returning * into e;
+ return e;
+end;
+$;
+revoke all on function public.special_activity_grant_review(uuid,uuid,text,uuid,integer) from public,anon,authenticated,service_role;
 commit;
