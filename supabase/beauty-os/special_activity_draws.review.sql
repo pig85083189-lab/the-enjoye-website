@@ -145,4 +145,35 @@ begin
 end;
 $activity$;
 revoke all on function public.special_activity_initialize_pool_review(uuid,uuid,timestamptz) from public,anon,authenticated,service_role;
+-- Freeze the published rules once inventory exists. Draft editing remains possible.
+create function public.special_activity_guard_published_review()
+returns trigger language plpgsql security invoker set search_path='' as $activity$
+begin
+ if exists(select 1 from public.special_activity_prize_inventory where activity_id=old.id) then
+ if new.organization_id is distinct from old.organization_id or
+ (new.published_design - 'drawEnabled') is distinct from (old.published_design - 'drawEnabled') then
+ raise exception 'initialized_activity_snapshot_locked';
+ end if;
+ end if;
+ return new;
+end;
+$activity$;
+revoke all on function public.special_activity_guard_published_review() from public,anon,authenticated,service_role;
+create trigger special_activity_guard_published before update on public.special_activity_designs
+for each row execute function public.special_activity_guard_published_review();
+
+create function public.special_activity_enable_draw_review(p_org uuid,p_activity uuid,p_version timestamptz)
+returns integer language plpgsql security invoker set search_path='' as $activity$
+declare a public.special_activity_designs%rowtype; n integer;
+begin
+ select * into a from public.special_activity_designs where id=p_activity and organization_id=p_org for update;
+ if not found or a.status<>'published' or a.updated_at is distinct from p_version then raise exception 'version_conflict'; end if;
+ if a.published_design->>'eligibility' is distinct from 'manual' then raise exception 'unsupported_eligibility'; end if;
+ if a.published_design->>'drawEnabled'='true' then raise exception 'draw_already_enabled'; end if;
+ n:=public.special_activity_initialize_pool_review(p_org,p_activity,p_version);
+ update public.special_activity_designs set published_design=jsonb_set(published_design,'{drawEnabled}','true'::jsonb),updated_at=clock_timestamp() where id=p_activity;
+ return n;
+end;
+$activity$;
+revoke all on function public.special_activity_enable_draw_review(uuid,uuid,timestamptz) from public,anon,authenticated,service_role;
 commit;
