@@ -78,6 +78,8 @@ begin
     total,0,total,'TWD',p_actor,sale_time
   ) returning id into receipt_id;
 
+  insert into public.product_checkout_requests values(p_org,p_request,receipt_id,payload);
+
   for product_line in
     select p.*, (line->>'quantity')::integer as quantity, ordinal::integer as ordinal
       from jsonb_array_elements(p_items) with ordinality items(line,ordinal)
@@ -95,7 +97,6 @@ begin
     insert into public.transaction_payments(organization_id,transaction_id,method,amount_minor,paid_at)
       values(p_org,receipt_id,p_method::public.payment_method,total,sale_time);
   end if;
-  insert into public.product_checkout_requests values(p_org,p_request,receipt_id,payload);
   return receipt_id;
 end;
 $$;

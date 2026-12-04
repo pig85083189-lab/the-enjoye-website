@@ -81,14 +81,23 @@ try {
   await settle(a,randomUUID(),untracked);
   assert.equal(Number((await a.query("select count(*) n from inventory_movements where product_id=$1",[untracked])).rows[0].n),0);
   await a.query("update products set tracks_inventory=true where id=$1",[tracked]);
+  await a.query(await readFile(new URL("../supabase/migrations/20261205004000_product_standalone_release_guard.sql", import.meta.url), "utf8"));
   await a.query("begin");
   const mixed = (await a.query("insert into transactions(organization_id,location_id,status,currency,created_by_staff_id) values ($1,$2,'COMPLETED','TWD','staff') returning id",[org,branch])).rows[0].id;
-  await a.query("insert into transaction_items(organization_id,transaction_id,type,reference_id,quantity,unit_price_minor) values ($1,$2,'SERVICE','service',1,1000),($1,$2,'PACKAGE_PURCHASE','package',1,2000),($1,$2,'PRODUCT',$3,1,500)",[org,mixed,tracked]);
-  await a.query("commit");
+  await assert.rejects(a.query("insert into transaction_items(organization_id,transaction_id,type,reference_id,quantity,unit_price_minor) values ($1,$2,'SERVICE','service',1,1000),($1,$2,'PACKAGE_PURCHASE','package',1,2000),($1,$2,'PRODUCT',$3,1,500)",[org,mixed,tracked]), {code:"23514"});
+  await a.query("rollback");
+  assert.equal(await stock(),1);
+  assert.equal(Number((await a.query("select count(*) n from transactions where id=$1",[mixed])).rows[0].n),0);
+  const final = (await settle(a,randomUUID())).rows[0].id;
   assert.equal(await stock(),0);
-  assert.equal(Number((await a.query("select count(*) n from inventory_movements where transaction_id=$1",[mixed])).rows[0].n),1);
-  await assert.rejects(voidReceipt(a,mixed,3500), {code:"23514"});
-  console.log("PASS isolated PostgreSQL: tracked/untracked receipt, actual competing connections, rollback on stock failure, replay, tenant scope, whole refund and mixed receipt stock.");
+  const history = await a.query(`select t.status,i.reference_id,i.name_snapshot from transactions t
+    join transaction_items i on i.transaction_id=t.id and i.organization_id=t.organization_id
+    where t.organization_id=$1 and t.customer_id=$2 and t.id=$3 and i.type='PRODUCT'`, [org,member,final]);
+  assert.deepEqual(history.rows,[{status:"COMPLETED",reference_id:tracked,name_snapshot:"物品"}]);
+  await voidReceipt(a,final,500);
+  assert.equal(await stock(),1);
+  console.log("PASS isolated PostgreSQL: member history, standalone stock, competing connections, rollback, replay, whole refund and rejection of mixed checkout.");
+
 } finally {
   await Promise.allSettled([a?.end(),b?.end()]);
   await admin.query("drop database if exists " + database + " with (force)");

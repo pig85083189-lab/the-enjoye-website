@@ -59,8 +59,6 @@ import { listUsablePackagesForService } from "@/lib/packages/store";
 import { applyPostTreatmentCheckoutIntent } from "@/lib/core-ops/post-treatment-checkout";
 import { buildPackageRedemptionSummary } from "@/lib/core-ops/post-treatment-derived";
 import { CHECKOUT_ITEM_TYPE_LABEL } from "@/lib/products/domain";
-import { searchProducts } from "@/lib/products/store";
-import { getProductStock } from "@/lib/inventory/store";
 import { getCustomerStoredValueBalance } from "@/lib/stored-value/store";
 import { MEMBERSHIP_LABEL, cn } from "@/lib/utils";
 import type { Customer } from "@/types";
@@ -183,7 +181,6 @@ export function CheckoutPanel({
   const selectedVouchers=voucherSelection.key===voucherKey?voucherSelection.ids:[];
   const [error, setError] = useState("");
   const [addOpen, setAddOpen] = useState(false);
-  const [productQuery, setProductQuery] = useState("");
   const [discountType, setDiscountType] = useState<DiscountType>("ORDER_FIXED");
   const [discountValue, setDiscountValue] = useState("");
   const [mixedOpen, setMixedOpen] = useState(false);
@@ -411,10 +408,6 @@ export function CheckoutPanel({
       setSubmitting(false);
     }
   }
-
-  const productHits = productQuery.trim()
-    ? searchProducts(organizationId, productQuery, { activeOnly: true }).slice(0, 8)
-    : [];
 
   const notes = [
     ...(customer?.lastServiceNotes ?? []),
@@ -862,68 +855,9 @@ export function CheckoutPanel({
                             ))}
                           </select>
                         </label>
-                        <label className="block text-[12px] text-secondary-text">
-                          搜尋商品
-                          <input
-                            className="mt-1 h-10 w-full rounded-xl border border-border px-3 text-[13px]"
-                            value={productQuery}
-                            onChange={(event) => setProductQuery(event.target.value)}
-                            placeholder="名稱 / SKU"
-                            aria-label="搜尋商品"
-                          />
-                        </label>
-                        {productQuery.trim() ? (
-                          <ul className="max-h-40 space-y-1 overflow-y-auto" role="listbox">
-                            {productHits.length === 0 ? (
-                              <li className="px-2 py-2 text-[12px] text-secondary-text">
-                                找不到啟用中商品
-                              </li>
-                            ) : (
-                              productHits.map((product) => {
-                                const stock = getProductStock(
-                                  organizationId,
-                                  liveDraft.locationId,
-                                  product.id,
-                                );
-                                const outOfStock = stock <= 0;
-                                return (
-                                  <li key={product.id}>
-                                    <button
-                                      type="button"
-                                      disabled={outOfStock}
-                                      className={cn(
-                                        "flex min-h-10 w-full items-center justify-between rounded-lg px-2 text-left",
-                                        outOfStock
-                                          ? "cursor-not-allowed opacity-50"
-                                          : "hover:bg-primary-light/50",
-                                      )}
-                                      onClick={() => {
-                                        if (outOfStock) return;
-                                        run(() =>
-                                          addCheckoutItem(organizationId, liveDraft.id, {
-                                            type: "PRODUCT",
-                                            referenceId: product.id,
-                                            name: "",
-                                            unitPrice: 0,
-                                            quantity: 1,
-                                          }),
-                                        );
-                                        setProductQuery("");
-                                      }}
-                                    >
-                                      <span className="text-[13px] text-text">
-                                        {product.name}
-                                      </span>
-                                      <span className="text-[12px] tabular-nums text-secondary-text">
-                                        {formatTwd(product.priceMinor)}
-                                      </span>
-                                    </button>
-                                  </li>
-                                );
-                              })
-                            )}
-                          </ul>
-                        ) : null}
+                        <p className="text-[12px] text-secondary-text">
+                          商品請至商品頁單獨結帳。療程與套票暫不支援混合商品結帳。
+                        </p>
                       </div>
                     ) : null}
                   </div>
@@ -1419,6 +1353,10 @@ export function CheckoutPanel({
               className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => {
                 if (!liveDraft || !canConfirm || submitting || selectedRemotePackageId || pendingVoucher) return;
+                if (liveDraft.items.some(line => line.type === "PRODUCT")) {
+                  setError("請先移除購物明細中的商品，並至商品頁單獨結帳");
+                  return;
+                }
                 if(selectedVouchers.length && (!commerceRemoteWrite || liveDraft.items.some(x=>x.type==="PACKAGE_PURCHASE"))){setError("目前此結帳類型不支援電子票券核銷，請取消票券勾選。");return;}
                 if (commerceRemoteWrite) {
                   const blocked = remoteStoredValueBlockReason(
