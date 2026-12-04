@@ -1,0 +1,24 @@
+import { NextResponse } from "next/server";
+import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
+import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
+export const dynamic="force-dynamic";
+const org="62bd49b6-a4c3-4da1-b53e-4746923685f1";
+const reply=(data:object,status=200)=>NextResponse.json(data,{status,headers:{"Cache-Control":"private, no-store"}});
+async function authorized(){const a=await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});return a.status==="ok"&&a.membership.isActive&&["OWNER","MANAGER"].includes(a.membership.role);}
+export async function GET(){if(!await authorized())return reply({error:"無操作權限"},403);const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);const r=await db.from("special_activity_designs").select("id,title,draft,status,updated_at").eq("organization_id",org).order("updated_at",{ascending:false}).limit(100);return r.error?reply({error:"讀取失敗"},503):reply({activities:r.data});}
+export async function POST(req:Request){
+if(!await authorized()||req.headers.get("origin")!==new URL(req.url).origin)return reply({error:"無操作權限"},403);
+const raw=await req.text();if(raw.length>50000)return reply({error:"資料過大"},400);
+let x;try{x=JSON.parse(raw)}catch{return reply({error:"格式錯誤"},400)}
+if(!x||typeof x!=="object"||!x.draft||typeof x.draft!=="object")return reply({error:"格式錯誤"},400);
+const d=x.draft;const limits={title:120,subtitle:300,button:80,rules:4000,prizes:2000};
+for(const [k,n] of Object.entries(limits))if(typeof d[k]!=="string"||d[k].length>n)return reply({error:"文字格式錯誤"},400);
+if(!d.title.trim()||!/^#[0-9a-f]{6}$/i.test(d.color)||![6,9,12].includes(d.count)||![3,4].includes(d.columns))return reply({error:"版型格式錯誤"},400);
+const draft={title:d.title.trim(),subtitle:d.subtitle,button:d.button,rules:d.rules,prizes:d.prizes,color:d.color,count:d.count,columns:d.columns};
+const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
+const values={title:draft.title,draft,updated_at:new Date().toISOString()};
+if(x.id==null){const r=await db.from("special_activity_designs").insert({...values,organization_id:org}).select("id,title,draft,status,updated_at").single();return r.error?reply({error:"儲存失敗"},503):reply({activity:r.data});}
+if(typeof x.id!=="string"||!/^[0-9a-f-]{36}$/i.test(x.id)||typeof x.updated_at!=="string")return reply({error:"版本格式錯誤"},400);
+const r=await db.from("special_activity_designs").update(values).eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).neq("status","archived").select("id,title,draft,status,updated_at").maybeSingle();
+return r.error?reply({error:"儲存失敗"},503):!r.data?reply({error:"版本已變更，請重新讀取"},409):reply({activity:r.data});
+}
