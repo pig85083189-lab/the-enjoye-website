@@ -22,9 +22,10 @@ try {
     if not exists(select from pg_roles where rolname='authenticated') then create role authenticated; end if;
     if not exists(select from pg_roles where rolname='service_role') then create role service_role; end if;
   end $$;
+  create table public.customers(id uuid primary key,organization_id uuid,full_name text);
   create schema extensions;
   create extension pgcrypto with schema extensions;`);
-  for (const file of ["beauty-os/special_activity_designs.sql","beauty-os/special_activity_draws.review.sql","migrations/20261204213000_special_activity_operations.sql"]) {
+  for (const file of ["beauty-os/special_activity_designs.sql","beauty-os/special_activity_draws.review.sql","migrations/20261204213000_special_activity_operations.sql","migrations/20261204220000_special_activity_redemption.sql"]) {
     await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
   }
   await a.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'fixture','published',$3)",
@@ -63,6 +64,14 @@ try {
   await assert.rejects(draw(a,randomUUID(),randomUUID()),/no_entitlement/);
   assert.equal((await a.query("select used from special_activity_entitlements where member_id=$1",[second])).rows[0].used,0);
   assert.equal((await a.query("select remaining from special_activity_prize_inventory")).rows[0].remaining,0);
+  await a.query("insert into customers values($1,$2,'Fixture member')",[member,org]);
+  await a.query("update special_activity_draw_records set expires_at=now()-interval '1 second' where id=$1",[winner]);
+  assert.equal((await a.query("select status from special_activity_prize_records($1,$2,$3,0)",[org,activity,member])).rows[0].status,"expired");
+  assert.equal((await a.query("select special_activity_redeem_manual_review($1,$2,'manager','fixture') as ok",[org,winner])).rows[0].ok,false);
+  await a.query("update special_activity_draw_records set expires_at=null,review_required=true where id=$1",[winner]);
+  assert.equal((await a.query("select status from special_activity_prize_records($1,$2,$3,0)",[org,activity,member])).rows[0].status,"review");
+  assert.equal((await a.query("select special_activity_redeem_manual_review($1,$2,'manager','fixture') as ok",[org,winner])).rows[0].ok,false);
+  await a.query("update special_activity_draw_records set review_required=false where id=$1",[winner]);
   const redeem=db=>db.query("select special_activity_redeem_manual_review($1,$2,'manager','fixture') as ok",[org,winner]);
   const redemption=await Promise.all([redeem(a),redeem(b)]);
   assert.equal(redemption.filter(r=>r.rows[0].ok).length,1);
