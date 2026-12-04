@@ -38,4 +38,48 @@ alter table public.special_activity_prize_inventory enable row level security;
 alter table public.special_activity_draw_records enable row level security;
 revoke all on public.special_activity_entitlements,public.special_activity_prize_inventory,public.special_activity_draw_records from public,anon,authenticated,service_role;
 -- No runtime writes or grants until transaction and identity review.
+-- All draws serialize on the activity row. No public execution grant.
+create function public.special_activity_draw_review(p_activity uuid,p_member text,p_request uuid)
+returns public.special_activity_draw_records
+language plpgsql security invoker set search_path = '' as $
+declare
+ a public.special_activity_designs%rowtype;
+ e public.special_activity_entitlements%rowtype;
+ p public.special_activity_prize_inventory%rowtype;
+ result public.special_activity_draw_records%rowtype;
+ total bigint;
+ ticket bigint;
+begin
+ if p_request is null or p_member is null or length(p_member)=0 then raise exception 'invalid_request'; end if;
+ select * into a from public.special_activity_designs where id=p_activity for update;
+ if not found then raise exception 'activity_not_found'; end if;
+ select * into result from public.special_activity_draw_records where activity_id=p_activity and member_id=p_member and request_id=p_request;
+ if found then return result; end if;
+ if a.status<>'published' or a.published_design->>'drawEnabled' is distinct from 'true' then raise exception 'draw_disabled'; end if;
+ if nullif(a.published_design->>'startsAt','') is not null and now()<((a.published_design->>'startsAt')::timestamp at time zone 'Asia/Taipei') then raise exception 'not_started'; end if;
+ if nullif(a.published_design->>'endsAt','') is not null and now()>=((a.published_design->>'endsAt')::timestamp at time zone 'Asia/Taipei') then raise exception 'ended'; end if;
+ select * into e from public.special_activity_entitlements where activity_id=p_activity and member_id=p_member for update;
+ if not found or e.used>=e.granted or e.used>=coalesce((a.published_design->>'maxEntries')::integer,1) then raise exception 'no_entitlement'; end if;
+ perform id from public.special_activity_prize_inventory where activity_id=p_activity order by id for update;
+ select sum(weight) into total from public.special_activity_prize_inventory where activity_id=p_activity and remaining>0;
+ if coalesce(total,0)<=0 then raise exception 'sold_out'; end if;
+ ticket:=floor(pg_catalog.random()*total)::bigint;
+ for p in select * from public.special_activity_prize_inventory where activity_id=p_activity and remaining>0 order by id loop
+ if ticket<p.weight then
+ update public.special_activity_prize_inventory set remaining=remaining-1 where id=p.id and remaining>0;
+ if not found then raise exception 'stock_conflict'; end if;
+ update public.special_activity_entitlements set used=used+1 where id=e.id and used<granted;
+ if not found then raise exception 'entitlement_conflict'; end if;
+ insert into public.special_activity_draw_records(activity_id,member_id,entitlement_id,prize_id,request_id,prize_name)
+ values(p_activity,p_member,e.id,p.id,p_request,p.name) returning * into result;
+ return result;
+ end if;
+ ticket:=ticket-p.weight;
+ end loop;
+ raise exception 'selection_failed';
+end;
+$;
+revoke all on function public.special_activity_draw_review(uuid,text,uuid) from public,anon,authenticated,service_role;
+-- Review only: random() is not suitable for adversarial or paid draws.
+-- Replace with audited cryptographic sampling before any runtime grant.
 commit;
