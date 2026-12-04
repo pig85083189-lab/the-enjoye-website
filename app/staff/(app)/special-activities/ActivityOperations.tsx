@@ -49,14 +49,13 @@ export default function ActivityOperations({ activities }: { activities: { id: s
       <p>已核銷 {summary.redeemed} 份 · 待核銷 {summary.awaitingRedemption} 份 · 新制核發紀錄 {summary.auditedGrants} 筆</p>
       <ul>{summary.prizes.map(p => <li key={p.id}>{p.name} · 已抽中 {p.drawn} 份 · 剩餘 {p.remaining} 份</li>)}</ul>
     </div>}
-    {checkout && <section className="space-y-2 text-sm">
+    {activity && <QualificationRules key={activity} activity={activity} diagnostics={checkout && <section className="space-y-2 text-sm">
       <h3 className="font-semibold">結帳自動核發紀錄</h3>
       <p>有效 {checkout.granted} 筆 · 已撤回 {checkout.revoked} 筆 · 已過期 {checkout.expired} 筆 · 待審 {checkout.review} 筆</p>
       {checkout.recentReviews.length>0&&<ul className="space-y-1">{checkout.recentReviews.map(e=>
         <li key={e.transaction_id} className="break-all">{e.reason==="transaction_reversed"?"交易已撤回":"資格已到期"} · 版本 {e.version} · {e.quantity} 次 · 交易 {e.transaction_id}</li>
       )}</ul>}
-    </section>}
-    {activity && <QualificationRules key={activity} activity={activity} />}
+    </section>} />}
     {activity && <PrizeRecords key={activity} activity={activity} />}
   </section>;
 }
