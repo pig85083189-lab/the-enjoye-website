@@ -48,9 +48,6 @@ export async function memberBroadcastAudience(
   let scheduledAt = new Date().toISOString();
   if (draft.mode === "scheduled") {
     if (!scheduleEnabled()) return broadcastReply({ error: "正式排程發送尚未開放" }, 409);
-    if (subjects.length > 2) {
-      return broadcastReply({ error: "目前排程僅開放 Jin 與杜宜欣測試，請重新篩選會員。" }, 409);
-    }
     if (typeof draft.localTime !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(draft.localTime)) {
       return broadcastReply({ error: "請填寫台灣時間" }, 400);
     }
