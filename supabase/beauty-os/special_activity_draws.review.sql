@@ -49,6 +49,9 @@ declare
  result public.special_activity_draw_records%rowtype;
  total bigint;
  ticket bigint;
+ entropy bytea;
+ sample bigint;
+ cutoff bigint;
 begin
  if p_request is null or p_member is null or length(p_member)=0 then raise exception 'invalid_request'; end if;
  select * into a from public.special_activity_designs where id=p_activity for update;
@@ -63,7 +66,15 @@ begin
  perform id from public.special_activity_prize_inventory where activity_id=p_activity order by id for update;
  select sum(weight) into total from public.special_activity_prize_inventory where activity_id=p_activity and remaining>0;
  if coalesce(total,0)<=0 then raise exception 'sold_out'; end if;
- ticket:=floor(pg_catalog.random()*total)::bigint;
+ -- Uniform rejection sampling over 32 random bits.
+ if total>4294967296 then raise exception 'weight_limit'; end if;
+ cutoff:=4294967296::bigint-(4294967296::bigint%total);
+ loop
+ entropy:=extensions.gen_random_bytes(4);
+ sample:=get_byte(entropy,0)::bigint*16777216+get_byte(entropy,1)::bigint*65536+get_byte(entropy,2)::bigint*256+get_byte(entropy,3)::bigint;
+ exit when sample<cutoff;
+ end loop;
+ ticket:=sample%total;
  for p in select * from public.special_activity_prize_inventory where activity_id=p_activity and remaining>0 order by id loop
  if ticket<p.weight then
  update public.special_activity_prize_inventory set remaining=remaining-1 where id=p.id and remaining>0;
@@ -80,6 +91,6 @@ begin
 end;
 $;
 revoke all on function public.special_activity_draw_review(uuid,text,uuid) from public,anon,authenticated,service_role;
--- Review only: random() is not suitable for adversarial or paid draws.
--- Replace with audited cryptographic sampling before any runtime grant.
+-- Requires pgcrypto in extensions schema; verify before installation.
+-- Runtime execution remains revoked pending identity and transaction tests.
 commit;
