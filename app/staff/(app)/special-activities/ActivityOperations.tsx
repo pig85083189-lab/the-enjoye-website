@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import PrizeRecords from "./PrizeRecords";
+import QualificationRules from "./QualificationRules";
 
 type Summary = {
   members: number; granted: number; used: number; auditedGrants: number;
@@ -43,6 +44,7 @@ export default function ActivityOperations({ activities }: { activities: { id: s
       <p>已核銷 {summary.redeemed} 份 · 待核銷 {summary.awaitingRedemption} 份 · 新制核發紀錄 {summary.auditedGrants} 筆</p>
       <ul>{summary.prizes.map(p => <li key={p.id}>{p.name} · 已抽中 {p.drawn} 份 · 剩餘 {p.remaining} 份</li>)}</ul>
     </div>}
+    {activity && <QualificationRules key={activity} activity={activity} />}
     {activity && <PrizeRecords key={activity} activity={activity} />}
   </section>;
 }

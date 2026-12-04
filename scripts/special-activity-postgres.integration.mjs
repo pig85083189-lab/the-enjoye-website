@@ -25,7 +25,7 @@ try {
   create table public.customers(id uuid primary key,organization_id uuid,full_name text);
   create schema extensions;
   create extension pgcrypto with schema extensions;`);
-  for (const file of ["beauty-os/special_activity_designs.sql","beauty-os/special_activity_draws.review.sql","migrations/20261204213000_special_activity_operations.sql","migrations/20261204220000_special_activity_redemption.sql"]) {
+  for (const file of ["beauty-os/special_activity_designs.sql","beauty-os/special_activity_draws.review.sql","migrations/20261204213000_special_activity_operations.sql","migrations/20261204220000_special_activity_redemption.sql","migrations/20261204223000_special_activity_qualification_versions.sql"]) {
     await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
   }
   await a.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'fixture','published',$3)",
@@ -83,6 +83,21 @@ try {
   assert.equal((await a.query("select special_activity_operations_summary($1,$2) as data",[randomUUID(),activity])).rows[0].data,null);
   const acl=await a.query("select has_function_privilege('anon','special_activity_operations_summary(uuid,uuid)','execute') as anon,has_function_privilege('service_role','special_activity_grant_audited(uuid,uuid,text,uuid,integer,text,text)','execute') as grants");
   assert.deepEqual(acl.rows[0],{anon:false,grants:false});
+  const config={mode:"mixed",logic:"AND",conditions:[{kind:"manual",value:""}],perGrant:1,dailyCap:1,monthlyCap:1,activityCap:1,validDays:30};
+  const save=(db,expected,rule)=>db.query("select special_activity_qualification_save($1,$2,$3,'manager',$4) as version",[org,activity,expected,rule]);
+  await a.query("begin");
+  assert.equal((await save(a,0,config)).rows[0].version,1);
+  const concurrentVersion=save(b,0,{...config,logic:"OR"});
+  await assertBlocked();
+  await a.query("commit");
+  assert.equal((await concurrentVersion).rows[0].version,null);
+  assert.equal((await save(b,1,{...config,logic:"OR"})).rows[0].version,2);
+  const versions=(await a.query("select version,configuration from special_activity_qualification_versions where activity_id=$1 order by version",[activity])).rows;
+  assert.deepEqual(versions.map(v=>[v.version,v.configuration.logic]),[[1,"AND"],[2,"OR"]]);
+  assert.equal((await a.query("select special_activity_qualification_read($1,$2) data",[randomUUID(),activity])).rows[0].data,null);
+  assert.equal((await a.query("select has_function_privilege('anon','special_activity_qualification_read(uuid,uuid)','execute') as ok")).rows[0].ok,false);
+  assert.equal((await a.query("select used from special_activity_entitlements where member_id=$1",[member])).rows[0].used,1);
+  console.log("PASS overlapping version saves reject stale writes; previous rule, draw and entitlement retained");
   console.log("PASS actual concurrent PostgreSQL sessions: entitlement replay, accumulation and limits, final-stock contention, sold-out rollback, draw replay, one-time redemption, org scoping, privileges");
 } finally {
   if(a) await a.query("rollback").catch(()=>{});
