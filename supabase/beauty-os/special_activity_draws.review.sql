@@ -41,7 +41,7 @@ revoke all on public.special_activity_entitlements,public.special_activity_prize
 -- All draws serialize on the activity row. No public execution grant.
 create function public.special_activity_draw_review(p_activity uuid,p_member text,p_request uuid)
 returns public.special_activity_draw_records
-language plpgsql security invoker set search_path = '' as $
+language plpgsql security invoker set search_path = '' as $activity$
 declare
  a public.special_activity_designs%rowtype;
  e public.special_activity_entitlements%rowtype;
@@ -89,14 +89,14 @@ begin
  end loop;
  raise exception 'selection_failed';
 end;
-$;
+$activity$;
 revoke all on function public.special_activity_draw_review(uuid,text,uuid) from public,anon,authenticated,service_role;
 -- Requires pgcrypto in extensions schema; verify before installation.
 -- Runtime execution remains revoked pending identity and transaction tests.
 -- Manual entitlement grant: server must verify staff role and canonical member identity.
 create function public.special_activity_grant_review(p_org uuid,p_activity uuid,p_member text,p_grant_key uuid,p_count integer)
 returns public.special_activity_entitlements
-language plpgsql security invoker set search_path='' as $
+language plpgsql security invoker set search_path='' as $activity$
 declare
  a public.special_activity_designs%rowtype;
  e public.special_activity_entitlements%rowtype;
@@ -116,6 +116,33 @@ begin
  insert into public.special_activity_entitlements(activity_id,member_id,grant_key,granted) values(p_activity,p_member,p_grant_key,p_count) returning * into e;
  return e;
 end;
-$;
+$activity$;
 revoke all on function public.special_activity_grant_review(uuid,uuid,text,uuid,integer) from public,anon,authenticated,service_role;
+-- Initialize once from the exact published snapshot; never refill on retry.
+create function public.special_activity_initialize_pool_review(p_org uuid,p_activity uuid,p_version timestamptz)
+returns integer
+language plpgsql security invoker set search_path='' as $activity$
+declare
+ a public.special_activity_designs%rowtype;
+ item jsonb;
+ n integer;
+begin
+ select * into a from public.special_activity_designs where id=p_activity and organization_id=p_org for update;
+ if not found then raise exception 'activity_not_found'; end if;
+ if a.status<>'published' or a.updated_at is distinct from p_version then raise exception 'version_conflict'; end if;
+ if a.published_design->>'drawEnabled'='true' then raise exception 'draw_already_enabled'; end if;
+ if exists(select 1 from public.special_activity_prize_inventory where activity_id=p_activity) then raise exception 'pool_already_initialized'; end if;
+ if jsonb_typeof(a.published_design->'prizePool') is distinct from 'array' then raise exception 'invalid_pool'; end if;
+ n:=jsonb_array_length(a.published_design->'prizePool');
+ if n not between 1 and 50 then raise exception 'invalid_pool_size'; end if;
+ for item in select value from jsonb_array_elements(a.published_design->'prizePool') loop
+ if jsonb_typeof(item->'name') is distinct from 'string' or jsonb_typeof(item->'weight') is distinct from 'number' or jsonb_typeof(item->'stock') is distinct from 'number' then raise exception 'invalid_prize'; end if;
+ insert into public.special_activity_prize_inventory(activity_id,name,weight,initial_stock,remaining)
+ values(p_activity,btrim(item->>'name'),(item->>'weight')::integer,(item->>'stock')::integer,(item->>'stock')::integer);
+ end loop;
+ if not exists(select 1 from public.special_activity_prize_inventory where activity_id=p_activity and remaining>0) then raise exception 'empty_stock'; end if;
+ return n;
+end;
+$activity$;
+revoke all on function public.special_activity_initialize_pool_review(uuid,uuid,timestamptz) from public,anon,authenticated,service_role;
 commit;
