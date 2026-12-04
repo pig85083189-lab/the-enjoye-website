@@ -359,6 +359,17 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     requiredPermissions: ["settings.manage"],
     roles: ["OWNER", "MANAGER"],
   },
+  {
+    id: "special-activities",
+    label: "特殊活動設計",
+    href: "/staff/special-activities",
+    icon: Sparkles,
+    group: "system",
+    status: "ready",
+    description: "會員特殊活動管理",
+    requiredPermissions: ["settings.manage"],
+    roles: ["OWNER", "MANAGER"],
+  },
 ];
 
 /** Mobile bottom bar — max 4 primary destinations + More is separate hub */
