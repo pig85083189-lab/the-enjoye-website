@@ -19,7 +19,10 @@ const media:Record<string,string>={};
 for(const k of ["cover","background","bag","character","animation","audio"]){
 const v=d[k]??"";if(typeof v!=="string"||(v!==""&&!/^62bd49b6-a4c3-4da1-b53e-4746923685f1\/[0-9a-f-]{36}\.(png|jpg|webp|gif|mp4|mp3|wav|m4a)$/.test(v)))return reply({error:"素材路徑無效"},400);media[k]=v;
 }
-Object.assign(draft,media);
+const startsAt=d.startsAt??"",endsAt=d.endsAt??"",sortOrder=d.sortOrder??0;
+const validDate=(v:unknown)=>typeof v==="string"&&(v===""||(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"+08:00"))));
+if(!validDate(startsAt)||!validDate(endsAt)||(startsAt&&endsAt&&startsAt>=endsAt)||!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return reply({error:"活動時間或排序格式錯誤"},400);
+Object.assign(draft,media,{startsAt,endsAt,sortOrder});
 const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
 const values={title:draft.title,draft,updated_at:new Date().toISOString()};
 if(x.id==null){const r=await db.from("special_activity_designs").insert({...values,organization_id:org}).select("id,title,draft,status,updated_at").single();return r.error?reply({error:"儲存失敗"},503):reply({activity:r.data});}
