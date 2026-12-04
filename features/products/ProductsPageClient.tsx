@@ -12,6 +12,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { ProductFormModal } from "@/features/products/ProductFormModal";
+import { ProductSalesPanel } from "@/features/products/ProductSalesPanel";
+import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
 import { ProductQuickView } from "@/features/products/ProductQuickView";
 import { formatTwd } from "@/lib/commerce/money";
 import { loadFormalProducts, writeFormalProduct } from "@/lib/products/formal-product-client";
@@ -272,6 +274,10 @@ export function ProductsPageClient() {
         ) : null}
       </header>
 
+      {currentCatalog && canCheckout(membership) && <ProductSalesPanel
+        key={organization.id} organizationId={organization.id} locationId={locationId}
+        products={products} canRefund={catalogManager} onStockChanged={() => setReload(value => value + 1)}
+      />}
       <section className="mb-2.5 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <SummaryCard
           label="目錄商品"
