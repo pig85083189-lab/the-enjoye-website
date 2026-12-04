@@ -40,11 +40,23 @@ if(!await authorized()||req.headers.get("origin")!==new URL(req.url).origin)retu
 let x;try{const raw=await req.text();if(raw.length>2000)return reply({error:"格式錯誤"},400);x=JSON.parse(raw)}catch{return reply({error:"格式錯誤"},400)}
 if(!x||typeof x.id!=="string"||!/^[0-9a-f-]{36}$/i.test(x.id)||typeof x.updated_at!=="string"||!["published","paused","archived"].includes(x.status))return reply({error:"狀態格式錯誤"},400);
 const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
-const current=await db.from("special_activity_designs").select("draft,status").eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).maybeSingle();
+const current=await db.from("special_activity_designs").select("draft,status,published_design").eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).maybeSingle();
 if(current.error)return reply({error:"讀取失敗"},503);
 if(!current.data||current.data.status==="archived")return reply({error:"活動版本已變更或封存"},409);
 if(x.status==="paused"&&current.data.status!=="published")return reply({error:"只有已發布活動可暫停"},400);
-const values={status:x.status,updated_at:new Date().toISOString(),...(x.status==="published"?{published_design:current.data.draft}:{})};
+let published=current.data.draft;
+if(x.status==="published"&&current.data.published_design){
+ const pool=await db.from("special_activity_prize_inventory").select("id").eq("activity_id",x.id).limit(1);
+ if(pool.error)return reply({error:"無法確認活動獎池"},503);
+ if(pool.data.length){
+  const keys=["title","subtitle","button","color","cover","background","bag","character","animation","audio","count","columns","sortOrder"];
+  published={...current.data.published_design};
+  for(const key of keys){
+   if(Object.hasOwn(current.data.draft,key))published[key]=current.data.draft[key];
+  }
+ }
+}
+const values={status:x.status,updated_at:new Date().toISOString(),...(x.status==="published"?{published_design:published}:{})};
 const r=await db.from("special_activity_designs").update(values).eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).select("id,title,draft,status,updated_at").maybeSingle();
 return r.error?reply({error:"狀態更新失敗"},503):!r.data?reply({error:"版本已變更"},409):reply({activity:r.data});
 }

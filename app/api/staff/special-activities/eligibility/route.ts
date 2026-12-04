@@ -5,7 +5,7 @@ import { decideVerifiedLineSubject, type VerifiedLineBinding } from "@/lib/comme
 export const dynamic="force-dynamic";
 const org="62bd49b6-a4c3-4da1-b53e-4746923685f1",appOrg="org-the-enjoye";
 const reply=(data:object,status=200)=>NextResponse.json(data,{status,headers:{"Cache-Control":"private, no-store"}});
-async function verify(req:Request,id:string|null){
+async function verify(id:string|null){
  const auth=await getAuthenticatedStaffMembership({organizationId:appOrg});
  if(auth.status!=="ok"||!auth.membership.isActive||!["OWNER","MANAGER"].includes(auth.membership.role))return reply({error:"無操作權限"},403);
 
@@ -34,19 +34,22 @@ async function verify(req:Request,id:string|null){
  return reply({eligible:unique.size===1&&unique.has(id)&&(owners.data?.length??0)<=100&&(oldOwners.data?.length??0)<=100});
 }
 
-export async function GET(req:Request){return verify(req,new URL(req.url).searchParams.get("customerId"));}
+export async function GET(req:Request){return verify(new URL(req.url).searchParams.get("customerId"));}
 export async function POST(req:Request){
  if(process.env.SPECIAL_ACTIVITY_GRANT_ENABLED!=="true")return reply({error:"資格核發尚未開放"},403);
  if(req.headers.get("origin")!==new URL(req.url).origin)return reply({error:"來源驗證失敗"},403);
  try{
- const raw=await req.text();if(raw.length>1024)return reply({error:"格式錯誤"},400);
+ const raw=await req.text();if(raw.length>4096)return reply({error:"格式錯誤"},400);
  const x=JSON.parse(raw),uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  if(!x||typeof x.customerId!=="string"||typeof x.activityId!=="string"||typeof x.grantKey!=="string"||!uuid.test(x.customerId)||!uuid.test(x.activityId)||!uuid.test(x.grantKey)||!Number.isInteger(x.count)||x.count<1||x.count>100)return reply({error:"格式錯誤"},400);
- const checked=await verify(req,x.customerId);
+ if(typeof x.reason!=="string"||x.reason.trim().length<1||x.reason.trim().length>500)return reply({error:"請填寫核發原因"},400);
+ const checked=await verify(x.customerId);
  if(!checked.ok)return checked;
  if(!(await checked.json()).eligible)return reply({error:"會員身分未通過驗證"},403);
+ const staff=await getAuthenticatedStaffMembership({organizationId:appOrg});
+ if(staff.status!=="ok"||!staff.membership.isActive||!["OWNER","MANAGER"].includes(staff.membership.role))return reply({error:"無操作權限"},403);
  const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
- const r=await db.rpc("special_activity_grant_review",{p_org:org,p_activity:x.activityId,p_member:x.customerId,p_grant_key:x.grantKey,p_count:x.count});
+ const r=await db.rpc("special_activity_grant_audited",{p_org:org,p_activity:x.activityId,p_member:x.customerId,p_request:x.grantKey,p_quantity:x.count,p_actor:staff.membership.id,p_reason:x.reason.trim()});
  if(r.error)return reply({error:"核發未完成，請確認活動及資格設定"},409);
  return reply({granted:r.data.granted,used:r.data.used});
  }catch{return reply({error:"核發暫時無法完成"},503);}
