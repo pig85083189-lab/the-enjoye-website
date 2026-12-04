@@ -15,6 +15,7 @@ export interface Product {
   priceMinor: number;
   currency: string;
   isActive: boolean;
+  tracksInventory?: boolean;
   createdAt: string;
   updatedAt: string;
 }

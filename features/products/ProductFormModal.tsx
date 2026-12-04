@@ -5,7 +5,7 @@ import { X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { parseMoneyInput } from "@/lib/commerce/money";
 import { PRODUCT_CATEGORY_SUGGESTIONS } from "@/lib/products/domain";
-import { createProduct, updateProduct } from "@/lib/products/store";
+import { writeFormalProduct } from "@/lib/products/formal-product-client";
 import type { ProductWorkspaceRow } from "@/lib/products/products-workspace-derived";
 
 type FormState = {
@@ -16,6 +16,7 @@ type FormState = {
   category: string;
   description: string;
   isActive: boolean;
+  tracksInventory: boolean;
 };
 
 const emptyForm = (): FormState => ({
@@ -26,6 +27,7 @@ const emptyForm = (): FormState => ({
   category: "",
   description: "",
   isActive: true,
+  tracksInventory: true,
 });
 
 function formFromRow(row: ProductWorkspaceRow): FormState {
@@ -37,6 +39,7 @@ function formFromRow(row: ProductWorkspaceRow): FormState {
     category: row.category,
     description: row.description,
     isActive: row.isActive,
+    tracksInventory: row.tracksInventory !== false,
   };
 }
 
@@ -44,7 +47,6 @@ interface ProductFormModalProps {
   open: boolean;
   mode: "create" | "edit";
   organizationId: string;
-  staffId: string;
   editing: ProductWorkspaceRow | null;
   onClose: () => void;
   onSaved: (productId: string) => void;
@@ -54,7 +56,6 @@ export function ProductFormModal({
   open,
   mode,
   organizationId,
-  staffId,
   editing,
   onClose,
   onSaved,
@@ -65,9 +66,11 @@ export function ProductFormModal({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const [createId] = useState(() => open && mode === "create" ? crypto.randomUUID() : "");
+
   if (!open) return null;
 
-  function submit() {
+  async function submit() {
     setError("");
     const price = parseMoneyInput(form.price);
     if (price == null || price < 0) {
@@ -80,35 +83,11 @@ export function ProductFormModal({
     }
     setBusy(true);
     try {
-      if (mode === "edit" && editing) {
-        updateProduct(
-          organizationId,
-          editing.productId,
-          {
-            name: form.name,
-            priceMinor: price,
-            sku: form.sku || null,
-            barcode: form.barcode || null,
-            category: form.category || null,
-            description: form.description || null,
-            isActive: form.isActive,
-          },
-          staffId,
-        );
-        onSaved(editing.productId);
-      } else {
-        const created = createProduct(organizationId, {
-          name: form.name,
-          priceMinor: price,
-          sku: form.sku || undefined,
-          barcode: form.barcode || undefined,
-          category: form.category || undefined,
-          description: form.description || undefined,
-          isActive: form.isActive,
-          createdByStaffId: staffId,
-        });
-        onSaved(created.id);
-      }
+      const saved = await writeFormalProduct(organizationId, {
+        action: mode, productId: editing?.productId ?? createId,
+        product: { ...form, priceMinor: price },
+      });
+      onSaved(saved.id);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "儲存失敗");
@@ -147,10 +126,13 @@ export function ProductFormModal({
           </button>
         </div>
         <p className="mt-1 text-[12px] text-secondary-text">
-          商品只存目錄資料，庫存請使用入庫或盤點調整。
-          <br />
-          建立商品後，再使用「入庫」建立各分店的初始庫存。
+          商品會儲存在正式資料庫。庫存請使用入庫或盤點調整。
         </p>
+        <label className="flex min-h-11 items-center gap-2 text-sm text-text">
+          <input type="checkbox" checked={form.tracksInventory}
+            onChange={event => setForm(previous => ({ ...previous, tracksInventory: event.target.checked }))}/>
+          管理實體庫存
+        </label>
         <div className="mt-4 grid gap-3">
           <label className="text-[12px] text-secondary-text">
             商品名稱 *

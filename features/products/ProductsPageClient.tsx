@@ -3,7 +3,7 @@
 import {
   useMemo,
   useState,
-  useSyncExternalStore,
+  useEffect,
   type KeyboardEvent,
   type SyntheticEvent,
 } from "react";
@@ -13,25 +13,14 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { ProductFormModal } from "@/features/products/ProductFormModal";
 import { ProductQuickView } from "@/features/products/ProductQuickView";
-import {
-  getCommerceRevision,
-  subscribeCommerce,
-} from "@/lib/commerce/checkout-store";
 import { formatTwd } from "@/lib/commerce/money";
-import {
-  adjustInventory,
-  canActorManageInventory,
-  getProductStock,
-  listInventoryMovements,
-  receiveStock,
-} from "@/lib/inventory/store";
+import { loadFormalProducts, writeFormalProduct } from "@/lib/products/formal-product-client";
 import {
   PRODUCT_FILTER_OPTIONS,
   PRODUCTS_WORKSPACE_GAP_PX,
   buildProductWorkspaceRows,
   countProductSummary,
   filterProductRows,
-  inventoryAdjustmentDelta,
   isProductRowKeyboardActivation,
   isValidActualCount,
   mapProductMovementViews,
@@ -41,14 +30,16 @@ import {
   type ProductListFilter,
   type ProductWorkspaceRow,
 } from "@/lib/products/products-workspace-derived";
-import {
-  canActorManageProducts,
-  listProducts,
-} from "@/lib/products/store";
+import { listProducts } from "@/lib/products/store";
+import type { Product } from "@/lib/products/domain";
+import type { InventoryMovement } from "@/lib/inventory/domain";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { PLATFORM_NAME } from "@/lib/tenant/constants";
 import { useIsClient } from "@/lib/repositories/use-crm-store";
 import { cn } from "@/lib/utils";
+
+const EMPTY_PRODUCTS: Product[] = [];
+const EMPTY_MOVEMENTS: InventoryMovement[] = [];
 
 const STOCK_PILL: Record<ProductWorkspaceRow["status"]["stockKind"], string> = {
   in_stock: "bg-[#F3EEEA] text-[#7A7272]",
@@ -79,18 +70,25 @@ function selectFromPointer(event: SyntheticEvent<HTMLElement>) {
 export function ProductsPageClient() {
   const { organization, currentLocation, locations, membership } = useOrganization();
   const isClient = useIsClient();
-  const commerceRev = useSyncExternalStore(
-    subscribeCommerce,
-    getCommerceRevision,
-    () => "",
-  );
-
-  const staffId = membership?.userId ?? "";
   const locationId = currentLocation?.id ?? locations[0]?.id ?? "";
-  const canManageCatalog =
-    Boolean(staffId) && canActorManageProducts(organization.id, staffId);
-  const canManageInventory =
-    Boolean(staffId) && canActorManageInventory(organization.id, staffId);
+  const catalogManager = membership?.role === "OWNER" || membership?.role === "MANAGER";
+
+  const [catalog, setCatalog] = useState<(Awaited<ReturnType<typeof loadFormalProducts>> & { organizationId: string }) | null>(null);
+  const [catalogError, setCatalogError] = useState("");
+  const [reload, setReload] = useState(0);
+  const [stockRequest, setStockRequest] = useState<{ signature: string; key: string } | null>(null);
+  useEffect(() => {
+    let current = true;
+    loadFormalProducts(organization.id).then(data => {
+      if (current) {
+        setCatalog({...data, organizationId: organization.id});
+        setCatalogError("");
+      }
+    }).catch(error => {
+      if (current) setCatalogError(error instanceof Error ? error.message : "正式商品讀取失敗");
+    });
+    return () => { current = false; };
+  }, [organization.id, reload]);
 
   const [filters, setFilters] = useState<{
     status: ProductListFilter;
@@ -112,17 +110,12 @@ export function ProductsPageClient() {
     [locations],
   );
 
-  const products = useMemo(() => {
-    void commerceRev;
-    if (!isClient) return [];
-    return listProducts(organization.id);
-  }, [commerceRev, isClient, organization.id]);
-
-  const movements = useMemo(() => {
-    void commerceRev;
-    if (!isClient) return [];
-    return listInventoryMovements(organization.id);
-  }, [commerceRev, isClient, organization.id]);
+  const currentCatalog = catalog?.organizationId === organization.id ? catalog : null;
+  const canManageCatalog = Boolean(currentCatalog) && catalogManager;
+  const canManageInventory = canManageCatalog;
+  const products = currentCatalog?.products ?? EMPTY_PRODUCTS;
+  const movements = currentCatalog?.movements ?? EMPTY_MOVEMENTS;
+  const hasLocalProducts = isClient && listProducts(organization.id).length > 0;
 
   const rows = useMemo(
     () =>
@@ -151,9 +144,7 @@ export function ProductsPageClient() {
     : null;
   const showQuickView = shouldRenderProductQuickView(selectedRow);
 
-  const liveStock = selectedRow
-    ? getProductStock(organization.id, locationId, selectedRow.productId)
-    : 0;
+  const liveStock = selectedRow?.currentLocationStock ?? 0;
 
   const selectedMovements = useMemo(() => {
     if (!selectedProductId) return [];
@@ -207,62 +198,40 @@ export function ProductsPageClient() {
     setFormOpen(true);
   }
 
+  async function recordStock(action: "receive" | "stocktake", targetLocationId: string, quantity: number, reason: string) {
+    if (!selectedRow || !canManageInventory || selectedRow.tracksInventory === false || inventoryBusy) return;
+    setInventoryBusy(true);
+    setInventoryError("");
+    const operation = {
+      action, productId: selectedRow.productId, locationId: targetLocationId || locationId, quantity, reason,
+    };
+    const signature = JSON.stringify(operation);
+    const effectKey = stockRequest?.signature === signature ? stockRequest.key : crypto.randomUUID();
+    setStockRequest({ signature, key: effectKey });
+    try {
+      await writeFormalProduct(organization.id, { ...operation, effectKey });
+      setStockRequest(null);
+      setReload(value => value + 1);
+    } catch (error) {
+      setInventoryError(error instanceof Error ? error.message : "庫存異動未完成");
+    } finally {
+      setInventoryBusy(false);
+    }
+  }
+
   function submitReceive(input: { locationId: string; quantity: number; note: string }) {
-    if (!selectedRow || !canManageInventory) return;
-    setInventoryBusy(true);
-    setInventoryError("");
-    try {
-      receiveStock(organization.id, {
-        productId: selectedRow.productId,
-        locationId: input.locationId || locationId,
-        quantity: input.quantity,
-        note: input.note || undefined,
-        createdByStaffId: staffId,
-      });
-    } catch (err) {
-      setInventoryError(err instanceof Error ? err.message : "入庫失敗");
-    } finally {
-      setInventoryBusy(false);
-    }
+    return recordStock("receive", input.locationId, input.quantity, input.note.trim() || "商品進貨");
   }
 
-  function submitAdjust(input: {
-    locationId: string;
-    actualCount: number;
-    reason: string;
-  }) {
-    if (!selectedRow || !canManageInventory) return;
-    setInventoryBusy(true);
-    setInventoryError("");
-    try {
-      if (!isValidActualCount(input.actualCount)) {
-        throw new Error("實際庫存須為非負整數");
-      }
-      const targetLocationId = input.locationId || locationId;
-      const current = getProductStock(
-        organization.id,
-        targetLocationId,
-        selectedRow.productId,
-      );
-      const quantityDelta = inventoryAdjustmentDelta(input.actualCount, current);
-      if (quantityDelta === 0) {
-        throw new Error("實際庫存與目前庫存相同，無需調整");
-      }
-      adjustInventory(organization.id, {
-        productId: selectedRow.productId,
-        locationId: targetLocationId,
-        quantityDelta,
-        reason: input.reason,
-        createdByStaffId: staffId,
-      });
-    } catch (err) {
-      setInventoryError(err instanceof Error ? err.message : "調整失敗");
-    } finally {
-      setInventoryBusy(false);
+  function submitAdjust(input: { locationId: string; actualCount: number; reason: string }) {
+    if (!isValidActualCount(input.actualCount)) {
+      setInventoryError("實際庫存須為非負整數");
+      return;
     }
+    return recordStock("stocktake", input.locationId, input.actualCount, input.reason);
   }
 
-  const emptyAll = isClient && rows.length === 0;
+  const emptyAll = Boolean(currentCatalog) && rows.length === 0;
   const emptyFiltered = isClient && rows.length > 0 && visible.length === 0;
   const contextLabel = [organization.name, currentLocation?.name]
     .filter(Boolean)
@@ -306,23 +275,23 @@ export function ProductsPageClient() {
       <section className="mb-2.5 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <SummaryCard
           label="目錄商品"
-          value={isClient ? summary.catalogCount : "—"}
+          value={currentCatalog ? summary.catalogCount : "—"}
           emphasis="count"
         />
         <SummaryCard
           label="目前分店庫存"
-          value={isClient ? summary.currentLocationStockTotal : "—"}
+          value={currentCatalog ? summary.currentLocationStockTotal : "—"}
           emphasis="hero"
         />
         <SummaryCard
           label="低庫存"
-          value={isClient ? summary.lowStockCount : "—"}
+          value={currentCatalog ? summary.lowStockCount : "—"}
           emphasis="count"
           accent="warning"
         />
         <SummaryCard
           label="售罄"
-          value={isClient ? summary.soldOutCount : "—"}
+          value={currentCatalog ? summary.soldOutCount : "—"}
           emphasis="count"
           accent="danger"
         />
@@ -374,7 +343,7 @@ export function ProductsPageClient() {
             </div>
           </div>
 
-          {!isClient ? (
+          {!currentCatalog && !catalogError ? (
             <ListSkeleton />
           ) : emptyAll ? (
             <Card data-products-empty padding="lg" className="text-center">
@@ -458,7 +427,7 @@ export function ProductsPageClient() {
               locations={locationHints}
               liveStock={liveStock}
               canManageCatalog={canManageCatalog}
-              canManageInventory={canManageInventory}
+              canManageInventory={canManageInventory && selectedRow.tracksInventory !== false}
               inventoryBusy={inventoryBusy}
               inventoryError={inventoryError}
               onClose={closeQuickView}
@@ -479,7 +448,7 @@ export function ProductsPageClient() {
             locations={locationHints}
             liveStock={liveStock}
             canManageCatalog={canManageCatalog}
-            canManageInventory={canManageInventory}
+            canManageInventory={canManageInventory && selectedRow.tracksInventory !== false}
             inventoryBusy={inventoryBusy}
             inventoryError={inventoryError}
             onClose={closeQuickView}
@@ -506,15 +475,16 @@ export function ProductsPageClient() {
         </div>
       ) : null}
 
+      {catalogError && <p role="alert" className="text-sm text-text">{catalogError} <button type="button" className="underline" onClick={() => setReload(value => value + 1)}>重新讀取</button></p>}
+      {hasLocalProducts && <p className="text-sm text-secondary-text">此瀏覽器仍有舊商品資料。舊資料已保留，請先核對正式清單再建立商品。</p>}
       <ProductFormModal
         key={formOpen ? `${formMode}-${selectedRow?.productId ?? "new"}` : "closed"}
         open={formOpen}
         mode={formMode}
         organizationId={organization.id}
-        staffId={staffId}
         editing={formMode === "edit" ? selectedRow : null}
         onClose={() => setFormOpen(false)}
-        onSaved={(productId) => setSelectedProductId(productId)}
+        onSaved={(productId) => { setSelectedProductId(productId); setReload(value => value + 1); }}
       />
     </div>
   );

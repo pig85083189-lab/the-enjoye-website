@@ -583,8 +583,10 @@ describe("workspace source-file contract", () => {
     expect(page).not.toMatch(/product\.stock\b|product\.currentStock|product\.inventoryCount/);
     expect(quickView).not.toMatch(/product\.stock\b|product\.currentStock|product\.inventoryCount/);
     expect(derived).toMatch(/SUM\(quantityDelta\)/);
-    expect(page).toMatch(/receiveStock/);
-    expect(page).toMatch(/adjustInventory/);
+    expect(page).toMatch(/loadFormalProducts/);
+    expect(page).toMatch(/recordStock\("receive"/);
+    expect(page).toMatch(/recordStock\("stocktake"/);
+    expect(page).not.toMatch(/receiveStock|adjustInventory|localStorage\.setItem/);
     expect(page).not.toMatch(/completeCheckout|voidTransaction|postInventorySale/);
     expect(quickView).toMatch(/PRODUCTS_PANEL_WIDTH_PX/);
     expect(quickView).not.toMatch(/SUM\(quantityDelta\)|Inventory Ledger/);

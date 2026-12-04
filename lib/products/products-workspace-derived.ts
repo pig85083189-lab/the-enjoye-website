@@ -80,6 +80,7 @@ export interface ProductWorkspaceRow {
   description: string;
   priceMinor: number;
   isActive: boolean;
+  tracksInventory?: boolean;
   initials: string;
   currentLocationId: string;
   currentLocationName: string;
@@ -188,7 +189,7 @@ export function buildProductWorkspaceRows(input: {
         input.locationId,
         product.id,
       );
-      const stockKind = deriveProductStockKind(currentLocationStock);
+      const stockKind = product.tracksInventory === false ? "in_stock" : deriveProductStockKind(currentLocationStock);
       const catalog = deriveCatalogStatus(product.isActive);
       return {
         productId: product.id,
@@ -199,6 +200,7 @@ export function buildProductWorkspaceRows(input: {
         description: product.description ?? "",
         priceMinor: product.priceMinor,
         isActive: product.isActive,
+        tracksInventory: product.tracksInventory,
         initials: productInitials(product.name),
         currentLocationId: input.locationId,
         currentLocationName: locationName,
@@ -216,7 +218,7 @@ export function buildProductWorkspaceRows(input: {
           catalogKind: catalog.kind,
           catalogTitle: catalog.title,
           stockKind,
-          stockTitle: productStockTitle(stockKind),
+          stockTitle: product.tracksInventory === false ? "不管理庫存" : productStockTitle(stockKind),
         },
       };
     })
