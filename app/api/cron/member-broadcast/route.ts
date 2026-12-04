@@ -1,3 +1,4 @@
+import { readCareBookingSource } from "@/lib/member-broadcast/care-booking-source";
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest } from "next/server";
 import { broadcastReply, bulkEnabled, memberBroadcastOrg, processMemberBroadcast } from "@/lib/member-broadcast/campaigns";
@@ -24,6 +25,22 @@ export async function GET(req: NextRequest) {
     // Care enqueue failures must not stop the existing broadcast queue.
     if (process.env.MEMBER_CARE_AUTOMATION_ENABLED === "true") {
       try {
+        const observedAt = new Date().toISOString();
+        try {
+          const { mappings, appointments, treatments, lineActive, diagnostics } = await readCareBookingSource(db, observedAt);
+          const update = await db.rpc("member_care_replace_booking_snapshot", {
+            p_org: memberBroadcastOrg, p_observed_at: observedAt,
+            p_snapshot: { mappings, appointments, treatments, line_active: lineActive },
+          });
+          if (update.error) throw update.error;
+          if (Object.values(diagnostics).some(Boolean)) console.info("Member care booking exclusions", diagnostics);
+        } catch {
+          const invalidated = await db.rpc("member_care_replace_booking_snapshot", {
+            p_org: memberBroadcastOrg, p_observed_at: observedAt, p_snapshot: null,
+          });
+          if (invalidated.error) throw invalidated.error;
+          console.error("Official booking snapshot unavailable; booking-dependent care omitted");
+        }
         const care = await db.rpc("member_care_enqueue", { p_org: memberBroadcastOrg });
         if (care.error) console.error("Member care enqueue unavailable");
       } catch { console.error("Member care enqueue unavailable"); }
