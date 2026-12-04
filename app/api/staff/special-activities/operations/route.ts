@@ -21,5 +21,6 @@ export async function GET(request: Request) {
   const result = await db.rpc("special_activity_operations_summary", { p_org: org, p_activity: id });
   if (result.error) return reply({ error: "無法取得活動統計" }, 503);
   if (!result.data) return reply({ error: "找不到活動" }, 404);
-  return reply({ summary: result.data });
+  const checkout = await db.rpc("special_activity_checkout_summary", {p_org:org,p_activity:id});
+  return reply({ summary: result.data, checkout:checkout.error ? null : checkout.data });
 }

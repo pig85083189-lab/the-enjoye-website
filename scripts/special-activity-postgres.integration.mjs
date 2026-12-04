@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 const { Client } = (await import(process.env.MEMBER_BROADCAST_TEST_PG_DRIVER || "pg")).default;
-const org = randomUUID(), member = randomUUID(), second = randomUUID();
+const org = "62bd49b6-a4c3-4da1-b53e-4746923685f1", member = randomUUID(), second = randomUUID();
 const activity = randomUUID(), request = randomUUID();
 const name = "activity_test_" + randomUUID().replaceAll("-", "");
 async function connect(database) {
@@ -22,10 +22,14 @@ try {
     if not exists(select from pg_roles where rolname='authenticated') then create role authenticated; end if;
     if not exists(select from pg_roles where rolname='service_role') then create role service_role; end if;
   end $$;
-  create table public.customers(id uuid primary key,organization_id uuid,full_name text);
+  create table public.customers(id uuid primary key,organization_id uuid,full_name text,status text default 'ACTIVE');
+  create table public.transactions(id uuid primary key,organization_id uuid,customer_id uuid,status text,completed_at timestamptz,voided_at timestamptz,currency text,total_minor bigint);
+  create table public.transaction_items(organization_id uuid,transaction_id uuid,type text,reference_id uuid);
+  create table public.member_line_customer_links(organization_id uuid,customer_id uuid,line_subject_hash text,verified_at timestamptz);
+  create table public.line_customer_bindings(organization_id text,customer_uuid uuid,line_user_id_hash text,status text,unbound_at timestamptz,blocked_at timestamptz);
   create schema extensions;
   create extension pgcrypto with schema extensions;`);
-  for (const file of ["beauty-os/special_activity_designs.sql","beauty-os/special_activity_draws.review.sql","migrations/20261204213000_special_activity_operations.sql","migrations/20261204220000_special_activity_redemption.sql","migrations/20261204223000_special_activity_qualification_versions.sql"]) {
+  for (const file of ["beauty-os/special_activity_designs.sql","beauty-os/special_activity_draws.review.sql","migrations/20261204213000_special_activity_operations.sql","migrations/20261204220000_special_activity_redemption.sql","migrations/20261204223000_special_activity_qualification_versions.sql","migrations/20261204230000_special_activity_checkout_grants.sql"]) {
     await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
   }
   await a.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'fixture','published',$3)",
@@ -64,7 +68,7 @@ try {
   await assert.rejects(draw(a,randomUUID(),randomUUID()),/no_entitlement/);
   assert.equal((await a.query("select used from special_activity_entitlements where member_id=$1",[second])).rows[0].used,0);
   assert.equal((await a.query("select remaining from special_activity_prize_inventory")).rows[0].remaining,0);
-  await a.query("insert into customers values($1,$2,'Fixture member')",[member,org]);
+  await a.query("insert into customers(id,organization_id,full_name) values($1,$2,'Fixture member')",[member,org]);
   await a.query("update special_activity_draw_records set expires_at=now()-interval '1 second' where id=$1",[winner]);
   assert.equal((await a.query("select status from special_activity_prize_records($1,$2,$3,0)",[org,activity,member])).rows[0].status,"expired");
   assert.equal((await a.query("select special_activity_redeem_manual_review($1,$2,'manager','fixture') as ok",[org,winner])).rows[0].ok,false);
@@ -97,6 +101,50 @@ try {
   assert.equal((await a.query("select special_activity_qualification_read($1,$2) data",[randomUUID(),activity])).rows[0].data,null);
   assert.equal((await a.query("select has_function_privilege('anon','special_activity_qualification_read(uuid,uuid)','execute') as ok")).rows[0].ok,false);
   assert.equal((await a.query("select used from special_activity_entitlements where member_id=$1",[member])).rows[0].used,1);
+  const saleActivity=randomUUID(), saleMember=randomUUID(), product=randomUUID();
+  await a.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'checkout fixture','published',$3)",
+    [saleActivity,org,{eligibility:"manual",drawEnabled:false,maxEntries:3}]);
+  await a.query("insert into customers(id,organization_id,full_name) values($1,$2,'Checkout member')",[saleMember,org]);
+  await a.query("insert into member_line_customer_links values($1,$2,$3,now())",[org,saleMember,"a".repeat(64)]);
+  const auto={...config,checkoutActive:true,perGrant:1,dailyCap:2,monthlyCap:3,activityCap:3,
+    conditions:[{kind:"product",value:product},{kind:"single_spend",value:"1000"}]};
+  await a.query("select special_activity_qualification_save($1,$2,0,'manager',$3)",[org,saleActivity,auto]);
+  async function sale(status="COMPLETED", amount=100000) {
+    const id=randomUUID();
+    await a.query("insert into transactions values($1,$2,$3,$4,clock_timestamp(),null,'TWD',$5)",[id,org,saleMember,status,amount]);
+    await a.query("insert into transaction_items values($1,$2,'PRODUCT',$3)",[org,id,product]);
+    return id;
+  }
+  const firstSale=await sale(), secondSale=await sale(), third=await sale(), unpaid=await sale("PENDING");
+  const award=(db,id)=>db.query("select special_activity_checkout_apply($1,$2,$3) as state",[org,saleActivity,id]);
+  await a.query("begin");
+  assert.equal((await award(a,firstSale)).rows[0].state,"granted");
+  const replaySale=award(b,firstSale);
+  await assertBlocked();
+  await a.query("commit");
+  assert.equal((await replaySale).rows[0].state,"granted");
+  assert.equal((await award(a,secondSale)).rows[0].state,"granted");
+  assert.equal((await award(a,third)).rows[0].state,"skipped");
+  assert.equal((await award(a,unpaid)).rows[0].state,"unsettled");
+  assert.equal((await a.query("select granted from special_activity_entitlements where activity_id=$1",[saleActivity])).rows[0].granted,2);
+  await a.query("select special_activity_qualification_save($1,$2,1,'manager',$3)",[org,saleActivity,{...auto,logic:"OR"}]);
+  assert.equal((await a.query("select version from special_activity_checkout_events where transaction_id=$1",[firstSale])).rows[0].version,1);
+  const lowSale=await sale("COMPLETED",100);
+  assert.equal((await a.query("select special_activity_checkout_evidence($1,$2,$3) ok",[org,lowSale,auto])).rows[0].ok,false);
+  assert.equal((await a.query("select special_activity_checkout_evidence($1,$2,$3) ok",[org,lowSale,{...auto,logic:"OR"}])).rows[0].ok,true);
+  await a.query("update transactions set voided_at=now() where id=$1",[firstSale]);
+  const reverse=(db,id)=>db.query("select special_activity_checkout_adjust($1,$2,$3) as state",[org,saleActivity,id]);
+  const reversal=await Promise.all([reverse(a,firstSale),reverse(b,firstSale)]);
+  assert.deepEqual(reversal.map(r=>r.rows[0].state).sort(),["revoked","unchanged"]);
+  await a.query("update special_activity_entitlements set used=1 where activity_id=$1",[saleActivity]);
+  await a.query("update transactions set voided_at=now() where id=$1",[secondSale]);
+  assert.equal((await reverse(b,secondSale)).rows[0].state,"review");
+  assert.deepEqual((await a.query("select granted,used from special_activity_entitlements where activity_id=$1",[saleActivity])).rows[0],{granted:1,used:1});
+  const actual=(await a.query("select special_activity_checkout_summary($1,$2) as data",[org,saleActivity])).rows[0].data;
+  assert.equal(actual.review,1);
+  assert.equal(actual.revoked,1);
+  assert.equal(actual.recentReviews[0].transaction_id,secondSale);
+  console.log("PASS checkout qualification: actual connection contention, settled-event dedupe, AND/OR, cumulative awards, cap, pinned version, unpaid rejection, void rollback and used-prize review");
   console.log("PASS overlapping version saves reject stale writes; previous rule, draw and entitlement retained");
   console.log("PASS actual concurrent PostgreSQL sessions: entitlement replay, accumulation and limits, final-stock contention, sold-out rollback, draw replay, one-time redemption, org scoping, privileges");
 } finally {

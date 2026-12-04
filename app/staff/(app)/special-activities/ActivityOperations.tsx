@@ -12,16 +12,21 @@ type Summary = {
 export default function ActivityOperations({ activities }: { activities: { id: string; title: string }[] }) {
   const [activity, setActivity] = useState("");
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [checkout,setCheckout]=useState<null|{granted:number;revoked:number;expired:number;review:number;
+    recentReviews:{transaction_id:string;version:number;quantity:number;reason:string}[]}>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function load() {
     setBusy(true);
     setError("");
     setSummary(null);
+    setCheckout(null);
     try {
       const response = await fetch("/api/staff/special-activities/operations?activity=" + encodeURIComponent(activity), { cache: "no-store" });
       if (!response.ok) throw Error();
-      setSummary((await response.json()).summary);
+      const payload=await response.json();
+      setSummary(payload.summary);
+      setCheckout(payload.checkout??null);
     } catch {
       setError("活動統計暫時無法讀取。");
     } finally {
@@ -32,7 +37,7 @@ export default function ActivityOperations({ activities }: { activities: { id: s
     <h2 className="font-semibold">活動營運統計</h2>
     <div className="flex flex-wrap gap-3">
       <select aria-label="統計活動" className="rounded-lg border p-2" value={activity} disabled={busy}
-        onChange={e => { setActivity(e.target.value); setSummary(null); setError(""); }}>
+        onChange={e => { setActivity(e.target.value); setSummary(null); setCheckout(null); setError(""); }}>
         <option value="">選擇活動</option>
         {activities.map(a => <option value={a.id} key={a.id}>{a.title}</option>)}
       </select>
@@ -44,6 +49,13 @@ export default function ActivityOperations({ activities }: { activities: { id: s
       <p>已核銷 {summary.redeemed} 份 · 待核銷 {summary.awaitingRedemption} 份 · 新制核發紀錄 {summary.auditedGrants} 筆</p>
       <ul>{summary.prizes.map(p => <li key={p.id}>{p.name} · 已抽中 {p.drawn} 份 · 剩餘 {p.remaining} 份</li>)}</ul>
     </div>}
+    {checkout && <section className="space-y-2 text-sm">
+      <h3 className="font-semibold">結帳自動核發紀錄</h3>
+      <p>有效 {checkout.granted} 筆 · 已撤回 {checkout.revoked} 筆 · 已過期 {checkout.expired} 筆 · 待審 {checkout.review} 筆</p>
+      {checkout.recentReviews.length>0&&<ul className="space-y-1">{checkout.recentReviews.map(e=>
+        <li key={e.transaction_id} className="break-all">{e.reason==="transaction_reversed"?"交易已撤回":"資格已到期"} · 版本 {e.version} · {e.quantity} 次 · 交易 {e.transaction_id}</li>
+      )}</ul>}
+    </section>}
     {activity && <QualificationRules key={activity} activity={activity} />}
     {activity && <PrizeRecords key={activity} activity={activity} />}
   </section>;

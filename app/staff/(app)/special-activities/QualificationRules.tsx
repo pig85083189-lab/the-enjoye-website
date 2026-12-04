@@ -34,7 +34,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
     <h3 className="font-semibold">活動資格規則</h3>
     <button type="button" className={field} disabled={busy} onClick={()=>void run("load")}>讀取資格規則</button>
     {version!==null&&<fieldset disabled={busy} className="space-y-3">
-      <p>目前版本 {version||"尚未儲存"}。規則僅供設定與預覽，自動核發尚未啟用。</p>
+      <p>目前版本 {version||"尚未儲存"}。存為新版本後，新完成結帳才適用。</p>
       <div className="flex flex-wrap gap-3">
         <label>核發模式 <select className={field} value={draft.mode} onChange={e=>setDraft({...draft,mode:e.target.value as Rule["mode"]})}>
           <option value="manual">手動</option><option value="automatic">自動</option><option value="mixed">混合</option>
@@ -43,6 +43,10 @@ export default function QualificationRules({ activity }: { activity: string }) {
           <option value="AND">AND 全部符合</option><option value="OR">OR 任一符合</option>
         </select></label>
       </div>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={draft.checkoutActive===true}
+        onChange={e=>setDraft({...draft,checkoutActive:e.target.checked})}/>
+        啟用結帳自動核發（只支援已完成驗證的結帳條件）
+      </label>
       {draft.conditions.map((condition,index)=>{
         const optionsForKind=catalogKinds.some(k=>k===condition.kind)?options[condition.kind as CatalogKind]:undefined;
         const needsValue=["single_spend","total_spend","treatment_count"].includes(condition.kind);

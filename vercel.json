@@ -15,6 +15,10 @@
     {
       "path": "/api/cron/member-broadcast",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/special-activity-qualifications",
+      "schedule": "* * * * *"
     }
   ]
 }

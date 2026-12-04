@@ -18,6 +18,7 @@ export type Condition = {kind: Kind; value: string};
 export type Rule = {
   mode: "manual" | "automatic" | "mixed";
   logic: "AND" | "OR";
+  checkoutActive?: boolean;
   conditions: Condition[];
   perGrant: number;
   dailyCap: number;
@@ -61,7 +62,11 @@ export function parseRule(input: unknown, catalogs: Catalog): Rule | null {
     } else if (value) return null;
     conditions.push({kind,value});
   }
-  return {mode,logic,conditions,perGrant,dailyCap,monthlyCap,activityCap,validDays};
+  const checkoutActive = r.checkoutActive === true;
+  if (checkoutActive && (mode === "manual" || conditions.some(c => ![
+    "line_member","product","package","single_spend","member","manual",
+  ].includes(c.kind)))) return null;
+  return {mode,logic,conditions,perGrant,dailyCap,monthlyCap,activityCap,validDays,checkoutActive};
 }
 
 export function evaluateRule(rule: Rule, matches: readonly (boolean | null)[]): boolean | null {
