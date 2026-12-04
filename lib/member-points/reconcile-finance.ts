@@ -8,6 +8,7 @@ export async function reconcileFinancePoints(event:RewardEvent):Promise<RewardOu
  const tx=await db.from("transactions").select("status,voided_at,completed_at,total_minor,customer_id,package_redemption,treatment_id,appointment_id,app_id").eq("id",event.transaction_id).eq("organization_id",event.organization_id).single();
  if(tx.error||!tx.data)throw new Error("FINANCE_TRANSACTION");
  const t=tx.data,key="finance:"+event.transaction_id;
+ if(t.app_id?.startsWith("product-sale-"))return {state:"done",code:"STANDALONE_RETAIL_EXCLUDED"};
  if(t.status!==event.desired_status)return {state:"pending",code:"STALE_EVENT"};
  if(event.desired_status==="VOIDED"){
   if(!t.voided_at)return {state:"review",code:"VOID_EVIDENCE_MISSING"};

@@ -15,8 +15,9 @@ export async function reconcileFinancePurchase(organizationId:string,transaction
 export async function reconcileFinanceEvent(event:RewardEvent):Promise<RewardOutcome>{
  const db=createBeautyOsFinanceClient();
  if(!db)throw new Error("FINANCE_CONFIG");
- const tx=await db.from("transactions").select("status,voided_at,completed_at,total_minor").eq("id",event.transaction_id).eq("organization_id",event.organization_id).single();
+ const tx=await db.from("transactions").select("status,voided_at,completed_at,total_minor,app_id").eq("id",event.transaction_id).eq("organization_id",event.organization_id).single();
  if(tx.error||!tx.data)throw new Error("FINANCE_TRANSACTION");
+ if(tx.data.app_id?.startsWith("product-sale-"))return {state:"done",code:"STANDALONE_RETAIL_EXCLUDED"};
  if(tx.data.status!==event.desired_status)return {state:"pending",code:"STALE_EVENT"};
  if(event.desired_status==="COMPLETED"){
   if(tx.data.voided_at||!tx.data.completed_at)return {state:"review",code:"INVALID_SETTLEMENT"};
