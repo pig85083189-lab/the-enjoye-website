@@ -22,7 +22,11 @@ const v=d[k]??"";if(typeof v!=="string"||(v!==""&&!/^62bd49b6-a4c3-4da1-b53e-474
 const startsAt=d.startsAt??"",endsAt=d.endsAt??"",sortOrder=d.sortOrder??0;
 const validDate=(v:unknown)=>typeof v==="string"&&(v===""||(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"+08:00"))));
 if(!validDate(startsAt)||!validDate(endsAt)||(startsAt&&endsAt&&startsAt>=endsAt)||!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return reply({error:"活動時間或排序格式錯誤"},400);
-Object.assign(draft,media,{startsAt,endsAt,sortOrder});
+const eligibility=d.eligibility??"manual",maxEntries=d.maxEntries??1,prizePool=d.prizePool??[];
+if(!["manual","all_members","purchase_verified"].includes(eligibility)||!Number.isInteger(maxEntries)||maxEntries<1||maxEntries>100||!Array.isArray(prizePool)||prizePool.length>50)return reply({error:"參加資格或獎池格式錯誤"},400);
+const pool=[];
+for(const p of prizePool){if(!p||typeof p.name!=="string"||!p.name.trim()||p.name.length>120||!Number.isInteger(p.weight)||p.weight<1||p.weight>100000||!Number.isInteger(p.stock)||p.stock<0||p.stock>100000)return reply({error:"獎項名稱、權重或庫存格式錯誤"},400);pool.push({name:p.name.trim(),weight:p.weight,stock:p.stock});}
+Object.assign(draft,media,{startsAt,endsAt,sortOrder,eligibility,maxEntries,prizePool:pool});
 const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
 const values={title:draft.title,draft,updated_at:new Date().toISOString()};
 if(x.id==null){const r=await db.from("special_activity_designs").insert({...values,organization_id:org}).select("id,title,draft,status,updated_at").single();return r.error?reply({error:"儲存失敗"},503):reply({activity:r.data});}
