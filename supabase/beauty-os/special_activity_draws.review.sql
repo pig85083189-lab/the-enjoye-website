@@ -176,4 +176,6 @@ begin
 end;
 $activity$;
 revoke all on function public.special_activity_enable_draw_review(uuid,uuid,timestamptz) from public,anon,authenticated,service_role;
+-- The invoker trigger must be able to inspect inventory during existing staff updates.
+grant select on public.special_activity_prize_inventory to service_role;
 commit;
