@@ -21,6 +21,13 @@ export async function GET(req: NextRequest) {
       const result = await db.rpc("member_broadcast_settle", { p_org: memberBroadcastOrg });
       return result.error ? broadcastReply({ error: "PROCESSING_UNAVAILABLE" }, 503) : broadcastReply({ status: "disabled" });
     }
+    // Care enqueue failures must not stop the existing broadcast queue.
+    if (process.env.MEMBER_CARE_AUTOMATION_ENABLED === "true") {
+      try {
+        const care = await db.rpc("member_care_enqueue", { p_org: memberBroadcastOrg });
+        if (care.error) console.error("Member care enqueue unavailable");
+      } catch { console.error("Member care enqueue unavailable"); }
+    }
     const outcomes = await processMemberBroadcast(db, null);
     return broadcastReply({ processed: outcomes.length });
   } catch {
