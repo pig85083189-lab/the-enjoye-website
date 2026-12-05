@@ -180,6 +180,43 @@ try {
   assert.equal((await a.query("select special_activity_checkout_adjust($1,$2,$3) outcome",[org,course,courseA])).rows[0].outcome,"revoked");
   assert.equal((await reserve(b,courseB,replacement)).rows[0].version,replacement);
   console.log("PASS course bag snapshot: competing versions share capacity, retries keep the purchased version, and void releases only after revocation");
+  // Remove only previous fixtures in the disposable database. The new
+  // implementation deliberately refuses to silently convert legacy orders.
+  await a.query("delete from course_bag_order_snapshots");
+  await a.query(await readFile(new URL("../supabase/migrations/20261205200000_course_bag_unit_ledger.sql",import.meta.url),"utf8"));
+  await a.query("update special_activity_designs set published_design=jsonb_build_object('drawEnabled',true) where id=$1",[course]);
+  const livePrize=randomUUID();
+  await a.query("insert into special_activity_prize_inventory(id,activity_id,name,weight,initial_stock,remaining) values($1,$2,'course fixture prize',1,2,2)",[livePrize,course]);
+  await a.query("update course_bag_release_versions set capacity=2,prize_pool_snapshot=$1 where id=$2",[JSON.stringify([{id:livePrize,weight:1}]),release]);
+  const courseC=await fixtureSale(randomUUID(),"6"), courseD=await fixtureSale(randomUUID(),"7");
+  await a.query("update transactions set total_minor=1000 where id=$1",[courseC]);
+  await a.query("update transaction_items set quantity=2,line_total_minor=1000 where transaction_id=$1",[courseC]);
+  const recordUnits=(db,id)=>db.query("select course_bag_record_paid_units($1,$2) n",[id,release]);
+  await a.query("begin");
+  assert.equal((await recordUnits(a,courseC)).rows[0].n,2);
+  const competingUnits=recordUnits(b,courseD).catch(error=>error);
+  await assertBlocked();
+  await a.query("commit");
+  assert.match((await competingUnits).message,/course_bag_sold_out/);
+  assert.equal((await recordUnits(b,courseC)).rows[0].n,2);
+  const positions=(await a.query("select position,u.customer_id,(draw_deadline=t.completed_at+interval '720 hours') exact_deadline from course_bag_units u join transactions t on t.id=u.transaction_id where transaction_id=$1 order by position",[courseC])).rows;
+  assert.deepEqual(positions.map(u=>[u.position,u.exact_deadline]),[[1,true],[2,true]]);
+  const drawUnit=(db,position,who,key)=>db.query("select (course_bag_draw_unit($1,$2,$3,$4)).prize_id prize",[courseC,position,who,key]);
+  const unitKey=randomUUID(), owner=positions[0].customer_id;
+  await assert.rejects(drawUnit(a,1,randomUUID(),unitKey),/course_bag_not_found/);
+  const unitDraws=await Promise.all([drawUnit(a,1,owner,unitKey),drawUnit(b,1,owner,unitKey)]);
+  assert.deepEqual(unitDraws.map(r=>r.rows[0].prize),[livePrize,livePrize]);
+  assert.equal((await a.query("select remaining from special_activity_prize_inventory where id=$1",[livePrize])).rows[0].remaining,1);
+  const redeemUnit=db=>db.query("select course_bag_redeem_unit($1,1,$2,'fixture manager') ok",[courseC,owner]);
+  assert.equal((await Promise.all([redeemUnit(a),redeemUnit(b)])).filter(r=>r.rows[0].ok).length,1);
+  await assert.rejects(a.query("select course_bag_revoke_voided_units($1)",[courseC]),/course_bag_refund_unconfirmed/);
+  await a.query("update transactions set status='VOIDED',voided_at=clock_timestamp() where id=$1",[courseC]);
+  assert.equal((await a.query("select course_bag_revoke_voided_units($1) n",[courseC])).rows[0].n,1);
+  assert.equal((await a.query("select course_bag_revoke_voided_units($1) n",[courseC])).rows[0].n,0);
+  assert.equal((await recordUnits(b,courseD)).rows[0].n,1);
+  assert.equal((await a.query("select count(*)::integer n from course_bag_units where transaction_id=$1 and drawn_at is not null",[courseC])).rows[0].n,1);
+  console.log("PASS course bag units: multi-unit receipt, exact deadlines, concurrent last capacity, cross-member denial, idempotent draw, one redemption and refund release of undrawn units");
+
   console.log("PASS checkout qualification: actual connection contention, settled-event dedupe, AND/OR, cumulative awards, cap, pinned version, unpaid rejection, void rollback and used-prize review");
   console.log("PASS overlapping version saves reject stale writes; previous rule, draw and entitlement retained");
   console.log("PASS actual concurrent PostgreSQL sessions: entitlement replay, accumulation and limits, final-stock contention, sold-out rollback, draw replay, one-time redemption, org scoping, privileges");
