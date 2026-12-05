@@ -116,6 +116,7 @@ try {
     "migrations/20261205220000_course_bag_atomic_unit_checkout.sql",
     "migrations/20261205230000_course_bag_member_awards.sql",
     "migrations/20261206000000_course_bag_release_candidate.sql",
+    "migrations/20261206010000_course_bag_checkout_reservations.sql",
   ]) await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
   const courseOrg="62bd49b6-a4c3-4da1-b53e-4746923685f1";
   const course="1f394965-143c-4c0d-a24c-74ba09ecd90b", bag="5f915847-d724-44b9-b07e-06f94b1ef813";
@@ -188,6 +189,37 @@ try {
   assert.equal((await readRights(a,customer)).records[0].courses[0].name,"fixture course");
   await assert.rejects(draw(b,member),/course_bag_ineligible/);
   assert.equal((await a.query("select has_function_privilege('authenticated','course_bag_member_paid_draw(uuid,uuid)','execute') ok")).rows[0].ok,false);
+  const awardCourse=(await readRights(a,customer)).records[0].courses[0].id;
+  const [checkout,draft,line,nextCheckout,nextDraft,nextLine]=Array.from({length:6},randomUUID);
+  const hold=(db,ids,who=customer,course=awardCourse,stacked=false,original=2000)=>db.query(
+    "select course_bag_hold_checkout_line($1,$2,$3,$4,$5,$6,1,$7,'fixture staff',$8) price",
+    [...ids,course,who,receipt2,original,stacked]).then(r=>r.rows[0].price);
+  await assert.rejects(hold(a,[checkout,draft,line],member),/course_bag_award_unavailable/);
+  await assert.rejects(hold(a,[checkout,draft,line],customer,randomUUID()),/course_bag_course_ineligible/);
+  await assert.rejects(hold(a,[checkout,draft,line],customer,awardCourse,true),/course_bag_checkout_invalid/);
+  await assert.rejects(hold(a,[checkout,draft,line],customer,awardCourse,false,1100),/course_bag_course_ineligible/);
+  await a.query("begin");
+  assert.equal(await hold(a,[checkout,draft,line]),1140);
+  const racingHold=hold(b,[nextCheckout,nextDraft,nextLine]).catch(error=>error);
+  blocked=false;
+  for(let i=0;i<50;i++){
+    const lock=await a.query("select wait_event_type from pg_stat_activity where pid=$1",[b.processID]);
+    if(lock.rows[0]?.wait_event_type==="Lock"){blocked=true;break;}
+    await delay(20);
+  }
+  assert.equal(blocked,true);
+  await a.query("commit");
+  assert.equal((await racingHold).code,"23505");
+  assert.equal(await hold(b,[checkout,draft,line]),1140);
+  await b.query("select course_bag_hold_unknown_payment($1)",[checkout]);
+  await a.query("select course_bag_hold_unknown_payment($1)",[checkout]);
+  await assert.rejects(hold(b,[nextCheckout,nextDraft,nextLine]),{code:"23505"});
+  const held=(await b.query("select state from course_bag_checkout_reservations where checkout_id=$1",[checkout])).rows[0];
+  assert.equal(held.state,"payment_unknown");
+  assert.equal((await b.query("select count(*)::int n from course_bag_checkout_observations where checkout_id=$1",[checkout])).rows[0].n,2);
+  assert.equal((await b.query("select redeemed_at from course_bag_units where transaction_id=$1 and position=1",[receipt2])).rows[0].redeemed_at,null);
+  assert.deepEqual((await b.query("select has_function_privilege('service_role','course_bag_hold_unknown_payment(uuid)','execute') service_call,has_table_privilege('authenticated','course_bag_checkout_reservations','select') member_read")).rows[0],{service_call:false,member_read:false});
+  console.log("PASS reservation foundation: ownership, locked course and price, no stacking, concurrent exclusion, replay and unknown-payment retention");
   await a.query("select void_standalone_product_checkout($1,$2,'manager','fixture refund',1000)",[courseOrg,receipt2]);
   await a.query("select void_standalone_product_checkout($1,$2,'manager','fixture retry',1000)",[courseOrg,receipt2]);
   const states=(await a.query("select position,drawn_at is not null drawn,refunded_at is not null refunded from course_bag_units where transaction_id=$1 order by position",[receipt2])).rows;
