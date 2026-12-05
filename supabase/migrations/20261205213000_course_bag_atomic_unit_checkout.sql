@@ -191,7 +191,7 @@ CREATE OR REPLACE FUNCTION public.void_standalone_product_checkout(p_org uuid, p
  SECURITY DEFINER
  SET search_path TO ''
 AS $function$
-declare receipt public.transactions%rowtype; adjustment text;
+declare receipt public.transactions%rowtype; adjustment text; refunded_units integer;
 begin
   if nullif(btrim(p_actor), '') is null or nullif(btrim(p_reason), '') is null or length(p_reason) > 500
     or p_refunded_minor is null then raise exception 'Invalid retail reversal' using errcode = '22023'; end if;
@@ -214,7 +214,23 @@ begin
       raise exception 'course_bag_reversal_unconfirmed' using errcode = '23514';
     end if;
     -- Only undrawn units are returned; drawn awards remain for human review.
-    perform public.course_bag_revoke_voided_units(receipt.id);
+    refunded_units := public.course_bag_revoke_voided_units(receipt.id);
+    -- A mixed drawn/undrawn receipt is sent to review by the legacy auditor.
+    -- Remove only the refunded *unused* quantity from its aggregate rights,
+    -- retaining the drawn entitlement and its evidence for manual review.
+    if refunded_units > 0 and exists (
+      select 1 from public.special_activity_checkout_events ev
+      where ev.activity_id='1f394965-143c-4c0d-a24c-74ba09ecd90b'::uuid
+        and ev.transaction_id=receipt.id and ev.state='review'
+    ) then
+      update public.special_activity_entitlements e
+        set granted = e.granted-refunded_units
+        from public.special_activity_checkout_events ev
+        where ev.activity_id='1f394965-143c-4c0d-a24c-74ba09ecd90b'::uuid
+          and ev.transaction_id=receipt.id and ev.entitlement_id=e.id
+          and e.granted-refunded_units>=e.used;
+      if not found then raise exception 'course_bag_reversal_rights_mismatch'; end if;
+    end if;
   end if;
   return receipt.id;
 end;
