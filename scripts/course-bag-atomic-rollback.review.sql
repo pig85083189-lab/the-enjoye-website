@@ -56,7 +56,8 @@ begin
     then raise exception 'rejected_sale_created_a_grant'; end if;
 
   if public.void_standalone_product_checkout(o,receipt_a,'rollback-only','temporary refund',500) is distinct from receipt_a
-    or not exists(select 1 from public.special_activity_checkout_events where transaction_id=receipt_a and state='revoked')
+    then raise exception 'refund_receipt_mismatch'; end if;
+  if not exists(select 1 from public.special_activity_checkout_events where transaction_id=receipt_a and state='revoked')
     then raise exception 'reversal_must_revoke_undrawn_grant'; end if;
   receipt_b := public.settle_standalone_product_checkout(o,loc,y,'rollback-only',req_b,items,'CASH',500);
   if receipt_b = receipt_a or not exists(select 1 from public.course_bag_order_snapshots where transaction_id=receipt_b)
