@@ -119,11 +119,16 @@ export async function POST(request: Request) {
     .eq("app_id", body.locationId).eq("is_active", true).maybeSingle();
   if (location.error || !location.data) return reject("無法確認正式分店", 409);
 
-  const settlement = await db.rpc("settle_standalone_product_checkout", {
+  const includesCourseBag = items.some(line => line.productId === "5f915847-d724-44b9-b07e-06f94b1ef813");
+  if (includesCourseBag && items.length !== 1) return reject("課程自由福袋請單獨結帳", 400);
+  const settlement = await db.rpc(includesCourseBag ? "course_bag_atomic_unit_checkout" : "settle_standalone_product_checkout", {
     p_org: organization, p_location: location.data.id, p_customer: body.customerId,
     p_actor: staff.userId, p_request: body.requestId, p_items: items,
     p_method: body.method, p_received_minor: amount,
   });
+  if (includesCourseBag && settlement.error?.message === "course_bag_release_unavailable") {
+    return reply({ error: "課程自由福袋尚未開放販售", rolledBack: true }, 409);
+  }
   if (settlement.error?.code === "23514" || settlement.error?.code === "22023") {
     return reply({ error: "商品結帳已取消，請核對價格、商品庫存與會員狀態", rolledBack: true }, 409);
   }
