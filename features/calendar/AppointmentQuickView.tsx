@@ -296,7 +296,7 @@ export function AppointmentQuickView({
                   {bookedServices.map(service=>(
                     <div key={service.service_id} className="mt-2 text-[13px] text-text">
                       {service.name_snapshot}
-                      <p className="text-secondary-text">NT$ {service.price_minor/100} · {service.duration_minutes} 分鐘</p>
+                      <p className="text-secondary-text">NT$ {service.price_minor} · {service.duration_minutes} 分鐘</p>
                     </div>
                   ))}
                 </section>
