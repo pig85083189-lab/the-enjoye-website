@@ -98,6 +98,67 @@ try {
   assert.equal(await stock(),1);
   console.log("PASS isolated PostgreSQL: member history, standalone stock, competing connections, rollback, replay, whole refund and rejection of mixed checkout.");
 
+  // Course-bag integration uses the exact existing course migrations and
+  // receipt routines against disposable rows only.
+  await a.query(`
+    create schema extensions;
+    create extension pgcrypto with schema extensions;
+    create table public.member_line_customer_links(organization_id uuid,customer_id uuid,line_subject_hash text,verified_at timestamptz);
+    create table public.line_customer_bindings(organization_id text,customer_uuid uuid,line_user_id_hash text,status text,unbound_at timestamptz,blocked_at timestamptz);
+  `);
+  for(const file of [
+    "beauty-os/special_activity_designs.sql","beauty-os/special_activity_draws.review.sql",
+    "migrations/20261204213000_special_activity_operations.sql",
+    "migrations/20261204223000_special_activity_qualification_versions.sql",
+    "migrations/20261204230000_special_activity_checkout_grants.sql",
+    "migrations/20261205163000_course_bag_order_snapshots.sql",
+    "migrations/20261205200000_course_bag_unit_ledger.sql",
+    "migrations/20261205220000_course_bag_atomic_unit_checkout.sql",
+  ]) await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
+  const courseOrg="62bd49b6-a4c3-4da1-b53e-4746923685f1";
+  const course="1f394965-143c-4c0d-a24c-74ba09ecd90b", bag="5f915847-d724-44b9-b07e-06f94b1ef813";
+  const [courseLoc,customer,release,prize,request]=Array.from({length:5},randomUUID);
+  await a.query("insert into organizations values ($1)",[courseOrg]);
+  await a.query("insert into locations values ($1,$2,true)",[courseLoc,courseOrg]);
+  await a.query("insert into customers values ($1,$2,'ACTIVE')",[customer,courseOrg]);
+  await a.query("insert into member_line_customer_links values($1,$2,$3,clock_timestamp())",[courseOrg,customer,"a".repeat(64)]);
+  await a.query("insert into products values($1,$2,'course fixture',500,'TWD',true,false)",[bag,courseOrg]);
+  await a.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'course fixture','published',jsonb_build_object('drawEnabled',true))",[course,courseOrg]);
+  const buy=(db,key,n)=>db.query("select course_bag_atomic_unit_checkout($1,$2,$3,'staff',$4,$5,'CASH',$6) as id",
+    [courseOrg,courseLoc,customer,key,JSON.stringify([{productId:bag,quantity:n}]),500*n]).then(r=>r.rows[0].id);
+  await assert.rejects(buy(a,request,2),/course_bag_release_unavailable/);
+  await a.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,2,'fixture','{}')",[course]);
+  await a.query("insert into special_activity_prize_inventory(id,activity_id,name,weight,initial_stock,remaining) values($1,$2,'course prize',1,2,2)",[prize,course]);
+  await a.query("insert into course_bag_release_versions values($1,$2,2,'fixture','fixture',$3,2)",[release,course,JSON.stringify([{id:prize,weight:1}])]);
+  await assert.rejects(a.query("select settle_standalone_product_checkout($1,$2,$3,'staff',$4,$5,'CASH',500)",
+    [courseOrg,courseLoc,customer,randomUUID(),JSON.stringify([{productId:bag,quantity:1}])]),/course_bag_reservation_required/);
+  await a.query("begin");
+  const receipt2=await buy(a,request,2);
+  const competitor=buy(b,randomUUID(),1).catch(error=>error);
+  let blocked=false;
+  for(let i=0;i<50;i++){
+    const r=await a.query("select wait_event_type from pg_stat_activity where pid=$1",[b.processID]);
+    if(r.rows[0]?.wait_event_type==="Lock"){blocked=true;break;}
+    await delay(20);
+  }
+  assert.equal(blocked,true);
+  await a.query("commit");
+  assert.match((await competitor).message,/course_bag_reservation_rejected/);
+  assert.equal(await buy(b,request,2),receipt2);
+  assert.equal((await a.query("select count(*)::int n from transactions where organization_id=$1",[courseOrg])).rows[0].n,1);
+  const units=(await a.query("select position,draw_deadline=t.completed_at+interval '720 hours' exact from course_bag_units u join transactions t on t.id=u.transaction_id where u.transaction_id=$1 order by position",[receipt2])).rows;
+  assert.deepEqual(units,[{position:1,exact:true},{position:2,exact:true}]);
+  await a.query("select course_bag_draw_unit($1,1,$2,$3)",[receipt2,customer,randomUUID()]);
+  await a.query("select void_standalone_product_checkout($1,$2,'manager','fixture refund',1000)",[courseOrg,receipt2]);
+  await a.query("select void_standalone_product_checkout($1,$2,'manager','fixture retry',1000)",[courseOrg,receipt2]);
+  const states=(await a.query("select position,drawn_at is not null drawn,refunded_at is not null refunded from course_bag_units where transaction_id=$1 order by position",[receipt2])).rows;
+  assert.deepEqual(states,[{position:1,drawn:true,refunded:false},{position:2,drawn:false,refunded:true}]);
+  assert.deepEqual((await a.query("select position from course_bag_refund_reviews where transaction_id=$1",[receipt2])).rows,[{position:1}]);
+  assert.ok(await buy(b,randomUUID(),1));
+  const regressed=await settle(b,randomUUID(),untracked);
+  assert.ok(regressed.rows[0].id);
+  console.log("PASS course bag atomic retail: no release, legacy bypass rejection, two-bag proof, concurrent capacity, replay, rollback, drawn refund review, capacity return and ordinary retail");
+
 } finally {
   await Promise.allSettled([a?.end(),b?.end()]);
   await admin.query("drop database if exists " + database + " with (force)");
