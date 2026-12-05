@@ -65,6 +65,7 @@ interface AppointmentQuickViewProps {
   locationName?: string;
   readOnly?: boolean;
   allowRemoteCancel?: boolean;
+  allowRemoteEdit?: boolean;
   useTaipeiTime?: boolean;
   treatmentRemoteReadPilot?: boolean;
   commerceRemoteReadPilot?: boolean;
@@ -81,6 +82,7 @@ export function AppointmentQuickView({
   locationName,
   readOnly = false,
   allowRemoteCancel = false,
+  allowRemoteEdit = false,
   useTaipeiTime = false,
   treatmentRemoteReadPilot = false,
   commerceRemoteReadPilot = false,
@@ -128,7 +130,7 @@ export function AppointmentQuickView({
     allowRemoteCancel,
     status: item.status,
   });
-  const canEdit = actions.canEdit;
+
   const canCancel = actions.canCancel;
   const membership = item.membership ?? customer?.membership ?? "regular";
   const display = formatCalendarAppointmentDisplay(
@@ -146,6 +148,9 @@ export function AppointmentQuickView({
     return ()=>controller.abort();
   },[item.id]);
   const bookedServices=addonState?.id===item.id?addonState.services:[];
+  const canRemoteEdit = readOnly && allowRemoteEdit && bookedServices.length > 0
+    && ["BOOKED", "CONFIRMED", "ARRIVED"].includes(item.status);
+  const canEdit = actions.canEdit || canRemoteEdit;
   const addons=addonState?.id===item.id?addonState.rows:[];
   const infoRows = [
     {
@@ -363,12 +368,12 @@ export function AppointmentQuickView({
         </div>
 
         <div className="shrink-0 space-y-1.5 px-5 pt-1.5 pb-5">
-          {readOnly && allowRemoteCancel ? (
+          {readOnly && allowRemoteCancel && !canRemoteEdit ? (
             <p className="rounded-2xl bg-[#FAF7F5] px-3.5 py-2.5 text-center text-[12px] text-secondary-text">
               遠端預約目前僅能取消
             </p>
           ) : null}
-          {readOnly && !allowRemoteCancel ? (
+          {readOnly && !allowRemoteCancel && !canRemoteEdit ? (
             <p className="rounded-2xl bg-[#FAF7F5] px-3.5 py-2.5 text-center text-[12px] text-secondary-text">
               行事曆遠端讀取試點為唯讀
             </p>

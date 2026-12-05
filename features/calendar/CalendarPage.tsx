@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { OnsiteServiceAdjustment } from "@/features/calendar/OnsiteServiceAdjustment";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import {
@@ -790,6 +791,7 @@ export function CalendarPage({
             }
             readOnly={calendarRemoteReadPilot}
             allowRemoteCancel={allowRemoteCancel}
+            allowRemoteEdit={createSurface.remoteCreate}
             useTaipeiTime={calendarRemoteReadPilot}
             treatmentRemoteReadPilot={treatmentRemoteReadPilot}
             commerceRemoteReadPilot={commerceRemoteReadPilot}
@@ -797,7 +799,7 @@ export function CalendarPage({
             paidAppointmentIds={paidAppointmentIds}
             onClose={() => setSelectedId(null)}
             onEdit={() => {
-              if (calendarRemoteReadPilot) return;
+              if (calendarRemoteReadPilot && !createSurface.remoteCreate) return;
               setEditing(true);
             }}
             onRequestCancel={() => {
@@ -818,6 +820,13 @@ export function CalendarPage({
           />
         ) : null}
       </div>
+
+      {createSurface.remoteCreate && editing && selected ? (
+        <RemoteAppointmentServiceEditor
+          item={selected}
+          onClose={() => setEditing(false)}
+        />
+      ) : null}
 
       {((createSurface.remoteCreate && creating) ||
         (createSurface.localCreate && (creating || editing))) ? (
@@ -865,6 +874,7 @@ export function CalendarPage({
             }
             readOnly={calendarRemoteReadPilot}
             allowRemoteCancel={allowRemoteCancel}
+            allowRemoteEdit={createSurface.remoteCreate}
             useTaipeiTime={calendarRemoteReadPilot}
             treatmentRemoteReadPilot={treatmentRemoteReadPilot}
             commerceRemoteReadPilot={commerceRemoteReadPilot}
@@ -872,7 +882,7 @@ export function CalendarPage({
             paidAppointmentIds={paidAppointmentIds}
             onClose={() => setSelectedId(null)}
             onEdit={() => {
-              if (calendarRemoteReadPilot) return;
+              if (calendarRemoteReadPilot && !createSurface.remoteCreate) return;
               setEditing(true);
             }}
             onRequestCancel={() => {
@@ -909,6 +919,7 @@ export function CalendarPage({
                 startAt: cancelItem.startAt,
               });
               setCancelTarget(null);
+              setSelectedId(null);
               return;
             }
             if (!cancelSurface.localCancel) {
@@ -1021,6 +1032,30 @@ function StaffWorkloadFilter({
           </button>
         );
       })}
+    </div>
+  );
+}
+
+function RemoteAppointmentServiceEditor({
+  item,
+  onClose,
+}: {
+  item: ScheduleAppointment;
+  onClose: () => void;
+}) {
+  const dialogRef = useDialogA11y(onClose);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-text/30 sm:items-center"
+      role="dialog" aria-modal="true" aria-label="編輯預約">
+      <button type="button" className="absolute inset-0" aria-label="關閉" onClick={onClose} />
+      <Card ref={dialogRef} padding="lg" className="relative z-10 max-h-[90vh] w-full max-w-lg overflow-y-auto">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-text">編輯預約</h2>
+          <Button variant="outline" onClick={onClose}>關閉</Button>
+        </div>
+        <OnsiteServiceAdjustment key={item.id} appointmentId={item.id} inEditor />
+      </Card>
     </div>
   );
 }

@@ -20,7 +20,7 @@ async function handle(request:Request,write:boolean){
  const ap=a.data;
  const loc=await db.from("locations").select("app_id").eq("organization_id",oid).eq("id",ap.location_id).eq("is_active",true).maybeSingle();
  if(loc.error||!loc.data||!m.locationIds.includes(loc.data.app_id)||(!["OWNER","MANAGER","ADMIN"].includes(m.role)&&!(m.role==="STAFF"&&ap.staff_id===m.userId)))return reply({error:"SCOPE_DENIED"},403);
- const booked=await db.from("booking_appointment_services").select("service_id")
+ const booked=await db.from("booking_appointment_services").select("service_id,price_minor,duration_minutes,name_snapshot")
   .eq("appointment_id",ap.id).order("position").limit(13);
  const missingTable=booked.error?.code==="42P01"||booked.error?.code==="PGRST205";
  if((booked.error&&!missingTable)||(booked.data?.length??0)>12)
@@ -49,7 +49,7 @@ async function handle(request:Request,write:boolean){
  db.from("checkout_drafts").select("id").eq("appointment_id",ap.id).limit(1),
  db.from("treatments").select("id").eq("appointment_id",ap.id).limit(1)]);
  if([q,services,addons,assigned,eligible,current,history,drafts,treatments].some(r=>r.error||!r.data||r.data.length>500)||current.data!.length>20)return reply({error:"READ_FAILED"},503);
- return reply({appointment:ap,serviceIds:bookedServiceIds.length?bookedServiceIds:[ap.service_id],multiEnabled:!missingTable,editable:["BOOKED","CONFIRMED","ARRIVED","IN_SERVICE","COMPLETED"].includes(ap.status)&&!drafts.data!.length,mainEditable:["BOOKED","CONFIRMED","ARRIVED"].includes(ap.status)&&!treatments.data!.length,services:services.data!.filter(s=>q.data!.some(x=>x.service_id===s.id)),addons:addons.data!.filter(a=>assigned.data!.some(x=>x.addon_id===a.id)).map(a=>({...a,serviceIds:eligible.data!.filter(x=>x.addon_id===a.id).map(x=>x.service_id)})),current:current.data,original:history.data![0]?.before_snapshot??null});
+ return reply({appointment:ap,serviceIds:bookedServiceIds.length?bookedServiceIds:[ap.service_id],multiEnabled:!missingTable,serviceSnapshots:booked.data??[],editable:["BOOKED","CONFIRMED","ARRIVED","IN_SERVICE","COMPLETED"].includes(ap.status)&&!drafts.data!.length,mainEditable:["BOOKED","CONFIRMED","ARRIVED"].includes(ap.status)&&!treatments.data!.length,services:services.data!.filter(s=>q.data!.some(x=>x.service_id===s.id)),addons:addons.data!.filter(a=>assigned.data!.some(x=>x.addon_id===a.id)).map(a=>({...a,serviceIds:eligible.data!.filter(x=>x.addon_id===a.id).map(x=>x.service_id)})),current:current.data,original:history.data![0]?.before_snapshot??null});
 }
 export async function GET(request:Request){return handle(request,false)}
 export async function POST(request:Request){return handle(request,true)}
