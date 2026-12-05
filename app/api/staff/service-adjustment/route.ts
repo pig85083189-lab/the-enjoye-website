@@ -20,6 +20,14 @@ async function handle(request:Request,write:boolean){
  const ap=a.data;
  const loc=await db.from("locations").select("app_id").eq("organization_id",oid).eq("id",ap.location_id).eq("is_active",true).maybeSingle();
  if(loc.error||!loc.data||!m.locationIds.includes(loc.data.app_id)||(!["OWNER","MANAGER","ADMIN"].includes(m.role)&&!(m.role==="STAFF"&&ap.staff_id===m.userId)))return reply({error:"SCOPE_DENIED"},403);
+ // The legacy adjustment RPC can only rewrite one main course. Keep the
+ // multi-course snapshots intact until adjustment can write them atomically.
+ const booked=await db.from("booking_appointment_services").select("position")
+  .eq("appointment_id",ap.id).limit(1);
+ if(booked.error&&booked.error.code!=="42P01"&&booked.error.code!=="PGRST205")
+  return reply({error:"READ_FAILED"},503);
+ if(booked.data?.length)
+  return reply({error:"MULTI_SERVICE_ADJUSTMENT_UNAVAILABLE"},409);
  if(write){
  if(typeof b.serviceId!=="string"||!uuid.test(b.serviceId)||typeof b.requestId!=="string"||!uuid.test(b.requestId)||typeof b.version!=="string"||b.version.length>64||!Number.isFinite(Date.parse(b.version))||!Array.isArray(b.addonIds)||b.addonIds.length>20||b.addonIds.some((x:unknown)=>typeof x!=="string"||!uuid.test(x))||new Set(b.addonIds.map((x:string)=>x.toLowerCase())).size!==b.addonIds.length||typeof b.reason!=="string"||b.reason.length>500)return reply({error:"INVALID_INPUT"},400);
  const r=await db.rpc("booking_adjust_before_service",{p_org:oid,p_appointment:ap.id,p_actor:m.userId,p_version:b.version,p_request:b.requestId,p_service:b.serviceId,p_addons:b.addonIds,p_reason:b.reason});
