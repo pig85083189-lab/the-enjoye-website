@@ -144,6 +144,42 @@ try {
   assert.equal(actual.review,1);
   assert.equal(actual.revoked,1);
   assert.equal(actual.recentReviews[0].transaction_id,secondSale);
+  // Use a disposable database, including for the production-shaped UUIDs.
+  await a.query("alter table transaction_items add column quantity integer, add column unit_price_minor bigint, add column line_total_minor bigint");
+  await a.query(await readFile(new URL("../supabase/migrations/20261205163000_course_bag_order_snapshots.sql",import.meta.url),"utf8"));
+  const course="1f394965-143c-4c0d-a24c-74ba09ecd90b";
+  const bag="5f915847-d724-44b9-b07e-06f94b1ef813";
+  await a.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'course fixture','published',$3)",[course,org,{drawEnabled:false}]);
+  const courseRule={...config,checkoutActive:true,conditions:[{kind:"product",value:bag}]};
+  await a.query("select special_activity_qualification_save($1,$2,0,'manager',$3)",[org,course,courseRule]);
+  const release=randomUUID(), replacement=randomUUID();
+  for(const [id,terms] of [[release,"fixture terms A"],[replacement,"fixture terms B"]]){
+    await a.query("insert into course_bag_release_versions values($1,$2,1,$3,$3,'[]'::jsonb,1)",[id,course,terms]);
+  }
+  const fixtureSale=async(who,digit)=>{
+    const id=randomUUID();
+    await a.query("insert into customers(id,organization_id,full_name) values($1,$2,'Course fixture')",[who,org]);
+    await a.query("insert into member_line_customer_links values($1,$2,$3,clock_timestamp())",[org,who,digit.repeat(64)]);
+    await a.query("insert into transactions values($1,$2,$3,'COMPLETED',clock_timestamp(),null,'TWD',500)",[id,org,who]);
+    await a.query("insert into transaction_items values($1,$2,'PRODUCT',$3,1,500,500)",[org,id,bag]);
+    assert.equal((await a.query("select special_activity_checkout_apply($1,$2,$3) outcome",[org,course,id])).rows[0].outcome,"granted");
+    return id;
+  };
+  const courseA=await fixtureSale(randomUUID(),"8"), courseB=await fixtureSale(randomUUID(),"9");
+  const reserve=(db,receipt,version)=>db.query("select reserve_course_bag_order_snapshot($1,$2) as version",[receipt,version]);
+  await a.query("begin");
+  assert.equal((await reserve(a,courseA,release)).rows[0].version,release);
+  const courseContender=reserve(b,courseB,replacement).catch(error=>error);
+  await assertBlocked();
+  await a.query("commit");
+  assert.match((await courseContender).message,/course_bag_sold_out/);
+  assert.equal((await reserve(a,courseA,release)).rows[0].version,release);
+  await assert.rejects(reserve(a,courseA,replacement),/course_bag_order_version_conflict/);
+  await a.query("update transactions set status='VOIDED',voided_at=clock_timestamp() where id=$1",[courseA]);
+  await assert.rejects(reserve(b,courseB,replacement),/course_bag_sold_out/);
+  assert.equal((await a.query("select special_activity_checkout_adjust($1,$2,$3) outcome",[org,course,courseA])).rows[0].outcome,"revoked");
+  assert.equal((await reserve(b,courseB,replacement)).rows[0].version,replacement);
+  console.log("PASS course bag snapshot: competing versions share capacity, retries keep the purchased version, and void releases only after revocation");
   console.log("PASS checkout qualification: actual connection contention, settled-event dedupe, AND/OR, cumulative awards, cap, pinned version, unpaid rejection, void rollback and used-prize review");
   console.log("PASS overlapping version saves reject stale writes; previous rule, draw and entitlement retained");
   console.log("PASS actual concurrent PostgreSQL sessions: entitlement replay, accumulation and limits, final-stock contention, sold-out rollback, draw replay, one-time redemption, org scoping, privileges");
