@@ -18,5 +18,11 @@ export async function GET(request:Request){
  if(!["OWNER","MANAGER","ADMIN"].includes(m.role)&&a.data.staff_id!==m.userId)return reply({error:"SCOPE_DENIED"},403);
  const rows=await db.from("booking_appointment_addons").select("addon_id,name_snapshot,price_twd,duration_minutes").eq("appointment_id",a.data.id).limit(21);
  if(rows.error||!rows.data||rows.data.length>20)return reply({error:"ADDONS_UNAVAILABLE"},503);
- return reply({addons:rows.data});
+ const services=await db.from("booking_appointment_services")
+  .select("service_id,name_snapshot,price_minor,duration_minutes")
+  .eq("appointment_id",a.data.id).order("position").limit(13);
+ if(services.error&&services.error.code!=="PGRST205"&&services.error.code!=="42P01")
+  return reply({error:"SERVICES_UNAVAILABLE"},503);
+ if((services.data?.length??0)>12)return reply({error:"SERVICES_UNAVAILABLE"},503);
+ return reply({addons:rows.data,services:services.data??[]});
 }
