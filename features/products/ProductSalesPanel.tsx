@@ -9,7 +9,8 @@ import type { Product } from "@/lib/products/domain";
 const path = "/api/staff/products/receipts";
 const field = "min-h-10 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm";
 const methods = { CASH: "現金", CARD: "刷卡", TRANSFER: "轉帳", OTHER: "其他" };
-type Member = { id: string; name: string };
+type Member = { id: string; name: string; phoneHint: string; lineStatus: string };
+const memberLabel = (m: Member) => `${m.name} · ${m.phoneHint ? "手機末碼 "+m.phoneHint : "未留電話"} · ${m.lineStatus === "verified" ? "LINE 已驗證" : m.lineStatus === "unverified" ? "LINE 未驗證" : "LINE 待確認"} · ${m.id.slice(-6)}`;
 type Receipt = {
   id: string; transaction_number: string; status: string; completed_at: string;
   total_minor: number; standalone: boolean;
@@ -91,7 +92,7 @@ export function ProductSalesPanel({
       setMatches([]);
       const data = await request<{ members: Member[] }>({ organizationId, memberQuery: query.trim() });
       setMatches(data.members);
-      setNotice(data.members.length ? "" : "找不到符合姓名的正式會員。");
+      setNotice(data.members.length ? "" : "找不到符合姓名或電話的正式會員。");
     });
   }
 
@@ -160,7 +161,7 @@ export function ProductSalesPanel({
     <details className="space-y-4">
       <summary className="cursor-pointer font-semibold text-text">商品結帳與會員購買紀錄</summary>
       <form onSubmit={search} className="flex flex-wrap items-end gap-2">
-        <label className="min-w-40 flex-1 text-sm">會員姓名
+        <label className="min-w-40 flex-1 text-sm">會員姓名或手機號碼
           <input className={field} value={query} maxLength={60} onChange={event => setQuery(event.target.value)}
             disabled={busy || Boolean(pending)}/>
         </label>
@@ -169,11 +170,11 @@ export function ProductSalesPanel({
       {matches.length > 0 && <ul className="flex flex-wrap gap-2">
         {matches.map(candidate => <li key={candidate.id}>
           <Button type="button" variant="secondary" disabled={busy || Boolean(pending)}
-            onClick={() => choose(candidate)}>{candidate.name} · {candidate.id.slice(-6)}</Button>
+            onClick={() => choose(candidate)}>{memberLabel(candidate)}</Button>
         </li>)}
       </ul>}
       {member && <>
-        <div className="text-sm font-medium">目前會員 {member.name} · {member.id.slice(-6)}</div>
+        <div className="text-sm font-medium">目前會員 {memberLabel(member)}</div>
         <form onSubmit={pay} className="space-y-3 rounded-xl border border-border p-3">
           <h3 className="font-semibold">商品單獨結帳</h3>
           <fieldset disabled={busy || Boolean(pending)} className="space-y-2">
@@ -212,7 +213,7 @@ export function ProductSalesPanel({
             </label>
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)}/>
-              已確認實收 {formatTwd(total)}
+              已確認會員 {memberLabel(member)}，實收 {formatTwd(total)}
             </label>
           </fieldset>
           <Button type="submit" disabled={busy || !locationId || (!pending && (!confirmed || !lines.length))}>
