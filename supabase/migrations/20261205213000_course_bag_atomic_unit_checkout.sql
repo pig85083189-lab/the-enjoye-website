@@ -320,7 +320,7 @@ $$;
 CREATE OR REPLACE FUNCTION public.course_bag_redeem_unit(
   p_transaction uuid, p_position integer, p_customer uuid, p_staff text
 )
-returns boolean language plpgsql security definer set search_path = '' as $
+returns boolean language plpgsql security definer set search_path = '' as $redeem$
 begin
   if nullif(btrim(p_staff),'') is null then raise exception 'course_bag_invalid_request'; end if;
   perform 1 from public.special_activity_designs
@@ -335,7 +335,7 @@ begin
     and exists(select from public.transactions t where t.id=p_transaction and t.status='COMPLETED' and t.voided_at is null);
   return found;
 end;
-$;
+$redeem$;
 
 
 -- The old aggregate draw RPC must never consume the course-bag entitlements.
