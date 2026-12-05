@@ -1133,6 +1133,46 @@ function AppointmentEditor({
   const [error, setError] = useState("");
   const [allowOverride, setAllowOverride] = useState(false);
 
+  const [extraServices, setExtraServices] = useState<string[]>([]);
+  const [selectedAddons, setSelectedAddons] = useState<string[]>([]);
+  const multiRequest = useRef<string | null>(null);
+  const [catalog, setCatalog] = useState<{
+    scope: string;
+    serviceIds: string[];
+    addons: { id: string; name: string; price: number; minutes: number; allServices: boolean; serviceIds: string[] }[];
+  } | null>(null);
+  const catalogScope = `${loc}:${staffId}`;
+  const multiCreate = Boolean(remoteCreate && !walkInMode && !initial);
+  useEffect(() => {
+    if (!multiCreate || !staffId || !loc) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ locationId: loc, staffId });
+    void fetch(`/api/staff/multi-service-booking?${params}`, {
+      signal: controller.signal, cache: "no-store",
+    }).then(async response => {
+      if (!response.ok) return;
+      const result = await response.json();
+      if (!controller.signal.aborted) setCatalog({ ...result, scope: catalogScope });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [multiCreate, staffId, loc, catalogScope]);
+
+  const activeCatalog = catalog?.scope === catalogScope ? catalog : null;
+  const chosenServices = [serviceId, ...extraServices.filter(id => id !== serviceId)];
+  const eligibleAddons = activeCatalog?.addons.filter(addon =>
+    addon.allServices || addon.serviceIds.some(id => chosenServices.includes(id))) ?? [];
+  const chosenAddons = eligibleAddons.filter(addon => selectedAddons.includes(addon.id));
+  const hasMultipleItems = multiCreate && (extraServices.length > 0 || selectedAddons.length > 0);
+  const totalMinutes = services.filter(item => chosenServices.includes(item.id))
+    .reduce((sum, item) => sum + item.durationMinutes, 0)
+    + chosenAddons.reduce((sum, item) => sum + item.minutes, 0);
+  const totalPrice = services.filter(item => chosenServices.includes(item.id))
+    .reduce((sum, item) => sum + (item.priceMinor ?? 0), 0)
+    + chosenAddons.reduce((sum, item) => sum + item.price, 0);
+  const multiEnd = hasMultipleItems && totalMinutes > 0 && date && start
+    ? utcIsoToTaipeiLocal(appointmentWriteRangeFromTaipei(date, start, totalMinutes).endsAt).hm
+    : end;
+
   const filteredCustomers = filterAppointmentWriteCustomers(customers, query);
 
   const startAtIso = useMemo(
@@ -1247,7 +1287,29 @@ function AppointmentEditor({
       const durationMinutes =
         services.find((s) => s.id === serviceId)?.durationMinutes ??
         DEFAULT_SERVICE_DURATION_MINUTES;
+      if (hasMultipleItems && (!activeCatalog || chosenServices.some(id => !activeCatalog.serviceIds.includes(id))
+        || chosenAddons.length !== selectedAddons.length || totalMinutes > 480)) {
+        setError("請重新確認美容師可提供的課程及加購項目");
+        return;
+      }
       const result = await remoteSubmission.submit(async (appointmentId) => {
+        if (hasMultipleItems) {
+          multiRequest.current ??= crypto.randomUUID();
+          const response = await fetch("/api/staff/multi-service-booking", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              customerId, locationId: loc, serviceIds: chosenServices, staffId,
+              start: `${date}T${start}:00+08:00`, requestId: multiRequest.current,
+              addonIds: chosenAddons.map(addon => addon.id), customerNote, internalNote,
+            }),
+          });
+          if (!response.ok) {
+            if (response.status === 409) throw new Error("時段或服務條件不符，預約未完成");
+            throw new Error("無法確認多項服務預約結果");
+          }
+          return response.json();
+        }
         return submitCalendarRemoteAppointmentCreate({
           organizationId,
           locationId: loc,
@@ -1452,6 +1514,8 @@ function AppointmentEditor({
               value={serviceId}
               onChange={(e) => {
                 setServiceId(e.target.value);
+                setExtraServices(current => current.filter(id => id !== e.target.value));
+                setSelectedAddons([]);
                 applyDuration(e.target.value, start, date);
               }}
             >
@@ -1463,12 +1527,45 @@ function AppointmentEditor({
               ))}
             </select>
           </label>
+          {multiCreate && activeCatalog && (
+            <div className="space-y-2 text-sm">
+              <fieldset>
+                <legend>其他主課程</legend>
+                {services.filter(item => item.id !== serviceId && activeCatalog.serviceIds.includes(item.id)).map(item => (
+                  <label key={item.id} className="block">
+                    <input type="checkbox" checked={extraServices.includes(item.id)}
+                      disabled={!extraServices.includes(item.id) && extraServices.length >= 11}
+                      onChange={event => {
+                        setExtraServices(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id));
+                        setSelectedAddons([]);
+                      }} />
+                    {" "}{item.name} · {item.durationMinutes} 分 · NT$ {item.priceMinor}
+                  </label>
+                ))}
+              </fieldset>
+              {eligibleAddons.length > 0 && (
+                <fieldset>
+                  <legend>加購服務</legend>
+                  {eligibleAddons.map(item => (
+                    <label key={item.id} className="block">
+                      <input type="checkbox" checked={selectedAddons.includes(item.id)}
+                        disabled={!selectedAddons.includes(item.id) && selectedAddons.length >= 20}
+                        onChange={event => setSelectedAddons(current => event.target.checked
+                          ? [...current, item.id] : current.filter(id => id !== item.id))} />
+                      {" "}{item.name} · {item.minutes} 分 · NT$ {item.price}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+              {hasMultipleItems && <p>合計 NT$ {totalPrice} · {totalMinutes} 分鐘</p>}
+            </div>
+          )}
           <label className="block text-sm text-secondary-text">
             美容師
             <select
               className="mt-1 min-h-11 w-full rounded-2xl border border-border px-3"
               value={staffId}
-              onChange={(e) => setStaffId(e.target.value)}
+              onChange={(e) => { setStaffId(e.target.value); setExtraServices([]); setSelectedAddons([]); }}
             >
               {staff.map((s) => (
                 <option key={s.userId} value={s.userId}>
@@ -1526,7 +1623,7 @@ function AppointmentEditor({
                 type="time"
                 step={1800}
                 className="mt-1 min-h-11 w-full rounded-2xl border border-border px-2"
-                value={end}
+                value={multiEnd}
                 disabled={Boolean(remoteCreate)}
                 onChange={(e) => setEnd(e.target.value)}
               />

@@ -45,4 +45,21 @@ const details=await a.query('select service_id,price_minor from booking_appointm
 assert.deepEqual(details.rows.map(r=>[r.service_id,r.price_minor]),[[main1,'180000'],[main2,'200000']]);
 assert.equal((await a.query('select duration_minutes from appointments where id=$1',[booked])).rows[0].duration_minutes,120);
 console.log('PASS: two connection overlap, idempotent retry, service snapshots, add-on and full duration');
+await a.query(readFileSync(new URL('../supabase/booking/20261206052000_staff_multi_service_create.sql', import.meta.url),'utf8'));
+const staffCall = 'select staff_booking_submit_services_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) id';
+const staffArgs = [org, customer, loc, [main1, main2], 'staff', date+'T12:00:00+08:00',
+  randomUUID(), 'c'.repeat(64), [addon], 'staff', 'Customer note', 'Internal note'];
+const canExecute = await a.query("select has_function_privilege('authenticated', 'staff_booking_submit_services_v1(uuid,uuid,uuid,uuid[],text,timestamptz,uuid,text,uuid[],text,text,text)', 'EXECUTE') allowed");
+assert.equal(canExecute.rows[0].allowed, false);
+const unauthorized = [...staffArgs];
+unauthorized[9] = 'outsider';
+await assert.rejects(a.query(staffCall, unauthorized), { code: '42501' });
+const staffBooking = (await a.query(staffCall, staffArgs)).rows[0].id;
+assert.equal((await a.query(staffCall, staffArgs)).rows[0].id, staffBooking);
+const { rows: [saved] } = await a.query('select duration_minutes,customer_note,internal_note,created_by from appointments where id=$1', [staffBooking]);
+assert.deepEqual(saved, {duration_minutes:120, customer_note:'Customer note', internal_note:'Internal note', created_by:'staff'});
+assert.equal((await a.query('select count(*)::int n from booking_appointment_services where appointment_id=$1', [staffBooking])).rows[0].n, 2);
+assert.equal((await a.query('select count(*)::int n from booking_appointment_addons where appointment_id=$1', [staffBooking])).rows[0].n, 1);
+console.log('PASS: staff authorization, idempotency, notes, two courses, and one add-on');
+
 }finally{await a?.end();await b?.end();await admin.query('drop database if exists '+database);await admin.end();}})().catch(e=>{console.error(e);process.exitCode=1;});
