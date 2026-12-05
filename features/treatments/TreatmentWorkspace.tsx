@@ -7,6 +7,7 @@ import {
   TreatmentProgress,
 } from "@/components/treatments/AutoSaveIndicator";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { BookedTreatmentServices } from "@/features/treatments/BookedTreatmentServices";
 import { useLeaveGuard } from "@/features/treatments/LeaveGuard";
 import { TreatmentNavigation } from "@/features/treatments/TreatmentNavigation";
 import { ConsultationFields } from "@/features/treatments/steps/ConsultationFields";
@@ -526,6 +527,8 @@ export function TreatmentWorkspace({
           ) : null}
         </div>
       </div>
+
+      <BookedTreatmentServices appointmentId={appointment.id} />
 
       {quickBanner && !finished ? (
         <div className="mb-4 rounded-2xl bg-primary-light/50 px-4 py-3 text-sm text-text">
