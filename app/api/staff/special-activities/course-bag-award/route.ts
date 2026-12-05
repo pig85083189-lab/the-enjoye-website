@@ -36,8 +36,26 @@ export async function POST(request: Request) {
   if (ctx instanceof Response) return ctx;
   const raw = await request.text();
   if (raw.length > 5000) return reply({ error: "課程資料過大" }, 413);
-  let ids: unknown;
-  try { ids = JSON.parse(raw)?.courseIds; } catch { return reply({ error: "資料格式錯誤" }, 400); }
+  let input;
+  try { input = JSON.parse(raw); } catch { return reply({ error: "資料格式錯誤" }, 400); }
+  if (input?.action === "prepare") {
+    const draft = await ctx.db.from("course_bag_award_drafts").select("courses").eq("activity_id", activityId).maybeSingle();
+    if (draft.error) return reply({ error: "草稿暫時無法讀取" }, 503);
+    if (!draft.data || !Array.isArray(draft.data.courses) || !draft.data.courses.length) return reply({ error: "請先儲存適用課程" }, 409);
+    const expected = draft.data.courses as { id: string; name: string }[];
+    const current = await ctx.booking.from("services").select("id,name").eq("organization_id", COURSE_BOOKING_ORG)
+      .eq("is_active", true).in("id", expected.map(course => course.id));
+    if (current.error) return reply({ error: "正式課程暫時無法驗證" }, 503);
+    if (expected.length !== current.data.length || expected.some(course => !current.data.some(row => row.id === course.id && row.name === course.name))) {
+      return reply({ error: "正式課程清單已更新，請重新儲存草稿" }, 409);
+    }
+    const prepared = await ctx.db.rpc("course_bag_prepare_release_candidate", {
+      p_actor: ctx.actor, p_courses: expected,
+    });
+    return prepared.error ? reply({ error: "未能鎖定待審版本，請核對課程、資格規則及正式獎池" }, 409)
+      : reply({ candidate: prepared.data });
+  }
+  const ids: unknown = input?.courseIds;
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 ||
     ids.some(id => typeof id !== "string" || !idPattern.test(id)) || new Set(ids).size !== ids.length) {
     return reply({ error: "請複選有效課程" }, 400);
