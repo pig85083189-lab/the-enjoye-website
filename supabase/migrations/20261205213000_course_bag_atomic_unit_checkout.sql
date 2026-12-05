@@ -195,6 +195,13 @@ declare receipt public.transactions%rowtype; adjustment text; refunded_units int
 begin
   if nullif(btrim(p_actor), '') is null or nullif(btrim(p_reason), '') is null or length(p_reason) > 500
     or p_refunded_minor is null then raise exception 'Invalid retail reversal' using errcode = '22023'; end if;
+  -- Course draws lock activity first. Take the same lock before the
+  -- receipt's FOR UPDATE to serialize in-flight voids and paid draws.
+  if exists(select 1 from public.course_bag_order_snapshots
+    where transaction_id=p_transaction) then
+    perform 1 from public.special_activity_designs
+      where id='1f394965-143c-4c0d-a24c-74ba09ecd90b'::uuid for update;
+  end if;
   select t.* into receipt from public.transactions t
     join public.product_checkout_requests q on q.transaction_id = t.id and q.organization_id = t.organization_id
     where t.id = p_transaction and t.organization_id = p_org for update of t;
@@ -262,8 +269,12 @@ begin
   if unit.draw_request=p_request then return unit; end if;
   if unit.drawn_at is not null then raise exception 'course_bag_already_drawn'; end if;
   if unit.refunded_at is not null or unit.draw_deadline<=clock_timestamp()
-    or not exists(select from public.transactions where id=p_transaction and status='COMPLETED' and voided_at is null)
   then raise exception 'course_bag_ineligible'; end if;
+  -- Share-lock the paid receipt before choosing the prize. A refund must
+  -- wait for this draw (or vice versa); it cannot invalidate the sale in flight.
+  perform 1 from public.transactions
+    where id=p_transaction and status='COMPLETED' and voided_at is null for share;
+  if not found then raise exception 'course_bag_ineligible'; end if;
   select r.prize_pool_snapshot into strict pool from public.course_bag_order_snapshots s
     join public.course_bag_release_versions r on r.id=s.release_id
     where s.transaction_id=p_transaction and r.activity_id=activity;
@@ -304,6 +315,27 @@ begin
 end;
 $$;
 
+
+
+CREATE OR REPLACE FUNCTION public.course_bag_redeem_unit(
+  p_transaction uuid, p_position integer, p_customer uuid, p_staff text
+)
+returns boolean language plpgsql security definer set search_path = '' as $
+begin
+  if nullif(btrim(p_staff),'') is null then raise exception 'course_bag_invalid_request'; end if;
+  perform 1 from public.special_activity_designs
+    where id='1f394965-143c-4c0d-a24c-74ba09ecd90b'::uuid for update;
+  if not found then raise exception 'course_bag_release_unavailable'; end if;
+  perform 1 from public.transactions where id=p_transaction
+    and status='COMPLETED' and voided_at is null for share;
+  if not found then return false; end if;
+  update public.course_bag_units u set redeemed_at=clock_timestamp(),redeemed_by=p_staff
+    where u.transaction_id=p_transaction and u.position=p_position and u.customer_id=p_customer
+    and u.redeemed_at is null and u.drawn_at is not null
+    and exists(select from public.transactions t where t.id=p_transaction and t.status='COMPLETED' and t.voided_at is null);
+  return found;
+end;
+$;
 
 
 -- The old aggregate draw RPC must never consume the course-bag entitlements.
