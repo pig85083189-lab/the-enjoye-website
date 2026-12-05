@@ -217,6 +217,33 @@ try {
   assert.equal((await a.query("select count(*)::integer n from course_bag_units where transaction_id=$1 and drawn_at is not null",[courseC])).rows[0].n,1);
   console.log("PASS course bag units: multi-unit receipt, exact deadlines, concurrent last capacity, cross-member denial, idempotent draw, one redemption and refund release of undrawn units");
 
+  // New private, atomic unit-grant function. The disposable database allows
+  // editing fixture releases; real published releases remain immutable.
+  await a.query(await readFile(new URL("../supabase/migrations/20261205213000_course_bag_atomic_unit_checkout.sql",import.meta.url),"utf8"));
+  const extraPrize=randomUUID();
+  await a.query("insert into special_activity_prize_inventory(id,activity_id,name,weight,initial_stock,remaining) values($1,$2,'second fixture prize',1,2,2)",[extraPrize,course]);
+  await a.query("update course_bag_release_versions set capacity=4,prize_pool_snapshot=$1 where id=$2",[
+    JSON.stringify([{id:livePrize,weight:1},{id:extraPrize,weight:1}]),release
+  ]);
+  const newCustomer=randomUUID(), newReceipt=randomUUID();
+  await a.query("insert into customers(id,organization_id,full_name) values($1,$2,'Multi-purchase fixture')",[newCustomer,org]);
+  await a.query("insert into member_line_customer_links values($1,$2,$3,clock_timestamp())",[org,newCustomer,"c".repeat(64)]);
+  await a.query("insert into transactions values($1,$2,$3,'COMPLETED',clock_timestamp(),null,'TWD',1000)",[newReceipt,org,newCustomer]);
+  await a.query("insert into transaction_items values($1,$2,'PRODUCT',$3,2,500,1000)",[org,newReceipt,bag]);
+  assert.equal((await a.query("select course_bag_grant_paid_units($1,$2) count",[org,newReceipt])).rows[0].count,2);
+  assert.equal((await a.query("select count(*)::integer n from course_bag_units where transaction_id=$1",[newReceipt])).rows[0].n,2);
+  assert.equal((await a.query("select quantity from special_activity_checkout_events where transaction_id=$1",[newReceipt])).rows[0].quantity,2);
+  assert.equal((await a.query("select granted from special_activity_entitlements where activity_id=$1 and member_id=$2",[course,newCustomer])).rows[0].granted,2);
+  await assert.rejects(a.query("select course_bag_grant_paid_units($1,$2)",[org,newReceipt]),/course_bag_existing_grant_requires_review/);
+  await a.query("update special_activity_designs set published_design=jsonb_build_object('drawEnabled',true) where id=$1",[course]);
+  await a.query("select course_bag_draw_unit($1,1,$2,$3)",[newReceipt,newCustomer,randomUUID()]);
+  assert.deepEqual((await a.query("select granted,used from special_activity_entitlements where activity_id=$1 and member_id=$2",[course,newCustomer])).rows[0],{granted:2,used:1});
+  await a.query("update transactions set status='VOIDED',voided_at=clock_timestamp() where id=$1",[newReceipt]);
+  assert.equal((await a.query("select special_activity_checkout_adjust($1,$2,$3) state",[org,course,newReceipt])).rows[0].state,"review");
+  assert.equal((await a.query("select course_bag_revoke_voided_units($1) n",[newReceipt])).rows[0].n,1);
+  assert.equal((await a.query("select count(*)::integer n from course_bag_units where transaction_id=$1 and drawn_at is not null",[newReceipt])).rows[0].n,1);
+  console.log("PASS course bag staged grant: two paid units, single event, no replay, draw increments used, refund retains drawn evidence");
+
   console.log("PASS checkout qualification: actual connection contention, settled-event dedupe, AND/OR, cumulative awards, cap, pinned version, unpaid rejection, void rollback and used-prize review");
   console.log("PASS overlapping version saves reject stale writes; previous rule, draw and entitlement retained");
   console.log("PASS actual concurrent PostgreSQL sessions: entitlement replay, accumulation and limits, final-stock contention, sold-out rollback, draw replay, one-time redemption, org scoping, privileges");
