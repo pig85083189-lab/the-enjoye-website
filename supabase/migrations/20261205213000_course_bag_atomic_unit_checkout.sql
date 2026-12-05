@@ -305,4 +305,62 @@ end;
 $$;
 
 
+
+-- The old aggregate draw RPC must never consume the course-bag entitlements.
+-- Each paid unit has its own immutable order and one-time redemption lineage.
+CREATE OR REPLACE FUNCTION public.special_activity_draw_server_only(
+  p_activity uuid,p_member text,p_request uuid
+) returns public.special_activity_draw_records
+language plpgsql security invoker set search_path='' as $legacy_guard$
+begin
+  if p_activity='1f394965-143c-4c0d-a24c-74ba09ecd90b'::uuid then
+    raise exception 'course_bag_unit_draw_required';
+  end if;
+  return special_activity_internal.draw_for_verified_server(p_activity,p_member,p_request);
+end;
+$legacy_guard$;
+
+-- Server-only draw selector chooses an actual paid, unrefunded bag belonging
+-- to the verified finance customer. A repeated UUID replays the same bag.
+create function public.course_bag_draw_server_only(p_customer uuid,p_request uuid)
+returns public.course_bag_units language plpgsql security definer set search_path='' as $server_draw$
+declare
+  claim_role text;
+  selected public.course_bag_units%rowtype;
+begin
+  claim_role := coalesce(
+    nullif(current_setting('request.jwt.claim.role',true),''),
+    nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'role'
+  );
+  if claim_role is distinct from 'service_role' then
+    raise exception 'course_bag_server_role_required' using errcode='42501';
+  end if;
+  if p_customer is null or p_request is null then raise exception 'course_bag_invalid_request'; end if;
+  perform 1 from public.special_activity_designs
+    where id='1f394965-143c-4c0d-a24c-74ba09ecd90b'::uuid
+      and status='published' and published_design->>'drawEnabled'='true'
+    for update;
+  if not found then raise exception 'course_bag_draw_disabled'; end if;
+  select * into selected from public.course_bag_units u
+    where u.customer_id=p_customer and u.draw_request=p_request;
+  if found then return selected; end if;
+  select u.* into selected from public.course_bag_units u
+    join public.transactions t on t.id=u.transaction_id
+    where u.customer_id=p_customer and u.refunded_at is null
+      and u.drawn_at is null and u.draw_deadline>clock_timestamp()
+      and t.status='COMPLETED' and t.voided_at is null
+    order by t.completed_at,u.transaction_id,u.position limit 1;
+  if not found then raise exception 'no_entitlement'; end if;
+  return public.course_bag_draw_unit(selected.transaction_id,selected.position,p_customer,p_request);
+end;
+$server_draw$;
+revoke all on function public.special_activity_draw_server_only(uuid,text,uuid)
+  from public,anon,authenticated;
+revoke all on function public.course_bag_draw_server_only(uuid,uuid)
+  from public,anon,authenticated,service_role;
+grant execute on function public.course_bag_draw_server_only(uuid,uuid) to service_role;
+-- Read-only data for the server-rendered member history; never writes.
+grant select (transaction_id,position,customer_id,draw_deadline,refunded_at,
+  drawn_at,prize_name,redeemed_at,redeemed_by) on public.course_bag_units to service_role;
+
 commit;
