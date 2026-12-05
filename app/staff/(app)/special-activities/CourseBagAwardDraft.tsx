@@ -1,0 +1,57 @@
+"use client";
+
+import { useState } from "react";
+
+const url = "/api/staff/special-activities/course-bag-award";
+type Course = { id: string; name: string };
+
+export default function CourseBagAwardDraft() {
+  const [choices, setChoices] = useState<Course[] | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  async function update(save: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const res = await fetch(url, save ? {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ courseIds: selected }),
+      } : { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw Error(data.error);
+      if (save) setMessage("適用課程草稿已儲存。");
+      else {
+        setChoices(data.choices);
+        setSelected(data.selected.map((course: Course) => course.id));
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "暫時無法完成");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <details className="space-y-3 rounded-xl border border-[#dfd1c5] p-4">
+    <summary className="cursor-pointer font-semibold">課程自由福袋優惠設定草稿</summary>
+    <p>指定課程優惠價 NT$1,440／1,340／1,240／1,140。加購另計，每課程限一份，限本人使用，不得併用，無使用期限。</p>
+    <button type="button" disabled={busy} className="rounded-lg border px-3 py-2" onClick={() => void update(false)}>讀取正式課程</button>
+    {choices && <fieldset disabled={busy} className="space-y-2">
+      <legend>適用課程</legend>
+      <div className="max-h-64 space-y-2 overflow-y-auto">
+        {choices.map(course => <label key={course.id} className="flex gap-2">
+          <input type="checkbox" checked={selected.includes(course.id)} onChange={event => {
+            const checked = event.target.checked;
+            setSelected(old => checked ? [...old, course.id] : old.filter(id => id !== course.id));
+          }}/>
+          {course.name}
+        </label>)}
+      </div>
+      <button type="button" disabled={!selected.length} className="rounded-lg bg-[#8d1927] px-3 py-2 text-white disabled:opacity-50"
+        onClick={() => void update(true)}>儲存草稿</button>
+    </fieldset>}
+    {message && <p role="status">{message}</p>}
+  </details>;
+}
