@@ -11,7 +11,8 @@ async function connect(name) {
   return connection;
 }
 const admin = await connect("postgres");
-let a, b;
+let a, b, booking;
+const bookingDatabase=database+"_booking";
 const [org, other, branch, member, tracked, untracked, first, second] = Array.from({length:8}, randomUUID);
 try {
   await admin.query("create database " + database);
@@ -117,6 +118,7 @@ try {
     "migrations/20261205230000_course_bag_member_awards.sql",
     "migrations/20261206000000_course_bag_release_candidate.sql",
     "migrations/20261206010000_course_bag_checkout_reservations.sql",
+    "migrations/20261206021000_course_bag_payment_observation.sql",
   ]) await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
   const courseOrg="62bd49b6-a4c3-4da1-b53e-4746923685f1";
   const course="1f394965-143c-4c0d-a24c-74ba09ecd90b", bag="5f915847-d724-44b9-b07e-06f94b1ef813";
@@ -219,6 +221,52 @@ try {
   assert.equal((await b.query("select count(*)::int n from course_bag_checkout_observations where checkout_id=$1",[checkout])).rows[0].n,2);
   assert.equal((await b.query("select redeemed_at from course_bag_units where transaction_id=$1 and position=1",[receipt2])).rows[0].redeemed_at,null);
   assert.deepEqual((await b.query("select has_function_privilege('service_role','course_bag_hold_unknown_payment(uuid)','execute') service_call,has_table_privilege('authenticated','course_bag_checkout_reservations','select') member_read")).rows[0],{service_call:false,member_read:false});
+  await admin.query("create database "+bookingDatabase);
+  booking=await connect(bookingDatabase);
+  await booking.query(`
+    create table checkout_drafts(id uuid primary key);
+    create table transactions(id uuid primary key,checkout_draft_id uuid,organization_id uuid,
+      customer_id uuid,status text,completed_at timestamptz,total_minor bigint,voided_at timestamptz,
+      currency text,discount_total_minor bigint,package_redemption jsonb);
+    create table transaction_payments(transaction_id uuid,organization_id uuid,method text,amount_minor bigint,paid_at timestamptz);
+    create table transaction_items(transaction_id uuid,organization_id uuid,app_id text,type text,
+      reference_id text,quantity integer,unit_price_minor bigint,line_total_minor bigint,discount_amount_minor bigint);
+  `);
+  await booking.query(await readFile(new URL("../supabase/booking/20261206020000_course_bag_payment_evidence.sql",import.meta.url),"utf8"));
+  const [bookingCustomer,bookingReceipt]=Array.from({length:2},randomUUID);
+  const bookingOrg="f59c48df-68d1-4718-822c-f03e21aa5d9d";
+  const items=[
+    {lineId:"01",type:"SERVICE",courseId:awardCourse,quantity:1,price:1140,total:1140},
+    {lineId:"02",type:"CUSTOM",courseId:"booking-addon:fixture",quantity:1,price:300,total:300},
+  ];
+  const proof=async()=> (await booking.query("select course_bag_read_booking_payment_evidence($1) as data",[checkout])).rows[0].data;
+  assert.equal((await proof()).state,"not_enrolled");
+  await booking.query("insert into checkout_drafts values($1)",[draft]);
+  await booking.query("insert into course_bag_booking_evidence_intents(checkout_id,draft_id,organization_id,customer_id,expected_total,expected_items) values($1,$2,$3,$4,1440,$5)",
+    [checkout,draft,bookingOrg,bookingCustomer,JSON.stringify(items)]);
+  assert.equal((await proof()).state,"unknown");
+  await booking.query("insert into transactions values($1,$2,$3,$4,'COMPLETED',clock_timestamp(),1440,null,'TWD',0,null)",[bookingReceipt,draft,bookingOrg,bookingCustomer]);
+  assert.equal((await proof()).state,"review");
+  for(const row of items)await booking.query("insert into transaction_items values($1,$2,$3,$4,$5,1,$6,$6,0)",[bookingReceipt,bookingOrg,row.lineId,row.type,row.courseId,row.price]);
+  await booking.query("insert into transaction_payments values($1,$2,'CASH',1440,clock_timestamp())",[bookingReceipt,bookingOrg]);
+  const confirmed=await proof();
+  assert.equal(confirmed.state,"confirmed");
+  assert.equal(confirmed.amount,1440);
+  assert.equal(confirmed.receiptId,bookingReceipt);
+  const ingest=(db,amt=1440)=>db.query("select course_bag_record_booking_payment($1,$2,$3,$4,$5,$6,$7) as created",
+    [checkout,draft,customer,bookingCustomer,bookingReceipt,amt,confirmed.completedAt]).then(r=>r.rows[0].created);
+  // A failed finance attempt rolls back. The independent booking receipt
+  // survives, and its same evidence can be replayed once finance resumes.
+  await a.query("begin");
+  assert.equal(await ingest(a),true);
+  await a.query("rollback");
+  assert.equal((await proof()).state,"confirmed");
+  assert.deepEqual((await Promise.all([ingest(a),ingest(b)])).sort(),[false,true]);
+  await assert.rejects(ingest(b,1439),/course_bag_payment_evidence_conflict/);
+  assert.equal((await a.query("select redeemed_at from course_bag_units where transaction_id=$1 and position=1",[receipt2])).rows[0].redeemed_at,null);
+  await booking.query("update transactions set status='VOIDED',voided_at=clock_timestamp() where id=$1",[bookingReceipt]);
+  assert.equal((await proof()).state,"review");
+  console.log("PASS independent booking and finance databases: exact receipt, unchanged add-on, missing proof, rollback, concurrent replay and void review");
   console.log("PASS reservation foundation: ownership, locked course and price, no stacking, concurrent exclusion, replay and unknown-payment retention");
   await a.query("select void_standalone_product_checkout($1,$2,'manager','fixture refund',1000)",[courseOrg,receipt2]);
   await a.query("select void_standalone_product_checkout($1,$2,'manager','fixture retry',1000)",[courseOrg,receipt2]);
@@ -234,7 +282,8 @@ try {
   console.log("PASS course bag atomic retail: no release, legacy bypass rejection, two-bag proof, concurrent capacity, replay, rollback, drawn refund review, capacity return and ordinary retail");
 
 } finally {
-  await Promise.allSettled([a?.end(),b?.end()]);
+  await Promise.allSettled([a?.end(),b?.end(),booking?.end()]);
   await admin.query("drop database if exists " + database + " with (force)");
+  await admin.query("drop database if exists "+bookingDatabase+" with (force)");
   await admin.end();
 }
