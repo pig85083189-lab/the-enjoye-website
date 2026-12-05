@@ -115,6 +115,7 @@ try {
     "migrations/20261205200000_course_bag_unit_ledger.sql",
     "migrations/20261205220000_course_bag_atomic_unit_checkout.sql",
     "migrations/20261205230000_course_bag_member_awards.sql",
+    "migrations/20261206000000_course_bag_release_candidate.sql",
   ]) await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
   const courseOrg="62bd49b6-a4c3-4da1-b53e-4746923685f1";
   const course="1f394965-143c-4c0d-a24c-74ba09ecd90b", bag="5f915847-d724-44b9-b07e-06f94b1ef813";
@@ -129,6 +130,32 @@ try {
     [courseOrg,courseLoc,customer,key,JSON.stringify([{productId:bag,quantity:n}]),500*n]).then(r=>r.rows[0].id);
   await assert.rejects(buy(a,request,2),/course_bag_release_unavailable/);
   await a.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,2,'fixture','{}')",[course]);
+  await a.query("begin");
+  const courseSnapshot=[{id:randomUUID(),name:"fixture main course"}];
+  await assert.rejects(b.query("select course_bag_prepare_release_candidate('manager','[]')"),/course_bag_courses_required/);
+  for (const [label,stock] of [["$1,440",40],["$1,340",30],["$1,240",20],["$1,140",10]]) {
+    await a.query("insert into special_activity_prize_inventory(activity_id,name,weight,initial_stock,remaining) values($1,$2,$3,$3,$3)",[course,label,stock]);
+  }
+  await a.query("insert into course_bag_award_drafts(activity_id,courses,updated_by) values($1,$2,'manager')",[course,JSON.stringify(courseSnapshot)]);
+  const prepare=()=>a.query("select course_bag_prepare_release_candidate('manager',$1) result",[JSON.stringify(courseSnapshot)]).then(r=>r.rows[0].result);
+  const candidate=await prepare();
+  assert.deepEqual(await prepare(),candidate);
+  await a.query("update course_bag_award_drafts set courses=$1,updated_at=clock_timestamp() where activity_id=$2",[JSON.stringify([{id:randomUUID(),name:"later course"}]),course]);
+  const locked=(await a.query("select course_snapshot,prize_snapshot,usage_rules from course_bag_release_candidates where id=$1",[candidate.id])).rows[0];
+  assert.deepEqual(locked.course_snapshot,courseSnapshot);
+  assert.deepEqual(locked.prize_snapshot.map(prize=>prize.coursePrice),[1440,1340,1240,1140]);
+  assert.equal(locked.usage_rules.addOnsChargedSeparately,true);
+  assert.equal((await a.query("select count(*)::int n from course_bag_release_versions where activity_id=$1",[course])).rows[0].n,0);
+  assert.equal((await a.query("select has_function_privilege('authenticated','course_bag_prepare_release_candidate(text,jsonb)','execute') ok")).rows[0].ok,false);
+  await a.query("update products set is_active=false where id=$1",[bag]);
+  const finalize=()=>a.query("select course_bag_finalize_release_candidate($1,'fixture approved v1','fixture approved terms') id",[candidate.id]);
+  assert.equal((await finalize()).rows[0].id,candidate.id);
+  assert.equal((await finalize()).rows[0].id,candidate.id);
+  assert.equal((await a.query("select is_active from products where id=$1",[bag])).rows[0].is_active,false);
+  assert.deepEqual((await a.query("select prize_pool_snapshot from course_bag_release_versions where id=$1",[candidate.id])).rows[0].prize_pool_snapshot,locked.prize_snapshot);
+  assert.equal((await a.query("select has_function_privilege('service_role','course_bag_finalize_release_candidate(uuid,text,text)','execute') ok")).rows[0].ok,false);
+  await a.query("rollback");
+  console.log("PASS release candidate: four exact prizes, immutable courses, repeat-safe preparation and restricted finalization without activating sale");
   await a.query("insert into special_activity_prize_inventory(id,activity_id,name,weight,initial_stock,remaining) values($1,$2,'course prize',1,2,2)",[prize,course]);
   await a.query("insert into course_bag_release_versions values($1,$2,2,'fixture','fixture',$3,2)",[release,course,JSON.stringify([{id:prize,weight:1,coursePrice:1140,courses:[{id:randomUUID(),name:"fixture course"}]}])]);
   await assert.rejects(a.query("select settle_standalone_product_checkout($1,$2,$3,'staff',$4,$5,'CASH',500)",
