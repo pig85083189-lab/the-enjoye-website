@@ -361,6 +361,6 @@ revoke all on function public.course_bag_draw_server_only(uuid,uuid)
 grant execute on function public.course_bag_draw_server_only(uuid,uuid) to service_role;
 -- Read-only data for the server-rendered member history; never writes.
 grant select (transaction_id,position,customer_id,draw_deadline,refunded_at,
-  drawn_at,prize_name,redeemed_at,redeemed_by) on public.course_bag_units to service_role;
+  drawn_at,draw_request,prize_name,redeemed_at,redeemed_by) on public.course_bag_units to service_role;
 
 commit;
