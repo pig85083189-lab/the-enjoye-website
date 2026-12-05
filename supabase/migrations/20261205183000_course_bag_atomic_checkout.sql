@@ -215,7 +215,7 @@ begin
     if course_bag_grant is distinct from 'granted' then
       raise exception 'course_bag_grant_unavailable' using errcode = '23514';
     end if;
-    select count(*), min(v.id) into course_bag_release_count, course_bag_release_id
+    select count(*), (array_agg(v.id))[1] into course_bag_release_count, course_bag_release_id
       from public.course_bag_release_versions v
       join public.special_activity_checkout_events e
         on e.activity_id = v.activity_id and e.transaction_id = receipt_id
