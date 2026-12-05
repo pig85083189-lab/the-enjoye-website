@@ -1,3 +1,4 @@
+import { decideVerifiedLineSubject, type VerifiedLineBinding } from "@/lib/commerce/line-verified-booking-source";
 import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { idPattern } from "@/lib/special-activities/qualification";
@@ -21,18 +22,42 @@ async function authorize(organizationId: unknown) {
   return { db, organization: organization.data.id, staff: auth.membership };
 }
 
+async function lineStatus(db: NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>, org: string, appOrg: string, id: string) {
+ const [customer,canonical,legacy]=await Promise.all([
+ db.from("customers").select("id,status").eq("organization_id",org).eq("id",id).maybeSingle(),
+ db.from("member_line_customer_links").select("line_subject_hash,verified_at").eq("organization_id",org).eq("customer_id",id).limit(101),
+ db.from("line_customer_bindings").select("line_user_id_hash,status,verified,confirmed_at,bound_at,unbound_at,blocked_at").eq("organization_id",appOrg).eq("customer_uuid",id).limit(101)
+ ]);
+ if(customer.error||canonical.error||legacy.error)return "unknown";
+ if(!customer.data)return "unknown";
+ if((canonical.data?.length??0)>100||(legacy.data?.length??0)>100)return "review";
+ const bindings:VerifiedLineBinding[]=[
+ ...(canonical.data??[]).map(r=>({source:"member_link" as const,hash:r.line_subject_hash,verified:Boolean(r.verified_at),status:r.verified_at?"active":"pending",confirmedAt:r.verified_at,boundAt:r.verified_at,unboundAt:null,blockedAt:null})),
+ ...(legacy.data??[]).map(r=>({source:"binding" as const,hash:r.line_user_id_hash,verified:r.verified===true,status:String(r.status??""),confirmedAt:r.confirmed_at,boundAt:r.bound_at,unboundAt:r.unbound_at,blockedAt:r.blocked_at}))
+ ];
+ const decision=decideVerifiedLineSubject({organizationAppId:appOrg,customerOrganizationAppId:appOrg,customerStatus:customer.data.status,bindings});
+ if(decision.outcome!=="hash")return decision.reason==="NO_TRUSTED_ASSOCIATION" ? "unverified" : "review";
+ const [owners,oldOwners]=await Promise.all([
+ db.from("member_line_customer_links").select("customer_id").eq("organization_id",org).eq("line_subject_hash",decision.hash).limit(101),
+ db.from("line_customer_bindings").select("customer_uuid").eq("organization_id",appOrg).eq("line_user_id_hash",decision.hash).limit(101)
+ ]);
+ if(owners.error||oldOwners.error)return "unknown";
+ const unique=new Set([...(owners.data??[]).map(r=>r.customer_id),...(oldOwners.data??[]).map(r=>r.customer_uuid)]);
+ return unique.size===1&&unique.has(id)&&(owners.data?.length??0)<=100&&(oldOwners.data?.length??0)<=100 ? "verified" : "review";
+}
+
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const scope = await authorize(params.get("organizationId"));
   if (scope instanceof Response) return scope;
   if (params.has("memberQuery")) {
     const name = (params.get("memberQuery") ?? "").trim();
-    if (!/^[\p{L}\p{N} .·・'-]{2,60}$/u.test(name)) return reject("請輸入至少兩個姓名字元", 400);
-    const result = await scope.db.from("customers").select("id,full_name")
+    if (!/^[\p{L}\p{N} .·・'+-]{2,60}$/u.test(name)) return reject("請輸入至少兩個姓名或電話字元", 400);
+    const result = await scope.db.from("customers").select("id,full_name,phone")
       .eq("organization_id", scope.organization).eq("status", "ACTIVE")
-      .ilike("full_name", "%" + name + "%").order("full_name").order("id").limit(20);
+      .ilike(/^[0-9 +\-]+$/.test(name) ? "phone" : "full_name", "%" + name + "%").order("full_name").order("id").limit(20);
     if (result.error) return reject("正式會員暫時無法查詢", 503);
-    return reply({ members: result.data.map(row => ({ id: row.id, name: row.full_name })) });
+    return reply({ members: await Promise.all(result.data.map(async row => ({ id: row.id, name: row.full_name, phoneHint: String(row.phone ?? "").replace(/\D/g, "").slice(-4), lineStatus: await lineStatus(scope.db, scope.organization, params.get("organizationId")!, row.id) }))) });
   }
   const customerId = params.get("customerId");
   const page = Number(params.get("page") ?? 0);
