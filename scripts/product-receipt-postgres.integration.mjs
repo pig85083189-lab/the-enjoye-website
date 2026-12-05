@@ -114,6 +114,7 @@ try {
     "migrations/20261205163000_course_bag_order_snapshots.sql",
     "migrations/20261205200000_course_bag_unit_ledger.sql",
     "migrations/20261205220000_course_bag_atomic_unit_checkout.sql",
+    "migrations/20261205230000_course_bag_member_awards.sql",
   ]) await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
   const courseOrg="62bd49b6-a4c3-4da1-b53e-4746923685f1";
   const course="1f394965-143c-4c0d-a24c-74ba09ecd90b", bag="5f915847-d724-44b9-b07e-06f94b1ef813";
@@ -129,7 +130,7 @@ try {
   await assert.rejects(buy(a,request,2),/course_bag_release_unavailable/);
   await a.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,2,'fixture','{}')",[course]);
   await a.query("insert into special_activity_prize_inventory(id,activity_id,name,weight,initial_stock,remaining) values($1,$2,'course prize',1,2,2)",[prize,course]);
-  await a.query("insert into course_bag_release_versions values($1,$2,2,'fixture','fixture',$3,2)",[release,course,JSON.stringify([{id:prize,weight:1}])]);
+  await a.query("insert into course_bag_release_versions values($1,$2,2,'fixture','fixture',$3,2)",[release,course,JSON.stringify([{id:prize,weight:1,coursePrice:1140,courses:[{id:randomUUID(),name:"fixture course"}]}])]);
   await assert.rejects(a.query("select settle_standalone_product_checkout($1,$2,$3,'staff',$4,$5,'CASH',500)",
     [courseOrg,courseLoc,customer,randomUUID(),JSON.stringify([{productId:bag,quantity:1}])]),/course_bag_reservation_required/);
   await a.query("begin");
@@ -148,12 +149,26 @@ try {
   assert.equal((await a.query("select count(*)::int n from transactions where organization_id=$1",[courseOrg])).rows[0].n,1);
   const units=(await a.query("select position,draw_deadline=t.completed_at+interval '720 hours' exact from course_bag_units u join transactions t on t.id=u.transaction_id where u.transaction_id=$1 order by position",[receipt2])).rows;
   assert.deepEqual(units,[{position:1,exact:true},{position:2,exact:true}]);
-  await a.query("select course_bag_draw_unit($1,1,$2,$3)",[receipt2,customer,randomUUID()]);
+  const readRights=(db,who)=>db.query("select course_bag_member_paid_rights($1) as data",[who]).then(r=>r.rows[0].data);
+  const drawKey=randomUUID();
+  const draw=(db,who)=>db.query("select course_bag_member_paid_draw($1,$2) as data",[who,drawKey]).then(r=>r.rows[0].data);
+  assert.deepEqual(await readRights(a,customer),{remaining:2,records:[]});
+  assert.deepEqual(await readRights(a,member),{remaining:0,records:[]});
+  const results=await Promise.all([draw(a,customer),draw(b,customer)]);
+  assert.deepEqual(results[0],results[1]);
+  assert.equal(results[0].remaining,1);
+  assert.equal((await readRights(a,customer)).records[0].course_price,1140);
+  assert.equal((await readRights(a,customer)).records[0].courses[0].name,"fixture course");
+  await assert.rejects(draw(b,member),/course_bag_ineligible/);
+  assert.equal((await a.query("select has_function_privilege('authenticated','course_bag_member_paid_draw(uuid,uuid)','execute') ok")).rows[0].ok,false);
   await a.query("select void_standalone_product_checkout($1,$2,'manager','fixture refund',1000)",[courseOrg,receipt2]);
   await a.query("select void_standalone_product_checkout($1,$2,'manager','fixture retry',1000)",[courseOrg,receipt2]);
   const states=(await a.query("select position,drawn_at is not null drawn,refunded_at is not null refunded from course_bag_units where transaction_id=$1 order by position",[receipt2])).rows;
   assert.deepEqual(states,[{position:1,drawn:true,refunded:false},{position:2,drawn:false,refunded:true}]);
   assert.deepEqual((await a.query("select position from course_bag_refund_reviews where transaction_id=$1",[receipt2])).rows,[{position:1}]);
+  assert.equal((await readRights(b,customer)).records[0].review_required,true);
+  assert.equal((await readRights(b,customer)).remaining,0);
+  console.log("PASS paid award bridge: member isolation, concurrent replay, immutable course snapshot and refund review");
   assert.ok(await buy(b,randomUUID(),1));
   const regressed=await settle(b,randomUUID(),untracked);
   assert.ok(regressed.rows[0].id);
