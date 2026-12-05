@@ -11,18 +11,19 @@ export default function CourseBagAwardDraft() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
-  async function update(save: boolean) {
+  async function update(save: boolean, prepare = false) {
     if (busy) return;
     setBusy(true);
     setMessage("");
     try {
       const res = await fetch(url, save ? {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ courseIds: selected }),
+        body: JSON.stringify(prepare ? { action: "prepare" } : { courseIds: selected }),
       } : { cache: "no-store" });
       const data = await res.json();
       if (!res.ok) throw Error(data.error);
-      if (save) setMessage("適用課程草稿已儲存。");
+      if (prepare) setMessage("待審版本已鎖定，資格規則 V" + data.candidate.ruleVersion + "，版本編號 " + data.candidate.id + "。");
+      else if (save) setMessage("適用課程草稿已儲存。");
       else {
         setChoices(data.choices);
         setSelected(data.selected.map((course: Course) => course.id));
@@ -52,6 +53,8 @@ export default function CourseBagAwardDraft() {
       <button type="button" disabled={!selected.length} className="rounded-lg bg-[#8d1927] px-3 py-2 text-white disabled:opacity-50"
         onClick={() => void update(true)}>儲存草稿</button>
     </fieldset>}
+    <button type="button" disabled={busy} className="rounded-lg border px-3 py-2" onClick={() => void update(true, true)}>鎖定已儲存草稿為待審版本</button>
+    <p>待審版本留存課程、獎項及使用規則。正式販售需另行核准條款。</p>
     {message && <p role="status">{message}</p>}
   </details>;
 }
