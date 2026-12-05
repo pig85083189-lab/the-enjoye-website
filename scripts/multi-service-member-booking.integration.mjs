@@ -62,4 +62,29 @@ assert.equal((await a.query('select count(*)::int n from booking_appointment_ser
 assert.equal((await a.query('select count(*)::int n from booking_appointment_addons where appointment_id=$1', [staffBooking])).rows[0].n, 1);
 console.log('PASS: staff authorization, idempotency, notes, two courses, and one add-on');
 
+await a.query(`
+  alter table booking_appointment_addons add unique (appointment_id, addon_id);
+  create table booking_service_adjustment_history (
+    appointment_id uuid, organization_id uuid, actor_staff_id text, request_id uuid,
+    before_snapshot jsonb, after_snapshot jsonb, reason text,
+    primary key (appointment_id, request_id)
+  );
+  create table checkout_drafts (id uuid, appointment_id uuid, organization_id uuid, created_at timestamptz);
+  create table treatments (id uuid, appointment_id uuid, organization_id uuid);
+  update appointments set updated_at=clock_timestamp() where updated_at is null;
+`);
+await a.query(readFileSync(new URL('../supabase/booking/20261206053000_staff_multi_service_adjustment.sql', import.meta.url),'utf8'));
+const adjustment = 'select booking_adjust_multi_services_v1($1,$2,$3,$4,$5,$6,$7,$8) data';
+const version = (await a.query('select updated_at::text from appointments where id=$1', [staffBooking])).rows[0].updated_at;
+const edit = [org, staffBooking, 'staff', version, randomUUID(), [main2], [addon], 'Remove the first course'];
+const { rows: [{ data: edited }] } = await a.query(adjustment, edit);
+assert.equal(edited.duration_minutes, 60);
+assert.deepEqual(edited.service_ids, [main2]);
+assert.equal((await a.query(adjustment, edit)).rows[0].data.updated_at, edited.updated_at);
+await assert.rejects(a.query(adjustment, [org, staffBooking, 'staff', version, randomUUID(), [main1], [], 'stale']), /STALE_OR_LOCKED/);
+const resultingServices = await a.query('select service_id,price_minor from booking_appointment_services where appointment_id=$1', [staffBooking]);
+assert.deepEqual(resultingServices.rows, [{ service_id: main2, price_minor: '200000' }]);
+await a.query('insert into checkout_drafts values($1,$2,$3,now())',[randomUUID(),staffBooking,org]);
+await assert.rejects(a.query(adjustment,[org,staffBooking,'staff',edited.updated_at,randomUUID(),[main2],[],'checkout locked']), /CHECKOUT_ALREADY_OPEN/);
+console.log('PASS: atomic staff service adjustment, retained price snapshot, recalculated duration, stale-write and checkout guards');
 }finally{await a?.end();await b?.end();await admin.query('drop database if exists '+database);await admin.end();}})().catch(e=>{console.error(e);process.exitCode=1;});
