@@ -1,4 +1,5 @@
 "use client";
+import CourseBagCheckoutTest from "./CourseBagCheckoutTest";
 
 import Link from "next/link";
 import {OnsiteServiceAdjustment} from "@/features/calendar/OnsiteServiceAdjustment";
@@ -1314,6 +1315,9 @@ export function CheckoutPanel({
               )
             ) : null}
 
+            {!readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId && (
+              <CourseBagCheckoutTest key={liveDraft.id} draftId={liveDraft.id} revision={liveDraft.updatedAt} />
+            )}
             {error ? (
               <p className="mt-3 text-[12px] text-[#B07A4A]" role="alert">
                 {error}
