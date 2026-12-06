@@ -121,6 +121,7 @@ try {
     "migrations/20261206021000_course_bag_payment_observation.sql",
     "migrations/20261206101000_course_bag_purchase_rule_snapshots.sql",
     "migrations/20261206102000_course_bag_package_quota.sql",
+    "migrations/20261206104000_course_bag_confirm_package_purchase.sql",
   ]) await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
   const courseOrg="62bd49b6-a4c3-4da1-b53e-4746923685f1";
   const course="1f394965-143c-4c0d-a24c-74ba09ecd90b", bag="5f915847-d724-44b9-b07e-06f94b1ef813";
@@ -226,6 +227,12 @@ try {
   assert.match((await excess).message,/quota_exceeded/);
   assert.equal((await a.query("select sum(sessions)::int n from course_bag_package_purchases")).rows[0].n,20);
   assert.equal((await a.query("select count(*)::int n from course_bag_package_purchases where booking_receipt_id is not null")).rows[0].n,0);
+  const [packageReceipt,packageId]=Array.from({length:2},randomUUID);
+  const confirm=(db,amount)=>db.query("select course_bag_confirm_package_purchase($1,$2,$3,5,$4,$5,$6) id",
+    [firstPurchase,customer,awardCourse,amount,packageReceipt,packageId]).then(r=>r.rows[0].id);
+  await assert.rejects(confirm(a,5699),/package_evidence_conflict/);
+  assert.deepEqual(await Promise.all([confirm(a,5700),confirm(b,5700)]),[packageId,packageId]);
+  assert.equal((await a.query("select count(*)::int n from course_bag_package_purchases where booking_receipt_id is not null")).rows[0].n,1);
   await a.query("delete from course_bag_package_purchases where purchase_id=$1",[receipt2]);
   console.log("PASS package quota: 5+8+7, two courses, same-request replay and concurrent excess rejection; holds are unpaid");
   const [checkout,draft,line,nextCheckout,nextDraft,nextLine]=Array.from({length:6},randomUUID);
@@ -268,9 +275,30 @@ try {
     create table transaction_items(transaction_id uuid,organization_id uuid,app_id text,type text,
       reference_id text,quantity integer,unit_price_minor bigint,line_total_minor bigint,discount_amount_minor bigint);
   `);
+  await booking.query(`
+    create table customer_packages(id uuid, purchase_transaction_id uuid, organization_id uuid,
+      customer_id uuid, status text, session_count_snapshot int, price_snapshot_minor bigint, included_service_ids_snapshot text[]);
+    create table package_ledger_entries(transaction_id uuid,customer_package_id uuid,organization_id uuid,customer_id uuid,type text,session_delta int);
+    alter table transaction_items add session_count_snapshot int;
+  `);
+  await booking.query(await readFile(new URL("../supabase/booking/20261206105000_course_bag_package_payment_proof.sql",import.meta.url),"utf8"));
   await booking.query(await readFile(new URL("../supabase/booking/20261206020000_course_bag_payment_evidence.sql",import.meta.url),"utf8"));
   const [bookingCustomer,bookingReceipt]=Array.from({length:2},randomUUID);
   const bookingOrg="f59c48df-68d1-4718-822c-f03e21aa5d9d";
+  const [packDraft,packRequest]=Array.from({length:2},randomUUID);
+  await booking.query("insert into checkout_drafts values($1)",[packDraft]);
+  await booking.query("insert into course_bag_package_booking_plans values($1,$2,$3,'course-demo',5,5700)",[packRequest,packDraft,bookingCustomer]);
+  const packageProof=()=>booking.query("select course_bag_read_package_payment($1) evidence",[packRequest]).then(r=>r.rows[0].evidence);
+  assert.equal(await packageProof(),null);
+  await booking.query("insert into transactions values($1,$2,$3,$4,'COMPLETED',clock_timestamp(),5700,null,'TWD',0,null)",[packageReceipt,packDraft,bookingOrg,bookingCustomer]);
+  await booking.query("insert into transaction_payments values($1,$2,'CASH',5700,clock_timestamp())",[packageReceipt,bookingOrg]);
+  await booking.query("insert into transaction_items values($1,$2,'package-line','PACKAGE_PURCHASE','pkg-demo',1,5700,5700,0,5)",[packageReceipt,bookingOrg]);
+  assert.equal(await packageProof(),null);
+  await booking.query("insert into customer_packages values($1,$2,$3,$4,'ACTIVE',5,5700,array['course-demo'])",[packageId,packageReceipt,bookingOrg,bookingCustomer]);
+  await booking.query("insert into package_ledger_entries values($1,$2,$3,$4,'PURCHASE',5)",[packageReceipt,packageId,bookingOrg,bookingCustomer]);
+  assert.equal((await packageProof()).package_id,packageId);
+  assert.equal((await packageProof()).amount,5700);
+  console.log("PASS package evidence: both receipt and package ledger required; finance posting is idempotent");
   const items=[
     {lineId:"01",type:"SERVICE",courseId:awardCourse,quantity:1,price:1140,total:1140},
     {lineId:"02",type:"CUSTOM",courseId:"booking-addon:fixture",quantity:1,price:300,total:300},
@@ -283,7 +311,7 @@ try {
   assert.equal((await proof()).state,"unknown");
   await booking.query("insert into transactions values($1,$2,$3,$4,'COMPLETED',clock_timestamp(),1440,null,'TWD',0,null)",[bookingReceipt,draft,bookingOrg,bookingCustomer]);
   assert.equal((await proof()).state,"review");
-  for(const row of items)await booking.query("insert into transaction_items values($1,$2,$3,$4,$5,1,$6,$6,0)",[bookingReceipt,bookingOrg,row.lineId,row.type,row.courseId,row.price]);
+  for(const row of items)await booking.query("insert into transaction_items values($1,$2,$3,$4,$5,1,$6,$6,0,null)",[bookingReceipt,bookingOrg,row.lineId,row.type,row.courseId,row.price]);
   await booking.query("insert into transaction_payments values($1,$2,'CASH',1440,clock_timestamp())",[bookingReceipt,bookingOrg]);
   const confirmed=await proof();
   assert.equal(confirmed.state,"confirmed");
