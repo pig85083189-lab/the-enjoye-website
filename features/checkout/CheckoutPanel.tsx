@@ -1,5 +1,6 @@
 "use client";
 import CourseBagCheckoutTest from "./CourseBagCheckoutTest";
+import CourseBagPackagePurchase from "./CourseBagPackagePurchase";
 
 import Link from "next/link";
 import {OnsiteServiceAdjustment} from "@/features/calendar/OnsiteServiceAdjustment";
@@ -1384,6 +1385,9 @@ export function CheckoutPanel({
                 <p>優惠省下 {formatTwd(formalDiscount)} · 試算應付 {formatTwd(quote.originalTotal - formalDiscount)}</p>
                 <p>加購維持原價。{!quote.settlementEnabled && "正式福袋收款尚未開放。"}</p>
               </section>
+            )}
+            {!readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId && (
+              <CourseBagPackagePurchase key={liveDraft.id} draftId={liveDraft.id} />
             )}
             {!readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId && (
               <CourseBagCheckoutTest key={liveDraft.id} draftId={liveDraft.id} revision={liveDraft.updatedAt} />

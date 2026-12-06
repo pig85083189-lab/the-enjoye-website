@@ -10,11 +10,7 @@ const financeOrg = "62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const reply = (body: object, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 
-export async function readCourseBagCheckoutQuote(draftId: unknown, bind?: (scope: {
-  draft: string; bookingCustomer: string; financeCustomer: string; actor: string; staff: string; revision: string;
-}) => void) {
-  if (process.env.COURSE_BAG_FORMAL_QUOTE_ENABLED !== "true")
-    return reply({ available: false }, 404);
+export async function readCourseBagCheckoutScope(draftId: unknown) {
   if (typeof draftId !== "string" || !draftId || draftId.length > 160)
     return reply({ available: false }, 400);
 
@@ -70,7 +66,18 @@ export async function readCourseBagCheckoutQuote(draftId: unknown, bind?: (scope
       destination.data.line_subject_hash!==source.data.line_subject_hash)
     return reply({ available: false });
 
-  const lines = items.data;
+  return { actor, booking, finance, row, customer, locationAppId: location.data.app_id, items: items.data };
+}
+
+export async function readCourseBagCheckoutQuote(draftId: unknown, bind?: (scope: {
+  draft: string; bookingCustomer: string; financeCustomer: string; actor: string; staff: string; revision: string;
+}) => void) {
+  if (process.env.COURSE_BAG_FORMAL_QUOTE_ENABLED !== "true")
+    return reply({ available: false }, 404);
+  const scope = await readCourseBagCheckoutScope(draftId);
+  if (scope instanceof Response) return scope;
+  const { actor, booking, finance, row, customer } = scope;
+  const lines = scope.items;
   const services = lines.filter(line=>line.type==="SERVICE");
   if (!services.length || services.some(line=>line.quantity!==1 || !line.reference_id) ||
       lines.some(line=>line.discount_amount_minor!==0 || !Number.isSafeInteger(line.line_total_minor) ||
