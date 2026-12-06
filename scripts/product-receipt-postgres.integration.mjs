@@ -120,6 +120,7 @@ try {
     "migrations/20261206010000_course_bag_checkout_reservations.sql",
     "migrations/20261206021000_course_bag_payment_observation.sql",
     "migrations/20261206101000_course_bag_purchase_rule_snapshots.sql",
+    "migrations/20261206102000_course_bag_package_quota.sql",
   ]) await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
   const courseOrg="62bd49b6-a4c3-4da1-b53e-4746923685f1";
   const course="1f394965-143c-4c0d-a24c-74ba09ecd90b", bag="5f915847-d724-44b9-b07e-06f94b1ef813";
@@ -167,7 +168,8 @@ try {
   await a.query("rollback");
   console.log("PASS release candidate: four exact prizes, immutable courses, repeat-safe preparation and restricted finalization without activating sale");
   await a.query("insert into special_activity_prize_inventory(id,activity_id,name,weight,initial_stock,remaining) values($1,$2,'course prize',1,2,2)",[prize,course]);
-  await a.query("insert into course_bag_release_versions values($1,$2,2,'fixture','fixture',$3,2)",[release,course,JSON.stringify([{id:prize,weight:1,coursePrice:1140,courses:[{id:randomUUID(),name:"fixture course"}]}])]);
+  const secondCourse=randomUUID();
+  await a.query("insert into course_bag_release_versions values($1,$2,2,'fixture','fixture',$3,2)",[release,course,JSON.stringify([{id:prize,weight:1,coursePrice:1140,purchaseRule:{limit:20,mode:"cumulative"},courses:[{id:randomUUID(),name:"fixture course"},{id:secondCourse,name:"fixture second course"}]}])]);
   await assert.rejects(a.query("select settle_standalone_product_checkout($1,$2,$3,'staff',$4,$5,'CASH',500)",
     [courseOrg,courseLoc,customer,randomUUID(),JSON.stringify([{productId:bag,quantity:1}])]),/course_bag_reservation_required/);
   await a.query("begin");
@@ -199,6 +201,33 @@ try {
   await assert.rejects(draw(b,member),/course_bag_ineligible/);
   assert.equal((await a.query("select has_function_privilege('authenticated','course_bag_member_paid_draw(uuid,uuid)','execute') ok")).rows[0].ok,false);
   const awardCourse=(await readRights(a,customer)).records[0].courses[0].id;
+  const reserve=(db,key,service,sessions)=>db.query(
+    "select course_bag_reserve_package_purchase($1,$2,1,$3,$4,$5) data",
+    [key,receipt2,customer,service,sessions],
+  ).then(r=>r.rows[0].data);
+  const firstPurchase=randomUUID();
+  const firstReservation=await reserve(a,firstPurchase,awardCourse,5);
+  assert.equal(firstReservation.amount,5700);
+  assert.deepEqual(await reserve(b,firstPurchase,awardCourse,5),firstReservation);
+  await assert.rejects(reserve(b,firstPurchase,awardCourse,6),/request_conflict/);
+  await reserve(a,randomUUID(),secondCourse,8);
+  await a.query("begin");
+  const finalReservation=await reserve(a,randomUUID(),awardCourse,7);
+  const excess=reserve(b,randomUUID(),secondCourse,1).catch(error=>error);
+  let waiting=false;
+  for(let i=0;i<50;i++){
+    const state=await a.query("select wait_event_type from pg_stat_activity where pid=$1",[b.processID]);
+    if(state.rows[0]?.wait_event_type==="Lock"){waiting=true;break;}
+    await delay(20);
+  }
+  assert.equal(waiting,true);
+  await a.query("commit");
+  assert.equal(finalReservation.amount,7980);
+  assert.match((await excess).message,/quota_exceeded/);
+  assert.equal((await a.query("select sum(sessions)::int n from course_bag_package_purchases")).rows[0].n,20);
+  assert.equal((await a.query("select count(*)::int n from course_bag_package_purchases where booking_receipt_id is not null")).rows[0].n,0);
+  await a.query("delete from course_bag_package_purchases where purchase_id=$1",[receipt2]);
+  console.log("PASS package quota: 5+8+7, two courses, same-request replay and concurrent excess rejection; holds are unpaid");
   const [checkout,draft,line,nextCheckout,nextDraft,nextLine]=Array.from({length:6},randomUUID);
   const hold=(db,ids,who=customer,course=awardCourse,stacked=false,original=2000)=>db.query(
     "select course_bag_hold_checkout_line($1,$2,$3,$4,$5,$6,1,$7,'fixture staff',$8) price",
