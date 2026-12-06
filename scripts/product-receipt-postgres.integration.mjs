@@ -119,6 +119,7 @@ try {
     "migrations/20261206000000_course_bag_release_candidate.sql",
     "migrations/20261206010000_course_bag_checkout_reservations.sql",
     "migrations/20261206021000_course_bag_payment_observation.sql",
+    "migrations/20261206101000_course_bag_purchase_rule_snapshots.sql",
   ]) await a.query(await readFile(new URL("../supabase/"+file,import.meta.url),"utf8"));
   const courseOrg="62bd49b6-a4c3-4da1-b53e-4746923685f1";
   const course="1f394965-143c-4c0d-a24c-74ba09ecd90b", bag="5f915847-d724-44b9-b07e-06f94b1ef813";
@@ -144,10 +145,16 @@ try {
   const candidate=await prepare();
   assert.deepEqual(await prepare(),candidate);
   await a.query("update course_bag_award_drafts set courses=$1,updated_at=clock_timestamp() where activity_id=$2",[JSON.stringify([{id:randomUUID(),name:"later course"}]),course]);
+  await a.query("update course_bag_award_drafts set courses=$1,purchase_rules=jsonb_set(purchase_rules,'{1340}', '{\"limit\":12,\"mode\":\"once\"}'),updated_at=clock_timestamp() where activity_id=$2",[JSON.stringify(courseSnapshot),course]);
+  const revised=await prepare();
+  assert.notEqual(revised.id,candidate.id);
+  const nextPrize=(await a.query("select prize_snapshot from course_bag_release_candidates where id=$1",[revised.id])).rows[0].prize_snapshot;
+  assert.deepEqual(nextPrize.find(prize=>prize.coursePrice===1340).purchaseRule,{limit:12,mode:"once"});
   const locked=(await a.query("select course_snapshot,prize_snapshot,usage_rules from course_bag_release_candidates where id=$1",[candidate.id])).rows[0];
   assert.deepEqual(locked.course_snapshot,courseSnapshot);
   assert.deepEqual(locked.prize_snapshot.map(prize=>prize.coursePrice),[1440,1340,1240,1140]);
   assert.equal(locked.usage_rules.addOnsChargedSeparately,true);
+  assert.ok(locked.prize_snapshot.every(prize=>prize.purchaseRule.limit===20&&prize.purchaseRule.mode==="cumulative"));
   assert.equal((await a.query("select count(*)::int n from course_bag_release_versions where activity_id=$1",[course])).rows[0].n,0);
   assert.equal((await a.query("select has_function_privilege('authenticated','course_bag_prepare_release_candidate(text,jsonb)','execute') ok")).rows[0].ok,false);
   await a.query("update products set is_active=false where id=$1",[bag]);

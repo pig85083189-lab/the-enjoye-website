@@ -4,6 +4,7 @@ import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { idPattern } from "@/lib/special-activities/qualification";
 
 export const dynamic = "force-dynamic";
+const prices = [1440,1340,1240,1140];
 const activityId = "1f394965-143c-4c0d-a24c-74ba09ecd90b";
 const reply = (body: object, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 
@@ -24,10 +25,10 @@ export async function GET() {
   const [catalog, draft] = await Promise.all([
     ctx.booking.from("services").select("id,name").eq("organization_id", COURSE_BOOKING_ORG)
       .eq("is_active", true).order("name").order("id").limit(1000),
-    ctx.db.from("course_bag_award_drafts").select("courses").eq("activity_id", activityId).maybeSingle(),
+    ctx.db.from("course_bag_award_drafts").select("courses,purchase_rules").eq("activity_id", activityId).maybeSingle(),
   ]);
   if (catalog.error || draft.error || catalog.data.length >= 1000) return reply({ error: "課程或草稿無法完整讀取" }, 503);
-  return reply({ choices: catalog.data, selected: draft.data?.courses ?? [] });
+  return reply({ choices: catalog.data, selected: draft.data?.courses ?? [], purchaseRules: draft.data?.purchase_rules ?? null });
 }
 
 export async function POST(request: Request) {
@@ -64,8 +65,13 @@ export async function POST(request: Request) {
     .eq("is_active", true).in("id", ids).order("id");
   if (courses.error) return reply({ error: "正式課程暫時無法驗證" }, 503);
   if (courses.data.length !== ids.length) return reply({ error: "選取的課程已失效，請重新讀取" }, 409);
+  const rules = input?.purchaseRules;
+  if (rules !== undefined && (!rules || typeof rules !== "object" || Object.keys(rules).length !== prices.length ||
+      prices.some(price => !Number.isInteger(rules[price]?.limit) || rules[price].limit < 1 ||
+        rules[price].limit > 999999999 || !["once","cumulative"].includes(rules[price]?.mode))))
+    return reply({ error: "請輸入每個獎項的有效堂數與購買方式" }, 400);
   const saved = await ctx.db.from("course_bag_award_drafts").upsert({
-    activity_id: activityId, courses: courses.data, updated_by: ctx.actor, updated_at: new Date().toISOString(),
+    activity_id: activityId, courses: courses.data, ...(rules===undefined?{}:{purchase_rules:rules}), updated_by: ctx.actor, updated_at: new Date().toISOString(),
   });
   return saved.error ? reply({ error: "草稿尚未儲存" }, 503) : reply({ saved: true });
 }
