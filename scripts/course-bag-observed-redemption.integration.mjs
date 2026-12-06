@@ -16,11 +16,11 @@ try {
   [a,b] = await Promise.all([connect(database),connect(database)]);
   await a.query(`
     create table course_bag_units(transaction_id uuid,position int,customer_id uuid,drawn_at timestamptz,refunded_at timestamptz,redeemed_at timestamptz,redeemed_by text);
-    create table customers(id uuid primary key);
+    create table customers(id uuid primary key,status text,organization_id uuid);
     alter table course_bag_units add primary key(transaction_id,position);
     create table transactions(id uuid,customer_id uuid,status text,voided_at timestamptz);
     create table course_bag_refund_reviews(transaction_id uuid,position int);
-    alter table course_bag_units add prize_id uuid;
+    alter table course_bag_units add prize_id uuid, add draw_request uuid default gen_random_uuid(), add prize_name text, add draw_deadline timestamptz;
     alter table transactions add organization_id uuid;
     create table course_bag_order_snapshots(transaction_id uuid,release_id uuid);
     create table course_bag_release_versions(id uuid,activity_id uuid,prize_pool_snapshot jsonb);
@@ -32,25 +32,26 @@ try {
     "20261206061000_course_bag_checkout_recovery",
     "20261206062000_course_bag_checkout_quote",
     "20261206063000_course_bag_batch_reservation",
+    "20261206064000_course_bag_member_redemption_receipts",
   ]) {
     await a.query(await readFile(new URL(`../supabase/migrations/${migration}.sql`,import.meta.url),"utf8"));
   }
   const [checkout, customer, draft, receipt, purchase] = Array.from({length:5}, randomUUID);
   const finalize = "select course_bag_finalize_observed_checkout($1) receipt";
   const redeemed = async () => (await a.query("select count(*)::int n from course_bag_units where redeemed_at is not null")).rows[0].n;
-  await a.query("insert into customers values($1)",[customer]);
+  await a.query("insert into customers values($1,'ACTIVE','62bd49b6-a4c3-4da1-b53e-4746923685f1')",[customer]);
   await a.query("insert into transactions values($1,$2,'COMPLETED',null,'62bd49b6-a4c3-4da1-b53e-4746923685f1')",[purchase,customer]);
   await a.query("insert into course_bag_units select $1,n,$2,now(),null,null,null,null from generate_series(1,2) n",[purchase,customer]);
   const [release,prize,course,secondPrize] = Array.from({length:4},randomUUID);
   await a.query("update course_bag_units set prize_id=case when position=1 then $1::uuid else $2::uuid end",[prize,secondPrize]);
   await a.query("insert into course_bag_order_snapshots values($1,$2)",[purchase,release]);
   await a.query("insert into course_bag_release_versions values($1,'1f394965-143c-4c0d-a24c-74ba09ecd90b',$2)",
-    [release,JSON.stringify([{ id:prize, coursePrice:1440, courses:[{id:course}] },{ id:secondPrize, coursePrice:1240, courses:[{id:course}] }])]);
+    [release,JSON.stringify([{ id:prize, coursePrice:1440, courses:[{id:course,name:"Fixture course"}] },{ id:secondPrize, coursePrice:1240, courses:[{id:course,name:"Fixture course"}] }])]);
   const available = "select * from course_bag_available_checkout_awards($1)";
   const awards = await a.query(available,[customer]);
   assert.equal(awards.rowCount,2);
   assert.equal(awards.rows[0].course_price,1440);
-  assert.deepEqual(awards.rows[0].courses,[{id:course}]);
+  assert.deepEqual(awards.rows[0].courses,[{id:course,name:"Fixture course"}]);
   assert.equal((await a.query(available,[randomUUID()])).rowCount,0);
   const bookingCustomer = randomUUID();
   const lines = [1,2].map(position=>({line_id:randomUUID(),course_id:course,purchase_id:purchase,
@@ -89,6 +90,12 @@ try {
   assert.equal((await concurrent).rows[0].receipt,receipt);
   assert.equal(await redeemed(),2);
   assert.equal((await a.query("select award_count from course_bag_checkout_redemptions")).rows[0].award_count,2);
+  const rights = "select course_bag_member_paid_rights($1) as rights";
+  const result = (await a.query(rights,[customer])).rows[0].rights.records;
+  assert.equal(result.length,2);
+  assert.ok(result.every(record => record.redemption_receipt_id===receipt &&
+    record.redemption_total===3979 && record.redeemed_course_name==="Fixture course"));
+  assert.deepEqual((await a.query(rights,[randomUUID()])).rows[0].rights.records,[]);
   const grants = await a.query("select role,has_function_privilege(role,'course_bag_finalize_observed_checkout(uuid)','EXECUTE') permitted from unnest(array['anon','authenticated','service_role']) role");
   assert.ok(grants.rows.every(row=>!row.permitted));
   assert.equal((await a.query("select count(*)::int n from course_bag_booking_payment_observations")).rows[0].n,1);
