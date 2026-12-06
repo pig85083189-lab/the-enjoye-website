@@ -17,6 +17,7 @@ type Receipt = {
   packageRefundStage?: "reserved" | "review" | "refunded" | null;
   packageRefundReason?: string | null;
   canRecordPackageRefund?: boolean;
+  retailBagRefundStage?: "reserved" | "review" | null;
   transaction_items: { id: string; name_snapshot: string; quantity: number; line_total_minor: number }[];
 };
 type Sale = {
@@ -152,13 +153,17 @@ export function ProductSalesPanel({
     void run(async () => {
       const isPackage = refund.packageRefundStage !== undefined;
       const preparing = isPackage && refund.packageRefundStage === null;
+      const prepareRetail = refund.retailBagRefundStage === null;
       const result = await request<{ stage?: string }>({ organizationId }, {
-        action: !isPackage ? "void" : preparing ? "preparePackageRefund" : "confirmPackageRefund",
+        action: prepareRetail ? "prepareRetailBagRefund" : !isPackage ? "void" : preparing ? "preparePackageRefund" : "confirmPackageRefund",
         transactionId: refund.id, reason: reason.trim(), amountMinor: refund.total_minor, refundConfirmed: !preparing,
       });
       setRefund(null);
       setReason("");
-      if (!isPackage) {
+      if (prepareRetail) {
+        setNotice(result.stage === "review" ? "此福袋已抽獎，已轉主管個案審查。"
+          : "已暫停此筆福袋抽獎，依原收款方式全額退款後，請回到本筆交易登錄。");
+      } else if (!isPackage) {
         setNotice("退款已登錄，應回補的庫存已回補。");
         onStockChanged();
       } else {
@@ -239,15 +244,15 @@ export function ProductSalesPanel({
           {receipts?.length === 0 && <p className="text-sm text-secondary-text">查無商品購買紀錄。</p>}
           {receipts?.map(receipt => <article key={receipt.id} className="space-y-1 rounded-xl border border-border p-3 text-sm">
             <p>{receipt.transaction_number} · {receipt.packageRefundStage === "refunded" ? "已退款" :
-              receipt.packageRefundStage === "review" ? "退款審查中" :
-              receipt.packageRefundStage === "reserved" ? "待登錄退款" :
+              (receipt.packageRefundStage === "review" || receipt.retailBagRefundStage === "review") ? "退款審查中" :
+              (receipt.packageRefundStage === "reserved" || receipt.retailBagRefundStage === "reserved") ? "待登錄退款" :
               receipt.status === "VOIDED" ? "已作廢" : "已結帳"}</p>
             <time dateTime={receipt.completed_at}>{new Date(receipt.completed_at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</time>
             {receipt.transaction_items.map(line => <p key={line.id}>{line.name_snapshot} × {line.quantity} · {formatTwd(line.line_total_minor)}</p>)}
-            {canRefund && (receipt.standalone || receipt.packageRefundStage === null || (receipt.packageRefundStage === "reserved" && receipt.canRecordPackageRefund)) && receipt.status === "COMPLETED" &&
+            {canRefund && (receipt.standalone || receipt.retailBagRefundStage === null || (receipt.retailBagRefundStage === "reserved" && receipt.canRecordPackageRefund) || receipt.packageRefundStage === null || (receipt.packageRefundStage === "reserved" && receipt.canRecordPackageRefund)) && receipt.status === "COMPLETED" &&
               <Button type="button" variant="secondary" disabled={busy || Boolean(pending)} onClick={() => {
                 setRefund(receipt); setReason(receipt.packageRefundReason ?? "");
-              }}>{receipt.packageRefundStage === null ? "檢查套票退款資格" : "登錄整筆退款"}</Button>}
+              }}>{receipt.retailBagRefundStage === null ? "檢查福袋退款資格" : receipt.packageRefundStage === null ? "檢查套票退款資格" : "登錄整筆退款"}</Button>}
             {receipt.packageRefundStage === "reserved" && !receipt.canRecordPackageRefund && <p>由原登記主管處理。</p>}
             {receipt.packageRefundStage === "review" && <p>主管個案審查 · {receipt.packageRefundReason}</p>}
           </article>)}
@@ -257,13 +262,13 @@ export function ProductSalesPanel({
           </div>}
         </section>
         {refund && <form onSubmit={reverse} className="space-y-2 rounded-xl border border-border p-3 text-sm">
-          {refund.packageRefundStage === null
+          {refund.retailBagRefundStage === null ? <p>先檢查福袋使用狀態。符合全額退款資格時，系統會暫停此筆抽獎。</p> : refund.packageRefundStage === null
             ? <p>先檢查 {refund.transaction_number} 的使用紀錄。符合全額退款資格時，系統會暫停扣堂。</p>
             : <p>請確認 {refund.transaction_number} 已依原收款方式退回 {formatTwd(refund.total_minor)}，再登錄{refund.packageRefundStage === "reserved" ? "撤銷套票" : "回補"}。</p>}
           <label className="block">退款原因<input required className={field} maxLength={500} value={reason}
             onChange={event => setReason(event.target.value)}/></label>
           <div className="flex gap-2">
-            <Button type="submit" disabled={busy || !reason.trim()}>{refund.packageRefundStage === null ? "檢查並保留退款" : refund.packageRefundStage === "reserved" ? "確認已退款並撤銷套票" : "確認已退款並回補"}</Button>
+            <Button type="submit" disabled={busy || !reason.trim()}>{refund.retailBagRefundStage === null || refund.packageRefundStage === null ? "檢查並保留退款" : refund.packageRefundStage === "reserved" ? "確認已退款並撤銷套票" : "確認已退款並回補"}</Button>
             <Button type="button" variant="secondary" disabled={busy} onClick={() => setRefund(null)}>返回</Button>
           </div>
         </form>}

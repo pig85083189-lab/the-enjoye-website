@@ -71,9 +71,23 @@ export async function GET(request: Request) {
     .order("completed_at", { ascending: false }).order("id", { ascending: false })
     .range(page * 25, page * 25 + 25);
   if (records.error) return reject("商品購買紀錄暫時無法查詢", 503);
-  const receipts = records.data.slice(0, 25).map(({ app_id, ...row }) => ({ ...row, standalone: typeof app_id === "string" && app_id.startsWith("product-sale-") }));
+  let receipts = records.data.slice(0, 25).map(({ app_id, ...row }) => ({ ...row, standalone: typeof app_id === "string" && app_id.startsWith("product-sale-") }));
   if (params.get("includeBagPackages") !== "1" || !["OWNER", "MANAGER"].includes(scope.staff.role)) {
     return reply({ receipts, hasMore: records.data.length === 26 });
+  }
+  const bagReceipts = receipts.filter(row => row.transaction_items.some(
+    line => line.reference_id === "5f915847-d724-44b9-b07e-06f94b1ef813"));
+  if (bagReceipts.length) {
+    const bagStatus = await scope.db.rpc("course_bag_retail_refund_status", {
+      p_org: scope.organization, p_transactions: bagReceipts.map(row => row.id), p_actor: scope.staff.userId,
+    });
+    receipts = receipts.map(row => {
+      if (!bagReceipts.some(bag => bag.id === row.id)) return row;
+      const status = Array.isArray(bagStatus.data) ? bagStatus.data.find(entry => entry.transaction_id===row.id) : null;
+      return { ...row, standalone: false, ...(status ? {
+        retailBagRefundStage: status.stage, canRecordPackageRefund: status.can_record,
+      } : {}) };
+    });
   }
   const packages = await scope.db.rpc("course_bag_package_refund_receipts", {
     p_org: scope.organization, p_member: customerId, p_locations: scope.staff.locationIds, p_page: page, p_actor: scope.staff.userId,
@@ -117,6 +131,17 @@ export async function POST(request: Request) {
     if (reversal.error?.message === "course_bag_refund_assigned") return reject("此筆退款已由另一位主管處理", 409);
     if (reversal.error) return reject("套票退款操作未完成，請查核原交易及退款狀態", 409);
     return reply(reversal.data);
+  }
+
+  if (body.action === "prepareRetailBagRefund") {
+    if (!["OWNER", "MANAGER"].includes(staff.role)) return reject("沒有福袋退款權限", 403);
+    if (!isId(body.transactionId) || typeof body.reason !== "string" || !body.reason.trim() ||
+        body.reason.length > 500) return reject("請核對福袋交易及退款原因", 400);
+    const result = await db.rpc("course_bag_prepare_retail_refund", {
+      p_org: organization, p_transaction: body.transactionId, p_actor: staff.userId,
+      p_reason: body.reason, p_amount: amount,
+    });
+    return result.error ? reject("福袋退款檢查未完成", 409) : reply(result.data);
   }
 
   if (body.action === "void") {

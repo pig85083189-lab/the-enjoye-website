@@ -11,7 +11,7 @@ const bookingOrg = "f59c48df-68d1-4718-822c-f03e21aa5d9d";
 
 export async function GET(request: Request) {
   if (!enabled()) return reply({ available: false }, 404);
-  const scope = await readCourseBagCheckoutScope(new URL(request.url).searchParams.get("draft"));
+  const scope = await readCourseBagCheckoutScope(new URL(request.url).searchParams.get("draft"), true);
   if (scope instanceof Response) return scope;
   const rights = await scope.finance.rpc("course_bag_member_package_rights", { p_member: scope.customer });
   if (rights.error || !Array.isArray(rights.data?.records)) return reply({ error: "暫時無法讀取福袋權益" }, 503);
@@ -49,7 +49,7 @@ export async function POST(request: Request) {
   } catch (error) {
     return reply({ error: error instanceof Error ? error.message : "付款資料無效" }, 400);
   }
-  const scope = await readCourseBagCheckoutScope(draft);
+  const scope = await readCourseBagCheckoutScope(draft, true);
   if (scope instanceof Response) return scope.ok ? reply({ error: "無法確認結帳會員" }, 409) : scope;
   const actor = scope.actor.membership.authUserId;
   if (!actor) return reply({ error: "沒有結帳權限" }, 403);

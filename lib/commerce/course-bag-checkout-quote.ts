@@ -10,7 +10,7 @@ const financeOrg = "62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const reply = (body: object, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 
-export async function readCourseBagCheckoutScope(draftId: unknown) {
+export async function readCourseBagCheckoutScope(draftId: unknown, acceptVerifiedSource = false) {
   if (typeof draftId !== "string" || !draftId || draftId.length > 160)
     return reply({ available: false }, 400);
 
@@ -44,10 +44,22 @@ export async function readCourseBagCheckoutScope(draftId: unknown) {
     return reply({ available: false },503);
   if (!location.data || !actor.membership.locationIds.includes(location.data.app_id))
     return reply({ available: false },403);
-  if (!pair.data || !source.data?.verified_at || !/^[a-f0-9]{64}$/i.test(source.data.line_subject_hash) || !items.data?.length || items.data.length>100)
+  if (!source.data?.verified_at || !/^[a-f0-9]{64}$/i.test(source.data.line_subject_hash) || !items.data?.length || items.data.length>100)
     return reply({ available: false });
 
-  const customer = pair.data.finance_customer_id;
+  let customer = pair.data?.finance_customer_id;
+  if (!customer && acceptVerifiedSource) {
+    const [sourceLink, previouslyPaired] = await Promise.all([
+      finance.from("booking_source_customer_links").select("finance_booking_customer_id")
+        .eq("organization_id",financeOrg).eq("source_customer_key",row.customer_id)
+        .eq("status","ACTIVE").eq("evidence_kind","LINE_VERIFIED_SESSION").is("revoked_at",null).maybeSingle(),
+      finance.from("member_booking_finance_identity_links").select("id")
+        .eq("organization_id",financeOrg).eq("booking_customer_id",row.customer_id).limit(1),
+    ]);
+    if (sourceLink.error || previouslyPaired.error) return reply({ available: false },503);
+    if (!previouslyPaired.data?.length) customer = sourceLink.data?.finance_booking_customer_id;
+  }
+  if (!customer) return reply({ available: false });
   const [destination, current, bookingOwners, legacy, bookingCustomer] = await Promise.all([
     finance.from("member_line_customer_links").select("line_subject_hash,verified_at")
       .eq("organization_id",financeOrg).eq("customer_id",customer).maybeSingle(),
