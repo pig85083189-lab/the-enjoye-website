@@ -184,7 +184,7 @@ export async function POST(request: Request) {
             return fail(400, "福袋結帳請求無效");
           const input = formal as Record<string,unknown>;
           const first = await settleFirstCourseBagCheckout(draftId, expectedUpdatedAt, input.checkoutId, input.selections);
-          if (first.status !== 200 || !first.checkoutId)
+          if (first.status !== 200 || !("checkoutId" in first))
             return fail(first.status, "福袋結帳未完成，請使用原結帳單核對");
           checkoutId = first.checkoutId;
         }
