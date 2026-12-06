@@ -107,7 +107,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("refunds an unused bag package through re
       try {
         await finance.query("begin");
         expect(await (await send(fresh)).json()).toMatchObject({ stage:"reserved" });
-        const attempted = postDeduction(second,fresh).then(()=>null,error=>error.message);
+        const attempted = postDeduction(second,fresh).then(()=>null,(error: Error)=>error.message);
         await expectLock(finance,second);
         await finance.query("commit");
         expect(await attempted).toContain("無法扣堂");
