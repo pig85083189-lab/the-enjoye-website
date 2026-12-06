@@ -1,3 +1,4 @@
+import { recoverCourseBagCheckout } from "@/lib/commerce/course-bag-checkout-recovery";
 import { NextResponse } from "next/server";
 import { readCourseBagCheckoutQuote } from "@/lib/commerce/course-bag-checkout-quote";
 import { grantSettledBookingSpend } from "@/lib/lucky-draw/booking-spend-server";
@@ -163,6 +164,29 @@ export async function POST(request: Request) {
     if (action === "settle") {
       const booking = await createClient();
       const draft = await booking.from("checkout_drafts").select("id").eq("app_id", draftId).maybeSingle();
+      if (process.env.COURSE_BAG_FORMAL_RECOVERY_ENABLED === "true") {
+        // An enrolled draft must never fall back to a new settlement attempt.
+        // An unavailable lookup is inconclusive, so no payment call is made.
+        const admin = createServiceRoleClient();
+        if (!admin || draft.error || !draft.data?.id)
+          return fail(503, "暫時無法確認福袋結帳狀態");
+        const enrollment = await admin.rpc("course_bag_find_checkout_enrollment", { p_draft: draft.data.id });
+        if (enrollment.error) return fail(503, "暫時無法確認福袋結帳狀態");
+        if (enrollment.data) {
+          if (request.headers.get("origin") !== new URL(request.url).origin)
+            return fail(403, "來源驗證失敗");
+          const recovery = await recoverCourseBagCheckout(enrollment.data, draft.data.id);
+          if (!recovery.ok)
+            return fail(recovery.status, "福袋交易待確認，請使用原結帳單重試");
+          const redeemed = await recovery.json();
+          const read = await admin.rpc("course_bag_read_recovered_checkout", {
+            p_checkout: enrollment.data, p_receipt: redeemed.receiptId,
+          });
+          if (read.error || !read.data) return fail(503, "福袋收據暫時無法讀取，請重試");
+          const bundle = commerceBundleFromRemoteJson(read.data);
+          return NextResponse.json({ bundle }, { headers: { "Cache-Control": "private, no-store" } });
+        }
+      }
       const payments = draft.data?.id
         ? await booking.from("checkout_payments").select("method, amount_minor").eq("checkout_draft_id", draft.data.id)
         : { data: null, error: draft.error };
