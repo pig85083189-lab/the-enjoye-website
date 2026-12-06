@@ -10,7 +10,7 @@ try {
   await admin.query("create database "+name);
   [a,b]=await Promise.all([connect(name),connect(name)]);
   await a.query("create table customers(id uuid primary key,organization_id uuid,status text)");
-  for(const migration of ["20261205210000_course_bag_supervised_test","20261206030000_course_bag_test_checkout","20261206040000_course_bag_test_checkout_batch"]) {
+  for(const migration of ["20261205210000_course_bag_supervised_test","20261206030000_course_bag_test_checkout","20261206040000_course_bag_test_checkout_batch","20261206100000_course_bag_test_checkout_request_scope"]) {
     await a.query(await readFile(new URL("../supabase/migrations/"+migration+".sql",import.meta.url),"utf8"));
   }
   const [member,other,course]=Array.from({length:3},randomUUID);
@@ -52,7 +52,8 @@ try {
   assert.deepEqual(results[0],results[1]);
   assert.equal(results[0].total,2780);
   assert.equal(results[0].saved,1320);
-  await assert.rejects(batch(b,lines,randomUUID()),/course_bag_test_checkout_conflict/);
+  await assert.rejects(batch(b,[{...lines[0],regular:1900},lines[1]]),/course_bag_test_checkout_conflict/);
+  await assert.rejects(batch(b,lines,randomUUID()),/course_bag_test_award_used/);
   const history=await read(a,member);
   assert.equal(history.filter(row=>row.receiptId===request&&row.total===2780).length,2);
   await assert.rejects(batch(b,[{...lines[0],award:awardC},lines[1]],randomUUID(),randomUUID()),/course_bag_test_award_used/);
@@ -60,6 +61,19 @@ try {
   const keepOriginal=await batch(a,[{...lines[0],award:awardC},{...lines[1],award:null}],randomUUID(),randomUUID());
   assert.equal(keepOriginal.total,3540);
   assert.deepEqual(await read(b,other),[]);
+  const [awardD,awardE,nextRequest]=Array.from({length:3},randomUUID);
+  await a.query("insert into course_bag_test_results(id,member_id,prize_id,prize_name) values($1,$2,4,'D'),($3,$2,2,'E')",[awardD,member,awardE]);
+  const nextLines=[{...lines[0],award:awardD},{...lines[1],regular:1800,award:awardE}];
+  const next=async db=>(await db.query(
+    "select course_bag_test_checkout_pay_batch($1,$2,$3,$4,1299,'manager') receipt",
+    [nextRequest,draft,member,JSON.stringify(nextLines)],
+  )).rows[0].receipt;
+  const nextReceipt=await next(a);
+  assert.equal(nextReceipt.total,3779);
+  assert.deepEqual(await next(b),nextReceipt);
+  assert.equal((await read(a,member)).filter(row=>row.receiptId===nextRequest&&row.total===3779).length,2);
+  assert.equal((await read(a,member)).filter(row=>row.receiptId===request).length,2);
+  console.log("PASS: same draft accepts a new NT$3,779 simulation with unused awards and preserves the prior batch");
   console.log("PASS batch price 2780, shared history, concurrent replay, duplicate selection rejection, all-or-nothing rollback and unselected course original price");
   console.log("PASS four prices, add-on unchanged, foreign-member denied, concurrent single use, replay, isolated history and unchanged test inventory");
 } finally {
