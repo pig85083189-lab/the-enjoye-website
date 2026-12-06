@@ -218,7 +218,7 @@ export function CheckoutPanel({
     return sum + (award ? course.regular - award.price : 0);
   }, 0) ?? 0;
   const hasFormalSelection = Object.values(awardSelections).some(Boolean);
-  const limitedFormalDraft = quote && hasFormalSelection;
+  const limitedFormalDraft = hasFormalSelection ? quote : null;
 
   const [error, setError] = useState("");
   const [addOpen, setAddOpen] = useState(false);
