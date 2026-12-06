@@ -14,6 +14,13 @@ export async function withFinancePackageFixture(run) {
   const bookingName = prefix + "_booking";
   let finance, second, booking;
   try {
+    await admin.query(`
+      do $$ begin
+        if not exists(select from pg_roles where rolname='anon') then create role anon; end if;
+        if not exists(select from pg_roles where rolname='authenticated') then create role authenticated; end if;
+        if not exists(select from pg_roles where rolname='service_role') then create role service_role; end if;
+      end $$;
+    `);
     await admin.query(`create database ${financeName}`);
     await admin.query(`create database ${bookingName}`);
     [finance, second, booking] = await Promise.all(
@@ -52,6 +59,7 @@ export async function withFinancePackageFixture(run) {
       "migrations/20261205200000_course_bag_unit_ledger.sql",
       "migrations/20261205220000_course_bag_atomic_unit_checkout.sql",
       "migrations/20261206010000_course_bag_checkout_reservations.sql",
+      "migrations/20261206062000_course_bag_checkout_quote.sql",
       "migrations/20261206102000_course_bag_package_quota.sql",
       "migrations/20261206103000_course_bag_member_purchase_rights.sql",
       "migrations/20261206104000_course_bag_confirm_package_purchase.sql",

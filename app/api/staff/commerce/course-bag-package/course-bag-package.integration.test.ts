@@ -104,6 +104,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs package sales through HTTP, with or
       };
       const quote = await (await fetch(url + "?draft=booked")).json();
       expect(quote.awards?.[0]?.remainingPurchaseSessions, JSON.stringify(quote)).toBe(20);
+      expect((await finance.query("select * from course_bag_available_checkout_awards($1)", [member])).rows).toEqual([]);
       test.actor = false;
       expect((await send(intent(5))).status).toBe(403);
       test.actor = true;
@@ -156,7 +157,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs package sales through HTTP, with or
       expect((await finance.query("select count(*)::int as n from customer_packages")).rows[0].n).toBe(3);
       expect((await booking.query("select status from checkout_drafts")).rows[0].status).toBe("OPEN");
       expect((await finance.query(`select has_function_privilege('authenticated',
-        'course_bag_settle_finance_package(uuid,uuid,integer,uuid,uuid,text,integer,uuid,text,jsonb)','execute') as allowed`)).rows[0].allowed).toBe(false);
+        'course_bag_settle_finance_package(uuid,uuid,integer,uuid,uuid,uuid,text,integer,uuid,text,jsonb)','execute') as allowed`)).rows[0].allowed).toBe(false);
     });
   } finally {
     vi.unstubAllEnvs();

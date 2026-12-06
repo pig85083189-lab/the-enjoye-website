@@ -60,7 +60,7 @@ export async function POST(request: Request) {
 
   const payment = await scope.finance.rpc("course_bag_settle_finance_package", {
     p_request: requestId, p_purchase: purchaseId, p_position: position,
-    p_member: scope.customer, p_course: courseId, p_course_app_id: course.data.app_id,
+    p_member: scope.customer, p_booking_customer: scope.row.customer_id, p_course: courseId, p_course_app_id: course.data.app_id,
     p_sessions: sessions, p_actor: actor, p_location_app_id: scope.locationAppId, p_payments: payments,
   });
   if (payment.error) {

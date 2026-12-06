@@ -12,7 +12,7 @@ alter table public.course_bag_finance_package_checkouts enable row level securit
 revoke all on public.course_bag_finance_package_checkouts from public, anon, authenticated, service_role;
 
 create function public.course_bag_settle_finance_package(
-  p_request uuid, p_purchase uuid, p_position integer, p_member uuid,
+  p_request uuid, p_purchase uuid, p_position integer, p_member uuid, p_booking_customer uuid,
   p_course uuid, p_course_app_id text, p_sessions integer,
   p_actor uuid, p_location_app_id text, p_payments jsonb
 ) returns jsonb
@@ -40,6 +40,11 @@ begin
   perform pg_advisory_xact_lock(hashtextextended(checkout_app, 0));
   select l.id into strict finance_location from public.locations l
     where l.organization_id = org and l.app_id = p_location_app_id and l.is_active;
+  perform 1 from public.member_booking_finance_identity_links l
+    where l.organization_id = org and l.booking_organization_id = 'f59c48df-68d1-4718-822c-f03e21aa5d9d'
+      and l.booking_customer_id = p_booking_customer and l.finance_customer_id = p_member
+      and l.revoked_at is null for share;
+  if not found then raise exception 'course_bag_member_unavailable'; end if;
   select c.app_id into strict customer_app from public.customers c
     where c.organization_id = org and c.id = p_member and c.status = 'ACTIVE';
   if customer_app is null or not public.customer_line_membership_is_current(org, p_member) then
@@ -128,8 +133,62 @@ begin
   return jsonb_build_object('receiptId',receipt,'packageId',package_id,'amount',amount,'sessions',p_sessions);
 end;
 $$;
-revoke all on function public.course_bag_settle_finance_package(uuid,uuid,integer,uuid,uuid,text,integer,uuid,text,jsonb)
+revoke all on function public.course_bag_settle_finance_package(uuid,uuid,integer,uuid,uuid,uuid,text,integer,uuid,text,jsonb)
   from public,anon,authenticated,service_role;
-grant execute on function public.course_bag_settle_finance_package(uuid,uuid,integer,uuid,uuid,text,integer,uuid,text,jsonb)
+grant execute on function public.course_bag_settle_finance_package(uuid,uuid,integer,uuid,uuid,uuid,text,integer,uuid,text,jsonb)
   to service_role;
+
+-- A version that grants package quota cannot also be consumed through the
+-- legacy single-course benefit. Older snapshots retain their legacy flow.
+create function public.course_bag_award_uses_package_quota(p_purchase uuid,p_position integer)
+returns boolean language sql stable security definer set search_path='' as $$
+  select exists(
+    select 1 from public.course_bag_units u
+    join public.course_bag_order_snapshots s on s.transaction_id=u.transaction_id
+    join public.course_bag_release_versions r on r.id=s.release_id
+    cross join lateral jsonb_array_elements(r.prize_pool_snapshot) p
+    where u.transaction_id=p_purchase and u.position=p_position
+      and p->>'id'=u.prize_id::text and jsonb_typeof(p->'purchaseRule')='object'
+  );
+$$;
+revoke all on function public.course_bag_award_uses_package_quota(uuid,integer) from public,anon,authenticated,service_role;
+
+create function public.course_bag_guard_legacy_package_award()
+returns trigger language plpgsql security definer set search_path='' as $$
+begin
+  if public.course_bag_award_uses_package_quota(new.purchase_id,new.position) then
+    raise exception 'course_bag_package_purchase_required';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.course_bag_guard_legacy_package_award() from public,anon,authenticated,service_role;
+create trigger course_bag_guard_legacy_package_award
+  before insert or update on public.course_bag_checkout_reservations
+  for each row execute function public.course_bag_guard_legacy_package_award();
+
+create or replace function public.course_bag_available_checkout_awards(p_customer uuid)
+returns table(purchase_id uuid, award_position integer, course_price integer, courses jsonb)
+language sql stable security definer set search_path='' as $$
+  select u.transaction_id,u.position,(prize->>'coursePrice')::integer,prize->'courses'
+  from public.course_bag_units u
+  join public.transactions t on t.id=u.transaction_id and t.customer_id=u.customer_id
+  join public.course_bag_order_snapshots s on s.transaction_id=t.id
+  join public.course_bag_release_versions v on v.id=s.release_id
+  cross join lateral jsonb_array_elements(v.prize_pool_snapshot) prize
+  where u.customer_id=p_customer
+    and t.organization_id='62bd49b6-a4c3-4da1-b53e-4746923685f1'
+    and v.activity_id='1f394965-143c-4c0d-a24c-74ba09ecd90b'
+    and t.status='COMPLETED' and t.voided_at is null
+    and u.drawn_at is not null and u.refunded_at is null and u.redeemed_at is null
+    and prize->>'id'=u.prize_id::text
+    and prize->>'coursePrice' in ('1140','1240','1340','1440')
+    and not exists(select 1 from public.course_bag_refund_reviews q
+      where (q.transaction_id,q.position)=(u.transaction_id,u.position))
+    and not exists(select 1 from public.course_bag_checkout_reservations r
+      where (r.purchase_id,r.position)=(u.transaction_id,u.position))
+    and not public.course_bag_award_uses_package_quota(u.transaction_id,u.position)
+  order by u.transaction_id,u.position;
+$$;
+
 commit;
