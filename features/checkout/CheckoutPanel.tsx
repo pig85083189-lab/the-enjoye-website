@@ -89,6 +89,16 @@ interface CheckoutPanelProps {
   remoteTransaction?: Transaction | null;
 }
 
+type FormalAward = { purchaseId: string; position: number; price: number };
+type FormalQuote = {
+  originalTotal: number;
+  courses: { id: string; regular: number; awards: FormalAward[] }[];
+};
+
+function formalAwardKey(award: FormalAward) {
+  return `${award.purchaseId}:${award.position}`;
+}
+
 export function CheckoutPanel({
   item,
   customer,
@@ -180,6 +190,36 @@ export function CheckoutPanel({
   const [voucherSelection,setVoucherSelection]=useState<{key:string;ids:string[]}>({key:"",ids:[]});
   const voucherKey=JSON.stringify([organizationId,liveDraft?.id,item.customerId]);
   const selectedVouchers=voucherSelection.key===voucherKey?voucherSelection.ids:[];
+  const formalDraftKey = liveDraft ? `${liveDraft.id}:${liveDraft.updatedAt}` : "";
+  const formalDraftId = liveDraft?.id;
+  const [formalQuote, setFormalQuote] = useState<{ key: string; data: FormalQuote } | null>(null);
+  const [formalSelection, setFormalSelection] = useState<{ key: string; awards: Record<string, string> } | null>(null);
+  useEffect(() => {
+    if (!formalDraftId || !commerceRemoteWrite || readOnly) return;
+    const controller = new AbortController();
+    void fetch("/api/staff/commerce/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "course_bag_quote", draftId: formalDraftId }),
+      signal: controller.signal,
+    }).then(async response => {
+      if (!response.ok) return;
+      const data = await response.json();
+      if (data.available && !controller.signal.aborted)
+        setFormalQuote({ key: formalDraftKey, data });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [formalDraftId, formalDraftKey, commerceRemoteWrite, readOnly]);
+
+  const quote = formalQuote?.key === formalDraftKey ? formalQuote.data : null;
+  const awardSelections = formalSelection?.key === formalDraftKey ? formalSelection.awards : {};
+  const formalDiscount = quote?.courses.reduce((sum, course) => {
+    const award = course.awards.find(option => formalAwardKey(option) === awardSelections[course.id]);
+    return sum + (award ? course.regular - award.price : 0);
+  }, 0) ?? 0;
+  const hasFormalSelection = Object.values(awardSelections).some(Boolean);
+  const limitedFormalDraft = quote && hasFormalSelection;
+
   const [error, setError] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [discountType, setDiscountType] = useState<DiscountType>("ORDER_FIXED");
@@ -1315,6 +1355,34 @@ export function CheckoutPanel({
               )
             ) : null}
 
+            {!readOnly && quote && !pendingVoucher && !selectedRemotePackageId && !selectedVouchers.length && (
+              <section className="space-y-2 rounded-2xl border border-border p-3 text-sm">
+                <h3 className="font-semibold">正式福袋優惠試算</h3>
+                {quote.courses.filter(course => course.awards.length).map((course, index) => (
+                  <label key={course.id} className="block">
+                    主課程 {index + 1} · 原價 {formatTwd(course.regular)}
+                    <select className="mt-1 block w-full rounded-lg border border-border p-2"
+                      value={awardSelections[course.id] ?? ""}
+                      disabled={submitting}
+                      onChange={event => setFormalSelection({
+                        key: formalDraftKey,
+                        awards: { ...awardSelections, [course.id]: event.target.value },
+                      })}>
+                      <option value="">不使用優惠</option>
+                      {course.awards.map(award => {
+                        const key = formalAwardKey(award);
+                        return <option key={key} value={key}
+                          disabled={Object.entries(awardSelections).some(([line, value]) => line !== course.id && value === key)}>
+                          {formatTwd(award.price)} · {award.purchaseId.slice(0, 8)} / {award.position}
+                        </option>;
+                      })}
+                    </select>
+                  </label>
+                ))}
+                <p>優惠省下 {formatTwd(formalDiscount)} · 試算應付 {formatTwd(quote.originalTotal - formalDiscount)}</p>
+                <p>加購維持原價。正式福袋收款尚未開放。</p>
+              </section>
+            )}
             {!readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId && (
               <CourseBagCheckoutTest key={liveDraft.id} draftId={liveDraft.id} revision={liveDraft.updatedAt} />
             )}
@@ -1353,10 +1421,10 @@ export function CheckoutPanel({
             <button
               type="button"
               data-checkout-confirm
-              disabled={!canConfirm || submitting || Boolean(selectedRemotePackageId)}
+              disabled={!canConfirm || submitting || Boolean(selectedRemotePackageId) || Boolean(limitedFormalDraft)}
               className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => {
-                if (!liveDraft || !canConfirm || submitting || selectedRemotePackageId || pendingVoucher) return;
+                if (!liveDraft || !canConfirm || submitting || selectedRemotePackageId || pendingVoucher || limitedFormalDraft) return;
                 if (liveDraft.items.some(line => line.type === "PRODUCT")) {
                   setError("請先移除購物明細中的商品，並至商品頁單獨結帳");
                   return;
@@ -1415,7 +1483,7 @@ export function CheckoutPanel({
             >
               {checkoutConfirmCtaLabel({
                 packageRedemption: liveDraft?.packageRedemption,
-                dueMinor: total,
+                dueMinor: limitedFormalDraft ? limitedFormalDraft.originalTotal - formalDiscount : total,
               })}
             </button>
           )}
