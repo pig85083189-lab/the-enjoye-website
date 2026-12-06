@@ -20,11 +20,16 @@ try {
     create table course_bag_units(transaction_id uuid,position int,customer_id uuid,drawn_at timestamptz,refunded_at timestamptz,redeemed_at timestamptz,redeemed_by text);
     create table transactions(id uuid,customer_id uuid,status text,voided_at timestamptz);
     create table course_bag_refund_reviews(transaction_id uuid,position int);
+    alter table course_bag_units add prize_id uuid;
+    alter table transactions add organization_id uuid;
+    create table course_bag_order_snapshots(transaction_id uuid,release_id uuid);
+    create table course_bag_release_versions(id uuid,activity_id uuid,prize_pool_snapshot jsonb);
   `);
   for (const migration of [
     "20261206021000_course_bag_payment_observation",
     "20261206060000_course_bag_atomic_redemption",
     "20261206061000_course_bag_checkout_recovery",
+    "20261206062000_course_bag_checkout_quote",
   ]) {
     await a.query(await readFile(new URL(`../supabase/migrations/${migration}.sql`,import.meta.url),"utf8"));
   }
@@ -32,9 +37,21 @@ try {
   const finalize = "select course_bag_finalize_observed_checkout($1) receipt";
   const redeemed = async () => (await a.query("select count(*)::int n from course_bag_units where redeemed_at is not null")).rows[0].n;
   await a.query("insert into course_bag_checkout_intents values($1,$2,$3,'staff',now())",[checkout,customer,draft]);
-  await a.query("insert into transactions values($1,$2,'COMPLETED',null)",[purchase,customer]);
-  await a.query("insert into course_bag_units select $1,n,$2,now(),null,null,null from generate_series(1,2) n",[purchase,customer]);
+  await a.query("insert into transactions values($1,$2,'COMPLETED',null,'62bd49b6-a4c3-4da1-b53e-4746923685f1')",[purchase,customer]);
+  await a.query("insert into course_bag_units select $1,n,$2,now(),null,null,null,null from generate_series(1,2) n",[purchase,customer]);
+  const [release,prize,course] = Array.from({length:3},randomUUID);
+  await a.query("update course_bag_units set prize_id=$1",[prize]);
+  await a.query("insert into course_bag_order_snapshots values($1,$2)",[purchase,release]);
+  await a.query("insert into course_bag_release_versions values($1,'1f394965-143c-4c0d-a24c-74ba09ecd90b',$2)",
+    [release,JSON.stringify([{ id:prize, coursePrice:1340, courses:[{id:course}] }])]);
+  const available = "select * from course_bag_available_checkout_awards($1)";
+  const awards = await a.query(available,[customer]);
+  assert.equal(awards.rowCount,2);
+  assert.equal(awards.rows[0].course_price,1340);
+  assert.deepEqual(awards.rows[0].courses,[{id:course}]);
+  assert.equal((await a.query(available,[randomUUID()])).rowCount,0);
   await a.query("insert into course_bag_checkout_reservations select $1,$2,n from generate_series(1,2) n",[checkout,purchase]);
+  assert.equal((await a.query(available,[customer])).rowCount,0);
   await assert.rejects(a.query(finalize,[checkout]), /payment_not_confirmed/);
   assert.equal(await redeemed(),0);
   const bookingCustomer = randomUUID();
@@ -67,7 +84,7 @@ try {
   const grants = await a.query("select role,has_function_privilege(role,'course_bag_finalize_observed_checkout(uuid)','EXECUTE') permitted from unnest(array['anon','authenticated','service_role']) role");
   assert.ok(grants.rows.every(row=>!row.permitted));
   assert.equal((await a.query("select count(*)::int n from course_bag_booking_payment_observations")).rows[0].n,1);
-  console.log("PASS: unknown payment held, refund review rolls back whole batch, concurrent retry returns same receipt, RPC private");
+  console.log("PASS: unknown payment held, refund review rolls back whole batch, concurrent retry returns same receipt, RPC private, quote excludes cross-member and held awards");
 } finally {
   await a?.end();
   await b?.end();

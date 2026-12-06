@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { readCourseBagCheckoutQuote } from "@/lib/commerce/course-bag-checkout-quote";
 import { grantSettledBookingSpend } from "@/lib/lucky-draw/booking-spend-server";
 import { callBookingSourceCheckout, readBookingCheckoutSource } from "@/lib/commerce/booking-source-checkout-server";
 import { linkVerifiedLineBookingSource } from "@/lib/commerce/line-verified-booking-source-server";
@@ -59,6 +60,7 @@ export async function POST(request: Request) {
   const action = body.action;
   let checkoutStage = "request";
   try {
+    if (action === "course_bag_quote") return readCourseBagCheckoutQuote(body.draftId);
     if (action === "hydrate") {
       const appointmentId = typeof body.appointmentId === "string" ? body.appointmentId.trim() : "";
       const treatmentId = typeof body.treatmentId === "string" ? body.treatmentId.trim() : "";
