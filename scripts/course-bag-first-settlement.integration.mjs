@@ -9,7 +9,7 @@ async function connect(db) {
   await c.connect();
   return c;
 }
-export async function runFirstSettlement({draft=randomUUID(),customer=randomUUID(),checkout=randomUUID()}={}) {
+export async function runFirstSettlement({draft=randomUUID(),customer=randomUUID(),checkout=randomUUID(),beforeSettlement,afterSettlement}={}) {
 const database="first_settlement_"+randomUUID().replaceAll("-","");
 const admin=await connect("postgres");
 let booking, retry;
@@ -36,17 +36,26 @@ try {
     values($1,$3,$4,'a','SERVICE','course-a','A',1800,1,1800,1800),($2,$3,$4,'b','SERVICE','course-b','B',1800,1,1800,1800),
     (gen_random_uuid(),$3,$4,'addon','CUSTOM','booking-addon:demo','Add-on',1299,1,1299,1299)`,[lineA,lineB,org,draft]);
   await booking.query("insert into checkout_payments(organization_id,checkout_draft_id,method,amount_minor) values($1,$2,'CASH',4899)",[org,draft]);
-  await booking.query("insert into course_bag_booking_settlement_plans values($1,$2,$3,$4,$5,3979,$6,'{}',true)",[checkout,draft,customer,actor,row.updated_at,JSON.stringify({[lineA]:1440,[lineB]:1240})]);
+  const refused=randomUUID();
+  const amounts=JSON.stringify({[lineA]:1440,[lineB]:1240});
+  await booking.query("insert into course_bag_booking_settlement_plans values($1,$2,$3,$4,$5,3979,$6,'{}',false,null)",[refused,draft,customer,actor,row.updated_at,amounts]);
+  await assert.rejects(booking.query("update checkout_drafts set updated_at=now() where id=$1",[draft]), /payment_in_progress/);
+  assert.equal((await booking.query("select course_bag_release_rejected_checkout($1) released",[refused])).rows[0].released,true);
+  assert.equal((await booking.query("select course_bag_find_checkout_enrollment($1) id",[draft])).rows[0].id,null);
+  await booking.query("insert into course_bag_booking_settlement_plans values($1,$2,$3,$4,$5,3979,$6,'{}',true,null)",[checkout,draft,customer,actor,row.updated_at,JSON.stringify({[lineA]:1440,[lineB]:1240})]);
   await assert.rejects(booking.query("update checkout_drafts set updated_at=now() where id=$1",[draft]), /payment_in_progress/);
   const call="select course_bag_settle_prepared_checkout($1) evidence";
   await assert.rejects(booking.query(call,[checkout]), /forbidden/);
   await Promise.all([booking,retry].map(c=>c.query("select set_config('tests.uid',$1,false)",[actor])));
+  await beforeSettlement?.({booking,actor,draft,customer,checkout});
   const [first,second]=await Promise.all([booking.query(call,[checkout]),retry.query(call,[checkout])]);
   const evidence=first.rows[0].evidence;
   assert.equal(evidence.state,"confirmed");
   assert.equal(evidence.amount,3979);
+  assert.equal((await booking.query("select course_bag_release_rejected_checkout($1) released",[checkout])).rows[0].released,false);
   assert.deepEqual(second.rows[0].evidence,evidence);
   assert.equal((await booking.query("select count(*)::int as n from transactions")).rows[0].n,1);
+  await afterSettlement?.({booking,evidence});
   return evidence;
 } finally {
   await booking?.end();

@@ -1,9 +1,11 @@
 import { runFirstSettlement } from "./course-bag-first-settlement.integration.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { readFile } from "node:fs/promises";
 
 const { Client } = (await import(process.env.TEST_PG_DRIVER || "pg")).default;
+export async function runObservedRedemption({httpRecovery}={}) {
 const database = "observed_redemption_" + randomUUID().replaceAll("-", "");
 async function connect(db) {
   const client = new Client({host:"127.0.0.1", port:55432, user:"postgres", database:db});
@@ -34,6 +36,7 @@ try {
     "20261206062000_course_bag_checkout_quote",
     "20261206063000_course_bag_batch_reservation",
     "20261206064000_course_bag_member_redemption_receipts",
+    "20261206067000_course_bag_hold_outcome",
   ]) {
     await a.query(await readFile(new URL(`../supabase/migrations/${migration}.sql`,import.meta.url),"utf8"));
   }
@@ -60,13 +63,34 @@ try {
   const hold = "select course_bag_hold_checkout_batch($1,$2,$3,$4,'staff',4899,$5) total";
   const holdArgs = [checkout,draft,customer,bookingCustomer];
   await assert.rejects(a.query(hold,[...holdArgs,JSON.stringify([lines[0],{...lines[1],course_id:randomUUID()}])]), /course_ineligible/);
+  const rejectedId=randomUUID();
+  const rejectedArgs=[rejectedId,randomUUID(),customer,bookingCustomer];
+  const outcome=hold.replace("course_bag_hold_checkout_batch","course_bag_request_checkout_hold");
+  const invalid=JSON.stringify([lines[0],{...lines[1],course_id:randomUUID()}]);
+  const [rejectA,rejectB]=await Promise.all([a.query(outcome,[...rejectedArgs,invalid]),b.query(outcome,[...rejectedArgs,invalid])]);
+  assert.deepEqual(rejectA.rows[0].total,{state:"rejected"});
+  assert.deepEqual(rejectB.rows[0].total,{state:"rejected"});
+  assert.deepEqual((await a.query(outcome,[...rejectedArgs,JSON.stringify(lines)])).rows[0].total,{state:"rejected"});
   assert.equal((await a.query(available,[customer])).rowCount,2);
   for (let i=0;i<2;i++)
     assert.equal((await a.query(hold,[...holdArgs,JSON.stringify(lines)])).rows[0].total,"3979");
   assert.equal((await a.query(available,[customer])).rowCount,0);
   await assert.rejects(a.query(finalize,[checkout]), /payment_not_confirmed/);
   assert.equal(await redeemed(),0);
-  const evidence = await runFirstSettlement({draft,customer:bookingCustomer,checkout});
+  const evidence = await runFirstSettlement({draft,customer:bookingCustomer,checkout,
+    beforeSettlement: async ({booking,actor})=>{
+      if (!httpRecovery) return;
+      await a.query("insert into course_bag_refund_reviews values($1,2)",[purchase]);
+      try {
+        const financeHold={p_checkout:checkout,p_draft:draft,p_finance_customer:customer,p_booking_customer:bookingCustomer,
+          p_staff:"staff",p_original_total:4899,p_lines:lines};
+        await booking.query("update course_bag_booking_settlement_plans set finance_hold=$2,hold_confirmed=false where checkout_id=$1",
+          [checkout,JSON.stringify(financeHold)]);
+        await httpRecovery({booking,finance:a,actor,checkout,draft,bookingCustomer});
+      }
+      finally { await a.query("delete from course_bag_refund_reviews where transaction_id=$1",[purchase]); }
+    },
+  });
   const receipt = evidence.receiptId;
   const settledAt = evidence.completedAt;
   const recover = "select course_bag_recover_verified_checkout($1,$2,$3,$4,$5,$6) receipt";
@@ -74,11 +98,13 @@ try {
   await assert.rejects(a.query(recover,[...args.slice(0,4),3980,settledAt]), /payment_plan_mismatch/);
   await assert.rejects(a.query(recover,[checkout,draft,randomUUID(),...args.slice(3)]), /payment_plan_mismatch/);
 
+  if (!httpRecovery) {
   await a.query("insert into course_bag_refund_reviews values($1,2)",[purchase]);
   await assert.rejects(a.query(recover,args), /award_unavailable/);
   assert.equal((await a.query("select count(*)::int n from course_bag_booking_payment_observations")).rows[0].n,0);
   assert.equal(await redeemed(),0);
   await a.query("delete from course_bag_refund_reviews where transaction_id=$1",[purchase]);
+  }
   await a.query("begin");
   assert.equal((await a.query(recover,args)).rows[0].receipt,receipt);
   const concurrent = b.query(recover,args);
@@ -109,3 +135,6 @@ try {
   await admin.query("drop database " + database);
   await admin.end();
 }
+}
+
+if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) await runObservedRedemption();

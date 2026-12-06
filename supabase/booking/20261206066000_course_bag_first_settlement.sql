@@ -2,15 +2,18 @@ begin;
 
 create table public.course_bag_booking_settlement_plans (
   checkout_id uuid primary key,
-  draft_id uuid not null unique references public.checkout_drafts(id),
+  draft_id uuid not null references public.checkout_drafts(id),
   customer_id uuid not null,
   actor uuid not null,
   draft_version timestamptz not null,
   expected_total bigint not null check(expected_total>0),
   prices jsonb not null check(jsonb_typeof(prices)='object'),
   finance_hold jsonb not null,
-  hold_confirmed boolean not null default false
+  hold_confirmed boolean not null default false,
+  hold_rejected_at timestamptz
 );
+create unique index course_bag_active_settlement_draft on public.course_bag_booking_settlement_plans(draft_id)
+  where hold_rejected_at is null;
 alter table public.course_bag_booking_settlement_plans enable row level security;
 revoke all on public.course_bag_booking_settlement_plans from public,anon,authenticated,service_role;
 grant select,insert on public.course_bag_booking_settlement_plans to service_role;
@@ -37,7 +40,7 @@ create function public.course_bag_fence_prepared_draft()
 returns trigger language plpgsql security definer set search_path='' as $$
 begin
   if exists(
-    select from public.course_bag_booking_settlement_plans p where p.draft_id=old.id
+    select from public.course_bag_booking_settlement_plans p where p.draft_id=old.id and p.hold_rejected_at is null
     and not exists(select from public.course_bag_booking_evidence_intents e where e.checkout_id=p.checkout_id)
   ) then raise exception 'course_bag_payment_in_progress'; end if;
   if tg_op='DELETE' then return old; end if;
@@ -54,7 +57,7 @@ returns uuid language sql stable security definer set search_path='' as $$
   select coalesce(
     (select checkout_id from public.course_bag_booking_evidence_intents where draft_id=p_draft
       and organization_id='f59c48df-68d1-4718-822c-f03e21aa5d9d'),
-    (select checkout_id from public.course_bag_booking_settlement_plans where draft_id=p_draft)
+    (select checkout_id from public.course_bag_booking_settlement_plans where draft_id=p_draft and hold_rejected_at is null)
   )
 $$;
 
@@ -80,7 +83,7 @@ begin
     return public.course_bag_read_booking_payment_evidence(p_checkout);
   end if;
 
-  if not plan.hold_confirmed then raise exception 'course_bag_hold_unconfirmed'; end if;
+  if plan.hold_rejected_at is not null or not plan.hold_confirmed then raise exception 'course_bag_hold_unconfirmed'; end if;
   if draft.status not in ('OPEN','READY') or draft.updated_at is distinct from plan.draft_version
     or draft.currency<>'TWD' or draft.discount_total_minor<>0
     or (draft.package_redemption is not null and draft.package_redemption<>'null'::jsonb)
@@ -129,4 +132,24 @@ $$;
 revoke all on function public.course_bag_settle_prepared_checkout(uuid) from public,anon,authenticated,service_role;
 grant execute on function public.course_bag_settle_prepared_checkout(uuid) to authenticated;
 
+-- Only the trusted coordinator may pass a durable finance rejection.
+create function public.course_bag_release_rejected_checkout(p_checkout uuid)
+returns boolean language plpgsql security definer set search_path='' as $$
+declare plan public.course_bag_booking_settlement_plans%rowtype;
+begin
+  select * into plan from public.course_bag_booking_settlement_plans where checkout_id=p_checkout;
+  if not found then return false; end if;
+  perform 1 from public.checkout_drafts where id=plan.draft_id and status in ('OPEN','READY') for update;
+  if not found then return false; end if;
+  if exists(select from public.transactions where checkout_draft_id=plan.draft_id)
+    or exists(select from public.course_bag_booking_evidence_intents where checkout_id=p_checkout)
+  then return false; end if;
+  update public.course_bag_booking_settlement_plans
+    set hold_rejected_at=coalesce(hold_rejected_at,clock_timestamp())
+    where checkout_id=p_checkout and not hold_confirmed;
+  return found;
+end;
+$$;
+revoke all on function public.course_bag_release_rejected_checkout(uuid) from public,anon,authenticated,service_role;
+grant execute on function public.course_bag_release_rejected_checkout(uuid) to service_role;
 commit;

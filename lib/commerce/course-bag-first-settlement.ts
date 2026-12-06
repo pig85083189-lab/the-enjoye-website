@@ -86,8 +86,14 @@ async function settlePreparedCourseBag(
   checkoutId:string,
   plan:{ draft_id:string; expected_total:number; finance_hold:Record<string, unknown> },
 ) {
-  const hold = await finance.rpc("course_bag_hold_checkout_batch",plan.finance_hold);
-  if (hold.error || Number(hold.data)!==Number(plan.expected_total)) return {status:409} as const;
+  const hold = await finance.rpc("course_bag_request_checkout_hold",plan.finance_hold);
+  if (hold.error) return {status:503} as const;
+  if (hold.data?.state==="rejected") {
+    const released = await admin.rpc("course_bag_release_rejected_checkout",{p_checkout:checkoutId});
+    return {status:!released.error && released.data===true ? 409 : 503} as const;
+  }
+  if (hold.data?.state!=="held" || Number(hold.data.total)!==Number(plan.expected_total))
+    return {status:503} as const;
   const confirmed = await admin.from("course_bag_booking_settlement_plans")
     .update({hold_confirmed:true}).eq("checkout_id",checkoutId);
   if (confirmed.error) return {status:503} as const;
