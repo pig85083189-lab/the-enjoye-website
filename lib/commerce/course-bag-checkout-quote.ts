@@ -87,9 +87,15 @@ export async function readCourseBagCheckoutQuote(draftId: unknown) {
   if (awards.error || !Array.isArray(awards.data) || courses.some(course=>!course))
     return reply({ available: false },503);
 
+  const availableAwards = awards.data as {
+    purchase_id: string;
+    award_position: number;
+    course_price: number;
+    courses: unknown;
+  }[];
   const quotedCourses = courses.flatMap(course=>course?[{
     ...course,
-    awards:awards.data.filter(award=>award.course_price<=course.regular &&
+    awards:availableAwards.filter(award=>award.course_price<=course.regular &&
       Array.isArray(award.courses) && award.courses.some((entry: { id: string })=>entry.id===course.courseId))
       .map(award=>({purchaseId:award.purchase_id,position:award.award_position,price:award.course_price})),
   }]:[]);
