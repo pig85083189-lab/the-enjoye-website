@@ -71,7 +71,21 @@ export async function GET(request: Request) {
     .order("completed_at", { ascending: false }).order("id", { ascending: false })
     .range(page * 25, page * 25 + 25);
   if (records.error) return reject("商品購買紀錄暫時無法查詢", 503);
-  return reply({ receipts: records.data.slice(0, 25).map(({ app_id, ...row }) => ({ ...row, standalone: typeof app_id === "string" && app_id.startsWith("product-sale-") })), hasMore: records.data.length === 26 });
+  const receipts = records.data.slice(0, 25).map(({ app_id, ...row }) => ({ ...row, standalone: typeof app_id === "string" && app_id.startsWith("product-sale-") }));
+  if (params.get("includeBagPackages") !== "1" || !["OWNER", "MANAGER"].includes(scope.staff.role)) {
+    return reply({ receipts, hasMore: records.data.length === 26 });
+  }
+  const packages = await scope.db.rpc("course_bag_package_refund_receipts", {
+    p_org: scope.organization, p_member: customerId, p_locations: scope.staff.locationIds, p_page: page, p_actor: scope.staff.userId,
+  });
+  if (packages.error || !Array.isArray(packages.data)) return reply({ receipts, hasMore: records.data.length === 26, packageHistoryUnavailable: true });
+  return reply({
+    receipts: [...receipts, ...packages.data.slice(0, 25).map(row => ({
+      id: row.id, transaction_number: row.transaction_number, status: row.status, completed_at: row.completed_at,
+      total_minor: row.total_minor, standalone: false, packageRefundStage: row.refund_stage, packageRefundReason: row.refund_reason, canRecordPackageRefund: row.can_record_refund,
+      transaction_items: [{ id: row.id, name_snapshot: row.package_name, quantity: 1, line_total_minor: row.total_minor }],
+    }))], hasMore: records.data.length === 26 || packages.data.length === 26,
+  });
 }
 
 export async function POST(request: Request) {
@@ -87,6 +101,22 @@ export async function POST(request: Request) {
   const amount = body.amountMinor;
   if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0 || amount > 100000000) {
     return reject("請核對交易金額", 400);
+  }
+
+  if (body.action === "preparePackageRefund" || body.action === "confirmPackageRefund") {
+    if (!["OWNER", "MANAGER"].includes(staff.role)) return reject("沒有福袋套票退款權限", 403);
+    const confirm = body.action === "confirmPackageRefund";
+    if (!isId(body.transactionId) || typeof body.reason !== "string" || !body.reason.trim() ||
+        body.reason.length > 500 || (confirm && body.refundConfirmed !== true)) {
+      return reject("請核對套票交易及退款原因", 400);
+    }
+    const reversal = await db.rpc("course_bag_package_refund", {
+      p_org: organization, p_transaction: body.transactionId, p_locations: staff.locationIds,
+      p_actor: staff.userId, p_reason: body.reason, p_amount: amount, p_confirm: confirm,
+    });
+    if (reversal.error?.message === "course_bag_refund_assigned") return reject("此筆退款已由另一位主管處理", 409);
+    if (reversal.error) return reject("套票退款操作未完成，請查核原交易及退款狀態", 409);
+    return reply(reversal.data);
   }
 
   if (body.action === "void") {
