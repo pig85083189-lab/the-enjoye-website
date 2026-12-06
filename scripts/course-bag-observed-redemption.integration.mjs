@@ -16,13 +16,18 @@ try {
   [a,b] = await Promise.all([connect(database),connect(database)]);
   await a.query(`
     create table course_bag_checkout_intents(checkout_id uuid primary key,customer_id uuid,booking_draft_id uuid,staff_id text,created_at timestamptz);
-    create table course_bag_booking_payment_observations(checkout_id uuid,booking_receipt_id uuid,booking_draft_id uuid,settled_at timestamptz);
     create table course_bag_checkout_reservations(checkout_id uuid,purchase_id uuid,position int);
     create table course_bag_units(transaction_id uuid,position int,customer_id uuid,drawn_at timestamptz,refunded_at timestamptz,redeemed_at timestamptz,redeemed_by text);
     create table transactions(id uuid,customer_id uuid,status text,voided_at timestamptz);
     create table course_bag_refund_reviews(transaction_id uuid,position int);
   `);
-  await a.query(await readFile(new URL("../supabase/migrations/20261206060000_course_bag_atomic_redemption.sql",import.meta.url),"utf8"));
+  for (const migration of [
+    "20261206021000_course_bag_payment_observation",
+    "20261206060000_course_bag_atomic_redemption",
+    "20261206061000_course_bag_checkout_recovery",
+  ]) {
+    await a.query(await readFile(new URL(`../supabase/migrations/${migration}.sql`,import.meta.url),"utf8"));
+  }
   const [checkout, customer, draft, receipt, purchase] = Array.from({length:5}, randomUUID);
   const finalize = "select course_bag_finalize_observed_checkout($1) receipt";
   const redeemed = async () => (await a.query("select count(*)::int n from course_bag_units where redeemed_at is not null")).rows[0].n;
@@ -32,14 +37,22 @@ try {
   await a.query("insert into course_bag_checkout_reservations select $1,$2,n from generate_series(1,2) n",[checkout,purchase]);
   await assert.rejects(a.query(finalize,[checkout]), /payment_not_confirmed/);
   assert.equal(await redeemed(),0);
-  await a.query("insert into course_bag_booking_payment_observations values($1,$2,$3,now())",[checkout,receipt,draft]);
+  const bookingCustomer = randomUUID();
+  await a.query("insert into course_bag_checkout_payment_plans values($1,$2,2780,2)", [checkout,bookingCustomer]);
+  const settledAt = (await a.query("select clock_timestamp()::text as ts")).rows[0].ts;
+  const recover = "select course_bag_recover_verified_checkout($1,$2,$3,$4,$5,$6) receipt";
+  const args = [checkout,draft,bookingCustomer,receipt,2780,settledAt];
+  await assert.rejects(a.query(recover,[...args.slice(0,4),2781,settledAt]), /payment_plan_mismatch/);
+  await assert.rejects(a.query(recover,[checkout,draft,randomUUID(),...args.slice(3)]), /payment_plan_mismatch/);
+
   await a.query("insert into course_bag_refund_reviews values($1,2)",[purchase]);
-  await assert.rejects(a.query(finalize,[checkout]), /award_unavailable/);
+  await assert.rejects(a.query(recover,args), /award_unavailable/);
+  assert.equal((await a.query("select count(*)::int n from course_bag_booking_payment_observations")).rows[0].n,0);
   assert.equal(await redeemed(),0);
   await a.query("delete from course_bag_refund_reviews where transaction_id=$1",[purchase]);
   await a.query("begin");
-  assert.equal((await a.query(finalize,[checkout])).rows[0].receipt,receipt);
-  const concurrent = b.query(finalize,[checkout]);
+  assert.equal((await a.query(recover,args)).rows[0].receipt,receipt);
+  const concurrent = b.query(recover,args);
   let waiting = false;
   for (let i=0;i<100;i++) {
     const state = await a.query("select wait_event_type from pg_stat_activity where pid=$1",[b.processID]);
@@ -53,6 +66,7 @@ try {
   assert.equal((await a.query("select award_count from course_bag_checkout_redemptions")).rows[0].award_count,2);
   const grants = await a.query("select role,has_function_privilege(role,'course_bag_finalize_observed_checkout(uuid)','EXECUTE') permitted from unnest(array['anon','authenticated','service_role']) role");
   assert.ok(grants.rows.every(row=>!row.permitted));
+  assert.equal((await a.query("select count(*)::int n from course_bag_booking_payment_observations")).rows[0].n,1);
   console.log("PASS: unknown payment held, refund review rolls back whole batch, concurrent retry returns same receipt, RPC private");
 } finally {
   await a?.end();
