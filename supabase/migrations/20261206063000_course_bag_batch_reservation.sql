@@ -49,4 +49,5 @@ end;
 $$;
 revoke all on function public.course_bag_hold_checkout_batch(uuid,uuid,uuid,uuid,text,bigint,jsonb)
   from public,anon,authenticated,service_role;
+grant execute on function public.course_bag_hold_checkout_batch(uuid,uuid,uuid,uuid,text,bigint,jsonb) to service_role;
 commit;

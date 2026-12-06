@@ -1,3 +1,4 @@
+import { settleFirstCourseBagCheckout } from "@/lib/commerce/course-bag-first-settlement";
 import { recoverCourseBagCheckout } from "@/lib/commerce/course-bag-checkout-recovery";
 import { NextResponse } from "next/server";
 import { readCourseBagCheckoutQuote } from "@/lib/commerce/course-bag-checkout-quote";
@@ -164,7 +165,11 @@ export async function POST(request: Request) {
     if (action === "settle") {
       const booking = await createClient();
       const draft = await booking.from("checkout_drafts").select("id").eq("app_id", draftId).maybeSingle();
-      if (process.env.COURSE_BAG_FORMAL_RECOVERY_ENABLED === "true") {
+      const formal = body.courseBag;
+      const recoveryEnabled = process.env.COURSE_BAG_FORMAL_RECOVERY_ENABLED === "true";
+      if (formal !== undefined && (!recoveryEnabled || process.env.COURSE_BAG_FORMAL_SETTLEMENT_ENABLED !== "true"))
+        return fail(409, "正式福袋收款尚未開放");
+      if (recoveryEnabled) {
         // An enrolled draft must never fall back to a new settlement attempt.
         // An unavailable lookup is inconclusive, so no payment call is made.
         const admin = createServiceRoleClient();
@@ -172,15 +177,37 @@ export async function POST(request: Request) {
           return fail(503, "暫時無法確認福袋結帳狀態");
         const enrollment = await admin.rpc("course_bag_find_checkout_enrollment", { p_draft: draft.data.id });
         if (enrollment.error) return fail(503, "暫時無法確認福袋結帳狀態");
-        if (enrollment.data) {
+        let checkoutId = enrollment.data;
+        if (!checkoutId && formal !== undefined) {
+          if (request.headers.get("origin") !== new URL(request.url).origin ||
+              !formal || typeof formal !== "object" || Array.isArray(formal))
+            return fail(400, "福袋結帳請求無效");
+          const input = formal as Record<string,unknown>;
+          const first = await settleFirstCourseBagCheckout(draftId, expectedUpdatedAt, input.checkoutId, input.selections);
+          if (first.status !== 200 || !first.checkoutId)
+            return fail(first.status, "福袋結帳未完成，請使用原結帳單核對");
+          checkoutId = first.checkoutId;
+        }
+        if (checkoutId) {
           if (request.headers.get("origin") !== new URL(request.url).origin)
             return fail(403, "來源驗證失敗");
-          const recovery = await recoverCourseBagCheckout(enrollment.data, draft.data.id);
+          let recovery = await recoverCourseBagCheckout(checkoutId, draft.data.id);
+          // A prepared plan can survive a server interruption before booking
+          // settlement. Only the original request may resume the locked RPC.
+          if (recovery.status === 404 && process.env.COURSE_BAG_FORMAL_SETTLEMENT_ENABLED === "true") {
+            const prior = await recovery.clone().json();
+            if (prior.error === "CHECKOUT_NOT_ENROLLED") {
+              const resumed = await settleFirstCourseBagCheckout(draftId,expectedUpdatedAt,checkoutId,undefined);
+              if (resumed.status !== 200)
+                return fail(503, "福袋結帳未完成，請使用原結帳單核對");
+              recovery = await recoverCourseBagCheckout(checkoutId, draft.data.id);
+            }
+          }
           if (!recovery.ok)
             return fail(recovery.status, "福袋交易待確認，請使用原結帳單重試");
           const redeemed = await recovery.json();
           const read = await admin.rpc("course_bag_read_recovered_checkout", {
-            p_checkout: enrollment.data, p_receipt: redeemed.receiptId,
+            p_checkout: checkoutId, p_receipt: redeemed.receiptId,
           });
           if (read.error || !read.data) return fail(503, "福袋收據暫時無法讀取，請重試");
           const bundle = commerceBundleFromRemoteJson(read.data);

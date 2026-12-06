@@ -1,3 +1,4 @@
+import { runFirstSettlement } from "./course-bag-first-settlement.integration.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -36,7 +37,7 @@ try {
   ]) {
     await a.query(await readFile(new URL(`../supabase/migrations/${migration}.sql`,import.meta.url),"utf8"));
   }
-  const [checkout, customer, draft, receipt, purchase] = Array.from({length:5}, randomUUID);
+  const [checkout, customer, draft, purchase] = Array.from({length:4}, randomUUID);
   const finalize = "select course_bag_finalize_observed_checkout($1) receipt";
   const redeemed = async () => (await a.query("select count(*)::int n from course_bag_units where redeemed_at is not null")).rows[0].n;
   await a.query("insert into customers values($1,'ACTIVE','62bd49b6-a4c3-4da1-b53e-4746923685f1')",[customer]);
@@ -65,7 +66,9 @@ try {
   assert.equal((await a.query(available,[customer])).rowCount,0);
   await assert.rejects(a.query(finalize,[checkout]), /payment_not_confirmed/);
   assert.equal(await redeemed(),0);
-  const settledAt = (await a.query("select clock_timestamp()::text as ts")).rows[0].ts;
+  const evidence = await runFirstSettlement({draft,customer:bookingCustomer,checkout});
+  const receipt = evidence.receiptId;
+  const settledAt = evidence.completedAt;
   const recover = "select course_bag_recover_verified_checkout($1,$2,$3,$4,$5,$6) receipt";
   const args = [checkout,draft,bookingCustomer,receipt,3979,settledAt];
   await assert.rejects(a.query(recover,[...args.slice(0,4),3980,settledAt]), /payment_plan_mismatch/);
@@ -99,7 +102,7 @@ try {
   const grants = await a.query("select role,has_function_privilege(role,'course_bag_finalize_observed_checkout(uuid)','EXECUTE') permitted from unnest(array['anon','authenticated','service_role']) role");
   assert.ok(grants.rows.every(row=>!row.permitted));
   assert.equal((await a.query("select count(*)::int n from course_bag_booking_payment_observations")).rows[0].n,1);
-  console.log("PASS: unknown payment held, refund review rolls back whole batch, concurrent retry returns same receipt, RPC private, quote excludes cross-member and held awards");
+  console.log("PASS: booking receipt survives a failed finance attempt across two databases, unknown payment held, refund review rolls back whole batch, concurrent retry returns same receipt, RPC private, quote excludes cross-member and held awards");
 } finally {
   await a?.end();
   await b?.end();

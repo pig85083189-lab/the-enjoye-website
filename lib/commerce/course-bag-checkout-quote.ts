@@ -10,7 +10,9 @@ const financeOrg = "62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const reply = (body: object, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 
-export async function readCourseBagCheckoutQuote(draftId: unknown) {
+export async function readCourseBagCheckoutQuote(draftId: unknown, bind?: (scope: {
+  draft: string; bookingCustomer: string; financeCustomer: string; actor: string; staff: string; revision: string;
+}) => void) {
   if (process.env.COURSE_BAG_FORMAL_QUOTE_ENABLED !== "true")
     return reply({ available: false }, 404);
   if (typeof draftId !== "string" || !draftId || draftId.length > 160)
@@ -24,7 +26,7 @@ export async function readCourseBagCheckoutQuote(draftId: unknown) {
   const finance = createBeautyOsFinanceClient();
   if (!admin || !finance) return reply({ available: false }, 503);
   const draft = await booking.from("checkout_drafts")
-    .select("id,customer_id,location_id,status,currency,package_redemption,discount_total_minor")
+    .select("id,customer_id,location_id,updated_at,status,currency,package_redemption,discount_total_minor")
     .eq("organization_id",bookingOrg).eq("app_id",draftId).maybeSingle();
   if (draft.error) return reply({ available: false }, 503);
   const row = draft.data;
@@ -99,6 +101,10 @@ export async function readCourseBagCheckoutQuote(draftId: unknown) {
       Array.isArray(award.courses) && award.courses.some((entry: { id: string })=>entry.id===course.courseId))
       .map(award=>({purchaseId:award.purchase_id,position:award.award_position,price:award.course_price})),
   }]:[]);
+  if (actor.membership.authUserId) bind?.({draft:row.id,bookingCustomer:row.customer_id,financeCustomer:customer,
+    actor:actor.membership.authUserId,staff:actor.membership.userId,revision:row.updated_at});
   return reply({ available: quotedCourses.some(course=>course.awards.length>0),
+    settlementEnabled: process.env.COURSE_BAG_FORMAL_SETTLEMENT_ENABLED==="true" &&
+      process.env.COURSE_BAG_FORMAL_RECOVERY_ENABLED==="true" && ["OWNER","MANAGER"].includes(actor.membership.role),
     originalTotal: lines.reduce((total,line)=>total+line.line_total_minor,0), courses:quotedCourses });
 }

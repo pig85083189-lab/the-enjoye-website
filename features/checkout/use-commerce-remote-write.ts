@@ -116,6 +116,7 @@ export async function submitCommerceRemoteSaveDraft(input: {
 export async function submitCommerceRemoteSettle(input: {
   draftId: string;
   expectedUpdatedAt: string;
+  courseBag?: {checkoutId:string;selections:{lineId:string;purchaseId:string;position:number}[]};
 }) {
   return postCommerceCheckout({action:"settle",...input});
 }

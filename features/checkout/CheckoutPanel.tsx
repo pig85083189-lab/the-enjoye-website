@@ -4,7 +4,7 @@ import CourseBagCheckoutTest from "./CourseBagCheckoutTest";
 import Link from "next/link";
 import {OnsiteServiceAdjustment} from "@/features/calendar/OnsiteServiceAdjustment";
 import CheckoutVoucherList from "./CheckoutVoucherList";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Crown, X } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -92,6 +92,7 @@ interface CheckoutPanelProps {
 type FormalAward = { purchaseId: string; position: number; price: number };
 type FormalQuote = {
   originalTotal: number;
+  settlementEnabled?: boolean;
   courses: { id: string; regular: number; awards: FormalAward[] }[];
 };
 
@@ -219,6 +220,7 @@ export function CheckoutPanel({
   }, 0) ?? 0;
   const hasFormalSelection = Object.values(awardSelections).some(Boolean);
   const limitedFormalDraft = hasFormalSelection ? quote : null;
+  const formalRequest = useRef<{draftId:string;checkoutId:string} | null>(null);
 
   const [error, setError] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -1380,7 +1382,7 @@ export function CheckoutPanel({
                   </label>
                 ))}
                 <p>優惠省下 {formatTwd(formalDiscount)} · 試算應付 {formatTwd(quote.originalTotal - formalDiscount)}</p>
-                <p>加購維持原價。正式福袋收款尚未開放。</p>
+                <p>加購維持原價。{!quote.settlementEnabled && "正式福袋收款尚未開放。"}</p>
               </section>
             )}
             {!readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId && (
@@ -1421,10 +1423,28 @@ export function CheckoutPanel({
             <button
               type="button"
               data-checkout-confirm
-              disabled={!canConfirm || submitting || Boolean(selectedRemotePackageId) || Boolean(limitedFormalDraft)}
+              disabled={!canConfirm || submitting || Boolean(selectedRemotePackageId) || Boolean(limitedFormalDraft && !limitedFormalDraft.settlementEnabled)}
               className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => {
-                if (!liveDraft || !canConfirm || submitting || selectedRemotePackageId || pendingVoucher || limitedFormalDraft) return;
+                if (!liveDraft || !canConfirm || submitting || selectedRemotePackageId || pendingVoucher) return;
+                if (limitedFormalDraft) {
+                  if (!limitedFormalDraft.settlementEnabled || selectedVouchers.length || liveDraft.packageRedemption) return;
+                  const selections = limitedFormalDraft.courses.flatMap(course => {
+                    const award = course.awards.find(option=>formalAwardKey(option)===awardSelections[course.id]);
+                    return award ? [{lineId:course.id,purchaseId:award.purchaseId,position:award.position}] : [];
+                  });
+                  if (formalRequest.current?.draftId!==liveDraft.id)
+                    formalRequest.current={draftId:liveDraft.id,checkoutId:crypto.randomUUID()};
+                  setSubmitting(true);
+                  void submitCommerceRemoteSettle({draftId:liveDraft.id,expectedUpdatedAt:liveDraft.updatedAt,
+                    courseBag:{checkoutId:formalRequest.current.checkoutId,selections}})
+                    .then(bundle=>{
+                      setEditedRemoteDraft(bundle.draft);
+                      if(bundle.transaction) onCompleted?.(bundle.transaction.id);
+                    }, err=>setError(toCommerceUserMessage(err)))
+                    .finally(()=>setSubmitting(false));
+                  return;
+                }
                 if (liveDraft.items.some(line => line.type === "PRODUCT")) {
                   setError("請先移除購物明細中的商品，並至商品頁單獨結帳");
                   return;

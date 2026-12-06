@@ -7,6 +7,7 @@ const clients = vi.hoisted(() => ({
   financeRpc: vi.fn(),
   adminRpc: vi.fn(),
   membership: vi.fn(),
+  first: vi.fn(),
 }));
 
 const draft = "eff12f89-383e-44c4-b8aa-91ab66f04d1f";
@@ -38,6 +39,9 @@ vi.mock("@/lib/staff-auth/server", () => ({
   getAuthenticatedStaffMembership: clients.membership,
   getServerStaffAuthUser: vi.fn(),
 }));
+vi.mock("@/lib/commerce/course-bag-first-settlement", () => ({
+  settleFirstCourseBagCheckout:clients.first,
+}));
 vi.mock("@/lib/commerce/commerce-remote-write-flag", () => ({
   isCommerceRemoteWritePilotEnabled: () => true,
 }));
@@ -45,11 +49,11 @@ vi.mock("@/lib/persistence/commerce-mapping", () => ({
   commerceBundleFromRemoteJson: (bundle: unknown) => bundle,
 }));
 
-function settle() {
+function settle(courseBag?: object) {
   return POST(new Request("https://checkout.test/api/staff/commerce/checkout", {
     method:"POST",
     headers:{origin:"https://checkout.test","content-type":"application/json"},
-    body:JSON.stringify({action:"settle",draftId:"draft-app",expectedUpdatedAt:"2026-12-06T00:00:00Z"}),
+    body:JSON.stringify({action:"settle",draftId:"draft-app",expectedUpdatedAt:"2026-12-06T00:00:00Z",courseBag}),
   }));
 }
 
@@ -81,6 +85,26 @@ describe("enrolled course bag checkout recovery", () => {
     expect(await retry.json()).toEqual({bundle:{transaction:{id:receipt,total:3979}}});
     expect(clients.financeRpc).toHaveBeenCalledTimes(2);
     expect(clients.financeRpc.mock.calls[0]).toEqual(clients.financeRpc.mock.calls[1]);
+    expect(clients.bookingRpc).not.toHaveBeenCalled();
+  });
+
+  it("does not invoke first settlement again after its receipt was enrolled", async () => {
+    vi.stubEnv("COURSE_BAG_FORMAL_SETTLEMENT_ENABLED","true");
+    clients.adminRpc.mockImplementationOnce(async()=>({data:null}));
+    clients.first.mockResolvedValue({status:200,checkoutId:checkout,draftId:draft});
+    clients.financeRpc.mockResolvedValueOnce({error:{message:"offline"}})
+      .mockResolvedValueOnce({data:receipt});
+    const payload={checkoutId:checkout,selections:[{}]};
+    expect((await settle(payload)).status).toBe(503);
+    expect((await settle(payload)).status).toBe(200);
+    expect(clients.first).toHaveBeenCalledTimes(1);
+    expect(clients.bookingRpc).not.toHaveBeenCalled();
+  });
+
+  it("refuses a formal payment payload when settlement is disabled", async () => {
+    vi.stubEnv("COURSE_BAG_FORMAL_SETTLEMENT_ENABLED","false");
+    expect((await settle({checkoutId:checkout,selections:[{}]})).status).toBe(409);
+    expect(clients.first).not.toHaveBeenCalled();
     expect(clients.bookingRpc).not.toHaveBeenCalled();
   });
 
