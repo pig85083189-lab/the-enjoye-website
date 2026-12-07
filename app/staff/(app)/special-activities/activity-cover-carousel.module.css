@@ -92,3 +92,18 @@
     animation: none;
   }
 }
+
+.overviewPreview {
+  aspect-ratio: 16 / 9;
+}
+
+.overviewPreview .carousel,
+.overviewPreview .viewport,
+.overviewPreview .visible,
+.overviewPreview .static {
+  height: 100%;
+}
+
+.overviewPreview img {
+  object-fit: cover;
+}

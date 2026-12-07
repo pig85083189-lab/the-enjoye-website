@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Upload } from "lucide-react";
 
 const limit = 10;
@@ -16,13 +16,15 @@ async function uploadImage(file: File) {
 }
 
 export default function CoverSlidesEditor({ images, seconds, cover, disabled, mediaUrl,
-  onImages, onSeconds, onNotice, onUploading }: {
+  onImages, onSeconds, onNotice, onUploading, overview = false, renderTarget }: {
   images: string[];
   seconds: number;
   cover: string;
   disabled: boolean;
   mediaUrl: (path: string) => string;
-  onImages: (images: string[]) => void;
+  onImages: (images: string[], replacement?: { from: string; to: string }) => void;
+  overview?: boolean;
+  renderTarget?: (path: string, index: number) => ReactNode;
   onSeconds: (seconds: number) => void;
   onNotice: (notice: string) => void;
   onUploading: (uploading: boolean) => void;
@@ -49,7 +51,7 @@ export default function CoverSlidesEditor({ images, seconds, cover, disabled, me
         if (replace === undefined) next.push(path);
         else next[replace] = path;
       }
-      onImages(next);
+      onImages(next, replace === undefined ? undefined : { from: images[replace], to: next[replace] });
       onNotice("輪播圖片已上傳，儲存並發布後會同步到會員頁。");
     } catch (error) {
       if (replace === undefined && next.length > images.length) onImages(next);
@@ -69,8 +71,8 @@ export default function CoverSlidesEditor({ images, seconds, cover, disabled, me
 
   return (
     <fieldset className="space-y-3 rounded-xl border border-[#dfd1c5] p-3" disabled={disabled}>
-      <legend className="px-1 font-semibold">封面輪播圖片</legend>
-      <p className="text-xs">{images.length} / 10 張 · 每張最多 3 MB。未設定輪播時會顯示原封面。</p>
+      <legend className="px-1 font-semibold">{overview ? "總覽圖片" : "封面輪播圖片"}</legend>
+      <p className="text-xs">{images.length} / 10 張 · 每張最多 3 MB。{overview ? "建議使用 16:9 圖片。" : "未設定輪播時會顯示原封面。"}</p>
       <label className="flex flex-wrap items-center gap-2 text-sm">
         自動切換秒數
         <input type="number" min={1} max={60} step={1} value={seconds || ""} onChange={e => onSeconds(Number(e.target.value))}
@@ -95,6 +97,7 @@ export default function CoverSlidesEditor({ images, seconds, cover, disabled, me
               <button type="button" onClick={() => onImages(images.filter((_, i) => i !== index))}
                 aria-label={`移除第 ${index + 1} 張`} className="rounded border p-2">移除</button>
             </div>
+            {renderTarget?.(path, index)}
           </li>
         ))}
       </ol>
