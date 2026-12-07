@@ -45,6 +45,11 @@ export function PackageSellModal({
   const [customerId, setCustomerId] = useState<string | null>(initialCustomerId);
   const [definitionId, setDefinitionId] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [activityAwards,setActivityAwards]=useState<{award_id:string;name:string;original_amount:number;amount:number}[]|null>(null);
+  const [activityAward,setActivityAward]=useState("");
+  const [awardRequest,setAwardRequest]=useState<string|null>(null);
+  const [awardSecondMethod,setAwardSecondMethod]=useState("");
+  const [awardFirstAmount,setAwardFirstAmount]=useState(0);
   const [previewOnly, setPreviewOnly] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [paymentStatus, setPaymentStatus] = useState<"idle"|"busy"|"ready"|"done">("idle");
@@ -161,6 +166,8 @@ export function PackageSellModal({
   const eligibleCustomers = verifiedCustomers.filter(row => eligibleIds?.has(row.id));
   const selected = eligibleCustomers.find(row => row.id === customerId) ?? null;
   const definition = remoteDefinitions.find((row) => row.id === definitionId) ?? null;
+  const awardStorageKey = selected && definition && locationId
+    ? ["special-activity-package",organizationId,locationId,selected.id,definition.id].join(":") : null;
   const canGo = Boolean(selected && eligibleIds?.has(selected.id)) && canStartPackageSale({ customerId, definitionId });
   const hits = useMemo(
     () => eligibleCustomers.filter(row => (row.name + " " + row.phone).toLowerCase().includes(query.trim().toLowerCase())).slice(0, 8),
@@ -180,6 +187,7 @@ export function PackageSellModal({
     setDefinitionId(null);
     setPurchaseCheckout(null);
     setPreviewOnly(false);
+    setActivityAwards(null);setActivityAward("");setAwardRequest(null);setAwardSecondMethod("");setAwardFirstAmount(0);
     setPaymentStatus("idle"); setFinanceDraft(null); setCheckoutId(null); setPaymentError("");
     onClose();
   }
@@ -197,6 +205,17 @@ export function PackageSellModal({
     // eligibility endpoints. No finance checkout RPC is called.
     // Full cross-database branch authorization remains mandatory for payment.
     setError("");
+    setActivityAwards(null);setActivityAward("");setAwardRequest(null);setAwardSecondMethod("");setAwardFirstAmount(0);
+    if(awardStorageKey){
+      try{
+        const pending=JSON.parse(sessionStorage.getItem(awardStorageKey)??"null");
+        if(pending?.requestId&&pending?.choice&&pending?.method){
+          setActivityAwards([pending.choice]);setActivityAward(pending.choice.award_id);
+          setAwardRequest(pending.requestId);setPaymentMethod(pending.method);
+          setAwardSecondMethod(pending.secondMethod??"");setAwardFirstAmount(pending.firstAmount??0);
+        }
+      }catch{setError("無法讀取上次套票權益收款資料，請先核對交易紀錄。");return;}
+    }
     setPreviewOnly(true);
   }
 
@@ -237,6 +256,47 @@ export function PackageSellModal({
       setPaymentStatus("busy");
     }
   }
+  const chosenAward=activityAwards?.find(award=>award.award_id===activityAward);
+  const awardSplitValid=!awardSecondMethod||(Boolean(chosenAward)&&
+    paymentMethod!==awardSecondMethod&&Number.isInteger(awardFirstAmount)&&
+    awardFirstAmount>0&&awardFirstAmount<(chosenAward?.amount??0));
+  async function quoteActivityAwards() {
+    if (!selected||!definition||paymentStatus!=="idle") return;
+    setPaymentStatus("busy");setPaymentError("");
+    try{
+      const response=await fetch("/api/staff/packages/checkout-transaction",{
+        method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
+          action:"AWARD_QUOTE",organizationId,locationId,customerId:selected.id,packageDefinitionId:definition.id,
+        }),
+      });
+      const result=await response.json();
+      if(!response.ok)throw Error(result.error);
+      setActivityAwards(result.choices);
+    }catch(error){setPaymentError(error instanceof Error?error.message:"套票優惠查詢失敗");}
+    finally{setPaymentStatus("idle");}
+  }
+  async function settleActivityAward() {
+    if(!selected||!definition||!chosenAward||!awardStorageKey||!awardSplitValid||paymentStatus!=="idle")return;
+    const requestId=awardRequest??crypto.randomUUID();
+    setPaymentStatus("busy");setPaymentError("");
+    try{sessionStorage.setItem(awardStorageKey,JSON.stringify({requestId,choice:chosenAward,method:paymentMethod,secondMethod:awardSecondMethod,firstAmount:awardFirstAmount}));}
+    catch{setPaymentError("無法保存交易識別碼，請先核對收款紀錄。");setPaymentStatus("idle");return;}
+    setAwardRequest(requestId);
+    try{
+      const result=await financeAction({
+        action:"AWARD_SETTLE",organizationId,locationId,customerId:selected.id,packageDefinitionId:definition.id,
+        requestId,awardId:chosenAward.award_id,paymentConfirmed:true,amountMinor:chosenAward.amount,
+        payments: awardSecondMethod ? [{method:paymentMethod,amount:awardFirstAmount},
+          {method:awardSecondMethod,amount:chosenAward.amount-awardFirstAmount}] : [{method:paymentMethod,amount:chosenAward.amount}],
+      });
+      if(!result.customerPackageDbId)throw Error("未收到套票入帳確認");
+      sessionStorage.removeItem(awardStorageKey);
+      setPaymentStatus("done");
+    }catch(error){
+      setPaymentError((error instanceof Error?error.message:"收款尚未確認")+"，請沿用原交易重試。");
+      setPaymentStatus("idle");
+    }
+  }
   if (previewOnly && selected && definition) {
     return (
       <div className="fixed inset-0 z-50 flex items-end justify-center bg-[rgba(48,43,43,0.35)] min-[720px]:items-center min-[720px]:px-5">
@@ -255,24 +315,51 @@ export function PackageSellModal({
             <div className="flex justify-between"><span className="text-secondary-text">購買堂數</span><span>{definition.sessionCount} 堂</span></div>
             <div><p className="text-secondary-text">指定療程</p><p className="mt-1">{definition.includedServices.map(row => remoteServiceNames[row.serviceId] ?? serviceNames[row.serviceId] ?? "療程名稱待確認").join("、")}</p></div>
             <div className="flex justify-between"><span className="text-secondary-text">有效期限</span><span>{planValidityLabel(definition.validityDays)}</span></div>
-            <div className="flex justify-between border-t border-border pt-3 font-semibold"><span>應付金額</span><span>{formatTwd(definition.priceMinor)}</span></div>
+            <div className="flex justify-between border-t border-border pt-3 font-semibold"><span>應付金額</span><span>{formatTwd(chosenAward?.amount??definition.priceMinor)}</span></div>
           </div>
           {paymentEnabled ? <div className="mt-5 space-y-3">
+            {!financeDraft && <div className="space-y-2 rounded-lg border border-[#ebdbb8] bg-[#faf5ed] p-3">
+              {!activityAwards && <Button variant="secondary" disabled={paymentStatus!=="idle"} onClick={()=>void quoteActivityAwards()}>查詢套票可用中獎權益</Button>}
+              {activityAwards?.length===0 && <p>本套票沒有可用權益。</p>}
+              {!!activityAwards?.length && <label className="block text-sm">套票中獎權益
+                <select className="w-full rounded-lg border border-border bg-surface p-2" value={activityAward} disabled={paymentStatus!=="idle"||Boolean(awardRequest)}
+                  onChange={event=>{setActivityAward(event.target.value);setAwardSecondMethod("");setAwardFirstAmount(0);}}>
+                  <option value="">不使用</option>
+                  {activityAwards.map(award=><option key={award.award_id} value={award.award_id}>{award.name} · {formatTwd(award.amount)}</option>)}
+                </select>
+              </label>}
+              {chosenAward && <p>原價 {formatTwd(chosenAward.original_amount)} · 省下 {formatTwd(chosenAward.original_amount-chosenAward.amount)}</p>}
+            </div>}
             <label className="block text-sm" htmlFor="package-tender">付款方式</label>
             <select id="package-tender" className="w-full rounded-xl border border-border bg-surface p-3"
-              value={paymentMethod} disabled={paymentStatus!=="idle" || Boolean(financeDraft)}
+              value={paymentMethod} disabled={paymentStatus!=="idle" || Boolean(financeDraft) || Boolean(awardRequest)}
               onChange={event=>setPaymentMethod(event.target.value)}>
               <option value="CASH">現金</option><option value="CARD">刷卡</option>
               <option value="TRANSFER">轉帳</option><option value="OTHER">其他</option>
             </select>
+            {chosenAward && chosenAward.amount>1 && <label className="block text-sm">第二種收款方式
+              <select className="mt-1 block w-full rounded-xl border border-border bg-surface p-2" value={awardSecondMethod}
+                disabled={Boolean(awardRequest)||paymentStatus!=="idle"} onChange={event=>setAwardSecondMethod(event.target.value)}>
+                <option value="">單一方式</option>
+                {Object.entries({CASH:"現金",CARD:"刷卡",TRANSFER:"轉帳",OTHER:"其他"}).filter(([id])=>id!==paymentMethod)
+                  .map(([id,label])=><option value={id} key={id}>{label}</option>)}
+              </select>
+            </label>}
+            {chosenAward&&awardSecondMethod&&<label className="block text-sm">第一筆收款金額
+              <input className="ml-2 w-24 rounded-lg border p-2" type="number" min={1} max={chosenAward.amount-1}
+                value={awardFirstAmount||""} disabled={Boolean(awardRequest)||paymentStatus!=="idle"}
+                onChange={event=>setAwardFirstAmount(Number(event.target.value))}/>
+              <span className="block">第二筆收款金額 {formatTwd(Math.max(0,chosenAward.amount-awardFirstAmount))}</span>
+            </label>}
             {paymentError ? <p role="alert" className="text-sm text-[#B07A4A]">{paymentError}</p> : null}
             {paymentStatus==="done" ? <p role="status">套票已完成付款入帳</p> :
+              chosenAward ? <Button className="w-full" disabled={paymentStatus!=="idle"||!awardSplitValid} onClick={()=>void settleActivityAward()}>{awardRequest?"沿用原交易重試":"確認已收款並核銷套票權益"}</Button> :
               paymentStatus==="ready" ? <Button className="w-full" onClick={()=>{void settlePayment();}}>確認已收款並入帳</Button> :
               <Button className="w-full" disabled={paymentStatus==="busy" || Boolean(financeDraft)}
                 onClick={()=>{void savePayment();}}>{paymentStatus==="busy"?"正在處理…":"建立付款明細"}</Button>}
           </div> : <Button className="mt-5 w-full" disabled>付款功能尚未開放</Button>}
           <button type="button" className="mt-3 w-full text-center text-[13px] text-secondary-text"
-            onClick={() => setPreviewOnly(false)}>返回選擇套票</button>
+            disabled={Boolean(awardRequest)&&paymentStatus!=="done"} onClick={() => setPreviewOnly(false)}>返回選擇套票</button>
         </div>
       </div>
     );

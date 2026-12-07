@@ -89,16 +89,27 @@ export async function GET(request: Request) {
       } : {}) };
     });
   }
-  const packages = await scope.db.rpc("course_bag_package_refund_receipts", {
-    p_org: scope.organization, p_member: customerId, p_locations: scope.staff.locationIds, p_page: page, p_actor: scope.staff.userId,
-  });
-  if (packages.error || !Array.isArray(packages.data)) return reply({ receipts, hasMore: records.data.length === 26, packageHistoryUnavailable: true });
+  const [packages, activityPackages] = await Promise.all([
+    scope.db.rpc("course_bag_package_refund_receipts", {
+      p_org: scope.organization, p_member: customerId, p_locations: scope.staff.locationIds, p_page: page, p_actor: scope.staff.userId,
+    }),
+    scope.db.rpc("special_activity_package_review_receipts", {
+      p_org: scope.organization, p_member: customerId, p_locations: scope.staff.locationIds, p_offset: page * 25,
+    }),
+  ]);
+  const activityReceipts = (Array.isArray(activityPackages.data) ? activityPackages.data : []).slice(0,25).map(row=>({
+    id:row.id,transaction_number:row.transaction_number,status:row.status,completed_at:row.completed_at,
+    total_minor:row.total_minor,standalone:false,activityPackageReview:row.refund_review_at?"review":"available",
+    packageRefundReason:row.refund_reason,transaction_items:[{id:row.id,name_snapshot:row.name_snapshot,quantity:1,line_total_minor:row.total_minor}],
+  }));
+  if (packages.error || !Array.isArray(packages.data)) return reply({ receipts:[...receipts,...activityReceipts], hasMore: records.data.length === 26 || activityPackages.data?.length === 26, packageHistoryUnavailable: true });
   return reply({
-    receipts: [...receipts, ...packages.data.slice(0, 25).map(row => ({
+    receipts: [...receipts,...activityReceipts, ...packages.data.slice(0, 25).map(row => ({
       id: row.id, transaction_number: row.transaction_number, status: row.status, completed_at: row.completed_at,
       total_minor: row.total_minor, standalone: false, packageRefundStage: row.refund_stage, packageRefundReason: row.refund_reason, canRecordPackageRefund: row.can_record_refund,
       transaction_items: [{ id: row.id, name_snapshot: row.package_name, quantity: 1, line_total_minor: row.total_minor }],
-    }))], hasMore: records.data.length === 26 || packages.data.length === 26,
+    }))], hasMore: records.data.length === 26 || packages.data.length === 26 || activityPackages.data?.length === 26,
+    packageHistoryUnavailable:Boolean(activityPackages.error),
   });
 }
 

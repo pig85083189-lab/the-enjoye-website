@@ -6,10 +6,11 @@ import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { GET } from "./route";
 import { POST as confirm } from "../../staff/special-activities/enable/route";
+import { POST as packageCheckout } from "../../staff/packages/checkout-transaction/route";
 import { POST as retail } from "../../staff/products/receipts/route";
 import { POST as redeem } from "../../staff/special-activities/prize-records/route";
 
-const clients=vi.hoisted(()=>({ booking:null as any,finance:null as any, role:"OWNER" }));
+const clients=vi.hoisted(()=>({ booking:null as any,finance:null as any, role:"OWNER", actor:"" }));
 const org="62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const bookingOrg="f59c48df-68d1-4718-822c-f03e21aa5d9d";
 const courseBag="1f394965-143c-4c0d-a24c-74ba09ecd90b";
@@ -18,24 +19,39 @@ function adapter(db: any) {
   try {
    const params=Object.values(body).map((value,i)=>["p_receipts","p_items","p_payments"].includes(Object.keys(body)[i])?JSON.stringify(value):value);
    const named=Object.keys(body).map((key,i)=>key+"=>$"+(i+1)).join(",");
+   if(name==="special_activity_package_award_quote"){
+    return {data:(await db.query("select * from public."+name+"("+named+")",params)).rows};
+   }
    return {data:(await db.query("select public."+name+"("+named+") as value",params)).rows[0].value};
   } catch (error) { return {error}; }
  }, from(table: string) {
-   if (!["organizations","locations"].includes(table)) throw Error("Unexpected retail fixture table");
-   const filters: Record<string, unknown> = {};
+   if (!["organizations","locations","staff_auth_memberships","staff_auth_membership_locations","customers",
+       "transactions","package_definitions","member_line_customer_links","line_customer_bindings","services"].includes(table)) throw Error("Unexpected fixture table "+table);
+   const filters: [string,unknown,string][] = [];
+   let columns="";
+   let limit=1000;
+   function identifier(value:string) {
+     if(!/^[a-z_][a-z_0-9]*$/.test(value))throw Error("Unexpected fixture identifier");
+     return value;
+   }
+   async function query(){
+     const clauses=filters.map(([key,_,op],i)=>identifier(key)+(op==="in"?"=any($":"=$")+(i+1)+(op==="in"?")":""));
+     const rows=(await db.query("select "+columns+" from "+table+(clauses.length?" where "+clauses.join(" and "):"")+" limit "+limit,filters.map(([,value])=>value))).rows;
+     return rows.map((row:Record<string,unknown>)=>table==="package_definitions"&&row.price_minor!==undefined
+       ? {...row,price_minor:Number(row.price_minor)} : row);
+   }
    const builder = {
-     select() { return builder; },
-     eq(column:string,value:unknown) { filters[column]=value; return builder; },
-     async maybeSingle() {
-       const keys=Object.keys(filters);
-       if(!keys.every(key=>["app_id","organization_id","is_active"].includes(key))) throw Error("Unexpected retail fixture filter");
-       return {data:(await db.query("select id from "+table+" where "+keys.map((key,index)=>key+"=$"+(index+1)).join(" and "),Object.values(filters))).rows[0]??null};
-     },
+     select(names:string) { columns=names.split(",").map(identifier).join(","); return builder; },
+     eq(column:string,value:unknown) { filters.push([column,value,"eq"]); return builder; },
+     in(column:string,values:unknown[]) { filters.push([column,values,"in"]); return builder; },
+     limit(value:number) { limit=value; return builder; },
+     async maybeSingle() { return {data:(await query())[0]??null}; },
+     then(resolve:(result:{data?: unknown;error?:unknown})=>void) { return query().then(data=>resolve({data}),error=>resolve({error})); },
    };
    return builder;
  }};
 }
-vi.mock("@/lib/staff-auth/server",()=>({getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{role:clients.role,isActive:true,id:"owner",userId:"owner", locationIds:["test-branch"]}})}));
+vi.mock("@/lib/staff-auth/server",()=>({getServerStaffAuthUser:async()=>({id:clients.actor}),getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{role:clients.role,isActive:true,id:"owner",userId:clients.actor?"staff-fixture":"owner",authUserId:clients.actor, locationIds:["test-branch"]}})}));
 vi.mock("@/lib/course-cms/access",()=>({courseBookingCatalog:()=>adapter(clients.booking)}));
 vi.mock("@/lib/supabase/beauty-os-finance",()=>({createBeautyOsFinanceClient:()=>adapter(clients.finance)}));
 
@@ -47,7 +63,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    const request=new Request("http://"+req.headers.host+req.url,{
     headers:req.headers as Record<string,string>,method:req.method,body:req.method==="POST"?Buffer.concat(chunks).toString():undefined,
    });
-   const handler=req.url?.startsWith("/enable")?confirm:req.url?.startsWith("/redeem")?redeem:req.url?.startsWith("/retail")?retail:GET;
+   const handler=req.url?.startsWith("/enable")?confirm:req.url?.startsWith("/redeem")?redeem:req.url?.startsWith("/retail")?retail:req.url?.startsWith("/checkout-transaction")?packageCheckout:GET;
    const result=await handler(request);
    res.writeHead(result.status,{"content-type":"application/json"});res.end(await result.text());
   }catch(error){res.writeHead(500);res.end(String(error));}
@@ -71,6 +87,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
      add check((kind in ('earn','task_reward') and delta>0) or (kind='reverse' and delta<0));`);
    await finance.query(await readFile("supabase/migrations/20261207200000_special_activity_award_rights.sql","utf8"));
    await finance.query(await readFile("supabase/migrations/20261207213000_special_activity_retail_awards.sql","utf8"));
+   await finance.query(await readFile("supabase/migrations/20261207214000_special_activity_package_awards.sql","utf8"));
    expect(await status()).toEqual(saleState);
    await booking.query(`
      create table transactions(id uuid primary key,organization_id uuid,customer_id uuid,treatment_id uuid,
@@ -280,6 +297,49 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    await finance.query("update special_activity_draw_records set expires_at=clock_timestamp()-interval '1 second' where id=$1",[expired.award.id]);
    expect((await post("/retail",retailRequest(expired.award.id,400))).status).toBe(409);
    expect(await q(finance,"select has_function_privilege('authenticated','public.settle_standalone_product_award_checkout(uuid,uuid,uuid,text,uuid,jsonb,bigint,jsonb)','execute') value")).toBe(false);
+   const plan=await q(finance,`insert into package_definitions(organization_id,app_id,name,included_services,session_count,price_minor,validity_days)
+      values($1,'fixture-award-plan','隔離套票','[{"serviceId":"course-a","sessionsPerRedemption":1}]',4,2400,30) returning id value`,[org]);
+   const offer=await retailAward("package_price",1800,{items:[{kind:"package",id:plan}]});
+   expect(await q(finance,"select amount::int value from special_activity_package_award_quote($1,$2,$3)",[org,member,plan])).toBe(1800);
+   const actor=await q(finance,"select id value from auth.users");
+   const packageKey=randomUUID();
+   const purchase=(db:any,key:string,total:number,staff=actor)=>q(db,`select special_activity_settle_package_award($1,$2,$3,$4,$5,$6,
+       'test-branch',$7,$8) value`,[org,member,plan,offer.award.id,key,staff,total,JSON.stringify([{id:"demo-tender",method:"CARD",amount:total}])]);
+   await expect(purchase(finance,packageKey,1600)).rejects.toThrow("award_package_amount_changed");
+   await expect(purchase(finance,packageKey,1800,randomUUID())).rejects.toThrow();
+   expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1",[offer.award.id])).toBe(0);
+   const packages=await Promise.all([purchase(finance,packageKey,1800),purchase(second,packageKey,1800)]);
+   expect(packages[0]).toEqual(packages[1]);
+   await expect(purchase(finance,randomUUID(),1800)).rejects.toThrow("award_package_amount_changed");
+   expect(await q(finance,"select session_count_snapshot value from customer_packages where id=$1",[packages[0].customerPackageDbId])).toBe(4);
+   expect(await q(finance,"select price_minor::int value from package_definitions where id=$1",[plan])).toBe(2400);
+   expect(await q(finance,"select number value from special_activity_award_receipt_history($1,$2,$3)",[org,offer.act.id,member])).toBeTruthy();
+   await expect(finance.query("update transactions set status='VOIDED' where id=$1",[packages[0].receiptId]))
+     .rejects.toThrow("award_package_refund_requires_audited_reversal");
+   expect(await q(finance,"select special_activity_request_package_refund_review($1,$2,'manager','fixture') value",[org,packages[0].receiptId])).toBe(true);
+   expect(await q(finance,"select review_required value from special_activity_draw_records where id=$1",[offer.award.id])).toBe(true);
+   expect(await q(finance,"select status::text value from transactions where id=$1",[packages[0].receiptId])).toBe("COMPLETED");
+   const httpAward=await retailAward("package_price",1700,{items:[{kind:"package",id:plan}]});
+   vi.stubEnv("BEAUTY_OS_PACKAGE_FINANCE_BRIDGE_ENABLED","1");
+   clients.actor=actor;clients.role="MANAGER";
+   const packageScope={organizationId:"org-the-enjoye",locationId:"test-branch",customerId:"fixture-member",packageDefinitionId:"fixture-award-plan"};
+   const httpQuote=await post("/checkout-transaction",{...packageScope,action:"AWARD_QUOTE"});
+   expect(httpQuote.status,await httpQuote.clone().text()).toBe(200);
+   expect((await httpQuote.json()).choices).toContainEqual(expect.objectContaining({award_id:httpAward.award.id,amount:1700}));
+   const httpSale={...packageScope,action:"AWARD_SETTLE",requestId:randomUUID(),awardId:httpAward.award.id,
+     amountMinor:1700,paymentConfirmed:true,payments:[{method:"CASH",amount:700},{method:"CARD",amount:1000}]};
+   const httpPaid=await post("/checkout-transaction",httpSale);
+   expect(httpPaid.status,await httpPaid.clone().text()).toBe(200);
+   const paidPackage=(await httpPaid.json()).bundle;
+   expect((await (await post("/checkout-transaction",httpSale)).json()).bundle).toEqual(paidPackage);
+   const reviewPayload={action:"AWARD_REFUND_REVIEW",organizationId:"org-the-enjoye",receiptId:paidPackage.receiptId,reason:"測試審查"};
+   clients.role="STAFF";
+   expect((await post("/checkout-transaction",reviewPayload)).status).toBe(403);
+   clients.role="MANAGER";
+   const reviewed=await post("/checkout-transaction",reviewPayload);
+   expect(reviewed.status,await reviewed.clone().text()).toBe(200);
+   expect((await reviewed.json()).stage).toBe("review");
+   expect(await q(finance,"select refund_reason value from special_activity_package_review_receipts($1,$2,array['test-branch'],0) where id=$3",[org,member,paidPackage.receiptId])).toBe("測試審查");
    expect(await status()).toEqual(saleState);
   });
  }finally{vi.unstubAllEnvs();server.close();}

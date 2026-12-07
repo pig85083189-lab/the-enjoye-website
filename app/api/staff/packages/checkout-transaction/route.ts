@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { POST as runPackagePreflight } from "../checkout-preflight/route";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
-import { getServerStaffAuthUser } from "@/lib/staff-auth/server";
+import { getAuthenticatedStaffMembership, getServerStaffAuthUser } from "@/lib/staff-auth/server";
+import { idPattern } from "@/lib/special-activities/qualification";
 import { validatePackageSaleTenders } from "@/lib/commerce/package-sale-tender-validation";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +30,8 @@ export async function POST(request: Request) {
     body = raw as Record<string, unknown>;
   } catch { return fail(400, "資料格式不正確"); }
   const action = body.action;
+  if (action === "AWARD_REFUND_REVIEW") return requestAwardRefundReview(body);
+  if (action === "AWARD_QUOTE" || action === "AWARD_SETTLE") return awardCheckout(request, body, action);
   if (action !== "OPEN" && action !== "SAVE" && action !== "SETTLE") return fail(400, "不支援的交易操作");
   const allowed = action === "OPEN"
     ? ["action","organizationId","locationId","customerId","packageDefinitionId","checkoutAppId"]
@@ -139,4 +142,77 @@ export async function POST(request: Request) {
     return fail(error.code === "PGRST202" ? 503 : 409, "財務交易未完成，請重新整理後確認狀態");
   }
   return NextResponse.json({ bundle: data }, { headers });
+}
+
+async function awardCheckout(request:Request, body:Record<string,unknown>, action:"AWARD_QUOTE"|"AWARD_SETTLE") {
+  if (![body.organizationId,body.locationId,body.customerId,body.packageDefinitionId].every(validId)) {
+    return fail(400,"請核對會員、分店與套票方案");
+  }
+  const settle=action==="AWARD_SETTLE";
+  const isUuid=(value:unknown):value is string=>typeof value==="string"&&idPattern.test(value);
+  if(settle&&(!isUuid(body.requestId)||!isUuid(body.awardId)||!Number.isSafeInteger(body.amountMinor)||body.paymentConfirmed!==true)){
+    return fail(400,"請核對中獎權益與收款");
+  }
+  const preflight=await runPackagePreflight(new Request(new URL("checkout-preflight",request.url),{
+    method:"POST",headers:{"origin":new URL(request.url).origin,"content-type":"application/json"},
+    body:JSON.stringify({organizationId:body.organizationId,locationId:body.locationId,customerId:body.customerId,packageDefinitionId:body.packageDefinitionId}),
+  }));
+  if(!preflight.ok)return preflight;
+  const actor=await getServerStaffAuthUser();
+  const db=createBeautyOsFinanceClient();
+  if(!actor||!db)return fail(actor?503:401,"無法確認套票結帳身分");
+  const org=await db.from("organizations").select("id").eq("app_id",body.organizationId).maybeSingle();
+  if(org.error||!org.data)return fail(409,"無法確認結帳店家");
+  const [member,plan]=await Promise.all([
+    db.from("customers").select("id").eq("organization_id",org.data.id).eq("app_id",body.customerId).eq("status","ACTIVE").maybeSingle(),
+    db.from("package_definitions").select("id").eq("organization_id",org.data.id).eq("app_id",body.packageDefinitionId).eq("is_active",true).maybeSingle(),
+  ]);
+  if(member.error||plan.error||!member.data||!plan.data)return fail(409,"無法確認會員或套票方案");
+  const scope={p_org:org.data.id,p_member:member.data.id};
+  if(!settle){
+    const results=await db.rpc("special_activity_package_award_quote",{...scope,p_package:plan.data.id});
+    if(results.error||!Array.isArray(results.data))return fail(503,"無法讀取套票權益");
+    const choices=results.data.map(row=>({
+      award_id:row.award_id,name:row.name,original_amount:Number(row.original_amount),amount:Number(row.amount),
+    }));
+    if(choices.some(row=>!isUuid(row.award_id)||typeof row.name!=="string"||
+      !Number.isSafeInteger(row.amount)||!Number.isSafeInteger(row.original_amount)||row.amount<=0||row.amount>=row.original_amount)){
+      return fail(503,"無法核對套票權益金額");
+    }
+    return NextResponse.json({choices},{headers});
+  }
+  let payments;
+  try {
+    payments=validatePackageSaleTenders(body.payments,body.amountMinor as number).map((payment,index)=>({
+      ...payment,id:"activity-package:"+body.requestId+":tender:"+index,
+    }));
+  } catch(error) { return fail(400,error instanceof Error?error.message:"付款金額無效"); }
+  const result=await db.rpc("special_activity_settle_package_award",{
+    ...scope,p_definition:plan.data.id,p_award:body.awardId,p_request:body.requestId,p_staff:actor.id,
+    p_location_app:body.locationId,p_amount:body.amountMinor,p_payments:payments,
+  });
+  if(result.error)return fail(result.error.code==="23514"?409:503,"套票收款未確認，重試時請沿用原交易");
+  return NextResponse.json({bundle:result.data},{headers});
+}
+
+async function requestAwardRefundReview(body:Record<string,unknown>) {
+  if (!validId(body.organizationId)||typeof body.receiptId!=="string"||!idPattern.test(body.receiptId)||
+      typeof body.reason!=="string"||!body.reason.trim()||body.reason.length>500) return fail(400,"請核對交易及退款審查原因");
+  const staff=await getAuthenticatedStaffMembership({organizationId:body.organizationId});
+  if(staff.status!=="ok"||!staff.membership.isActive||!["OWNER","MANAGER"].includes(staff.membership.role))
+    return fail(403,"只有主管可提交套票退款審查");
+  const db=createBeautyOsFinanceClient();
+  if(!db)return fail(503,"財務資料庫未設定");
+  const org=await db.from("organizations").select("id").eq("app_id",body.organizationId).maybeSingle();
+  if(org.error||!org.data)return fail(409,"無法確認結帳店家");
+  const receipt=await db.from("transactions").select("location_id").eq("id",body.receiptId).eq("organization_id",org.data.id).maybeSingle();
+  if(receipt.error||!receipt.data)return fail(404,"找不到結帳交易");
+  const branch=await db.from("locations").select("app_id").eq("id",receipt.data.location_id).eq("organization_id",org.data.id).maybeSingle();
+  if(branch.error||!branch.data||(staff.membership.locationIds.length>0&&!staff.membership.locationIds.includes(branch.data.app_id)))
+    return fail(403,"無此分店審查權限");
+  const review=await db.rpc("special_activity_request_package_refund_review",{
+    p_org:org.data.id,p_receipt:body.receiptId,p_actor:staff.membership.userId,p_reason:body.reason.trim(),
+  });
+  if(review.error||review.data!==true)return fail(409,"無法登記套票退款審查");
+  return NextResponse.json({stage:"review"},{headers});
 }
