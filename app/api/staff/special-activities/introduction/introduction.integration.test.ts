@@ -1,0 +1,176 @@
+// @vitest-environment node
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { NextRequest } from "next/server";
+import { expect, it, vi } from "vitest";
+import * as introduction from "./route";
+import * as media from "../../course-cms/media/route";
+
+const state = vi.hoisted(() => ({
+  db: null as any, role: "OWNER", active: true, uploads: new Map<string, Uint8Array>(),
+}));
+const org = "62bd49b6-a4c3-4da1-b53e-4746923685f1";
+const activity = "1f394965-143c-4c0d-a24c-74ba09ecd90b";
+const mediaRoot = "https://bfzquejrtgqzzarhkiya.supabase.co/storage/v1/object/public/course-cms-media/";
+
+function dbAdapter() {
+  return {
+    from(table: string) {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      const param = (value: unknown) => { params.push(value); return "$" + params.length; };
+      let columns = "*";
+      let write: { method: "insert" | "update"; row: Record<string, unknown> } | undefined;
+      async function run(single = false) {
+        try {
+          const filters = where.length ? " where " + where.join(" and ") : "";
+          let statement = "select " + columns + " from " + table + filters;
+          if (write?.method === "insert") {
+            const keys = Object.keys(write.row);
+            statement = "insert into " + table + " (" + keys.join(",") + ") values (" +
+              keys.map(key => param(write?.row[key])).join(",") + ") returning " + columns;
+          } else if (write?.method === "update") {
+            statement = "update " + table + " set " +
+              Object.entries(write.row).map(([key,value]) => key + "=" + param(value)).join(",") +
+              filters + " returning " + columns;
+          }
+          const result = await state.db.query(statement, params);
+          return { data: single ? result.rows[0] ?? null : result.rows };
+        } catch (error) {
+          return { error };
+        }
+      }
+      const chain = {
+        select: (value: string) => { columns = value; return chain; },
+        eq: (key: string, value: unknown) => { where.push(key + "=" + param(value)); return chain; },
+        neq: (key: string, value: unknown) => { where.push(key + "<>" + param(value)); return chain; },
+        in: (key: string, value: unknown) => { where.push(key + "=any(" + param(value) + ")"); return chain; },
+        insert: (row: Record<string, unknown>) => { write = { method: "insert", row }; return chain; },
+        update: (row: Record<string, unknown>) => { write = { method: "update", row }; return chain; },
+        maybeSingle: () => run(true),
+        then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => run().then(resolve, reject),
+      };
+      return chain;
+    },
+    storage: { from(bucket: string) {
+      expect(bucket).toBe("course-cms-media");
+      return {
+        upload: async (path: string, bytes: Uint8Array) => { state.uploads.set(path, bytes); return {}; },
+        getPublicUrl: (path: string) => ({ data: { publicUrl: mediaRoot + path } }),
+      };
+    } },
+  };
+}
+
+vi.mock("@/lib/staff-auth/server", () => ({ getAuthenticatedStaffMembership: async () => ({
+  status: "ok", membership: { id: "test-staff", organizationId: "org-the-enjoye", isActive: state.active, role: state.role },
+}) }));
+vi.mock("@/lib/supabase/beauty-os-finance", () => ({ createBeautyOsFinanceClient: dbAdapter }));
+vi.mock("@/lib/course-cms/access", () => ({ courseCmsAccess: async () => ({ db: dbAdapter(), organizationId: org }) }));
+
+it.skipIf(!process.env.TEST_PG_DRIVER)("isolates publication, verifies managed images and sanitizes HTML through HTTP with PostgreSQL", async () => {
+  const server = createServer(async (req, res) => {
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const request = new NextRequest("http://" + req.headers.host + req.url, {
+        method: req.method, headers: new Headers(req.headers as Record<string, string>),
+        body: req.method === "POST" ? Buffer.concat(chunks) : undefined,
+      });
+      const response = req.url?.startsWith("/media") ? await media.POST(request)
+        : await (req.method === "POST" ? introduction.POST(request) : introduction.GET(request));
+      res.writeHead(response.status, { "content-type": "application/json" });
+      res.end(await response.text());
+    } catch (error) {
+      res.writeHead(500);
+      res.end(String(error));
+    }
+  });
+  try {
+    server.listen(0, "localhost");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error("Missing listener");
+    const origin = "http://localhost:" + address.port;
+    const url = origin + "/introduction?activity=";
+    const post = (payload: object, act = activity, allowedOrigin = origin) => fetch(url + act, {
+      method: "POST", headers: { origin: allowedOrigin, "content-type": "application/json" }, body: JSON.stringify(payload),
+    });
+    const read = async (response: Response, status = 200) => {
+      const body = await response.text();
+      expect(response.status, body).toBe(status);
+      return JSON.parse(body);
+    };
+    const { withFinancePackageFixture } = await import("../../../../../scripts/course-bag-finance-package-fixture.mjs");
+    await withFinancePackageFixture(async ({ finance }: { finance: any }) => {
+      state.db = finance;
+      await finance.query(await readFile("supabase/migrations/20261207161000_special_activity_introductions.sql", "utf8"));
+      await finance.query(`create table course_cms_media(organization_id uuid,bucket_path text primary key,content_type text,alt_text text)`);
+      const otherOrg = randomUUID(), otherActivity = randomUUID(), ownActivity = randomUUID();
+      await finance.query("insert into organizations(id,name,app_id) values($1,'other','other')", [otherOrg]);
+      await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$3,'other','published','{}'),($2,$4,'another','draft',null)",
+        [otherActivity,ownActivity,otherOrg,org]);
+      const releaseBefore = (await finance.query("select * from course_bag_release_versions")).rows;
+      const designBefore = (await finance.query("select * from special_activity_designs where id=$1",[activity])).rows;
+      const prizeBefore = (await finance.query("select * from special_activity_prize_inventory")).rows;
+
+      state.role = "BEAUTICIAN";
+      await read(await fetch(url + activity), 403);
+      await read(await post({ action: "preview", html: "管理員專用" }), 403);
+      state.role = "MANAGER";
+      state.active = false;
+      await read(await fetch(url + activity), 403);
+      state.active = true;
+      await read(await post({ action: "preview", html: "來源不符" }, activity, "https://example.org"), 403);
+      await read(await fetch(url + otherActivity), 404);
+      expect((await read(await fetch(url + activity))).entry).toBe(null);
+
+      const form = new FormData();
+      form.set("file", new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN0kAAAAASUVORK5CYII=", "base64")], "活動圖片.png", { type: "image/png" }));
+      const upload = await read(await fetch(origin + "/media", { method: "POST", headers: { origin }, body: form }));
+      expect(upload.url).toMatch(new RegExp("^" + mediaRoot + org + "/"));
+      expect(state.uploads.size).toBe(1);
+      await read(await post({ action: "preview", html: '<img src="https://example.org/missing.png">' }), 400);
+      await read(await post({ action: "preview", html: '<img src="' + mediaRoot + otherOrg + "/" + randomUUID() + '.png">' }), 400);
+      await read(await post({ action: "preview", html: '<img src="' + mediaRoot + org + "/" + randomUUID() + '.png">' }), 400);
+
+      const html = '<h1 id="activity-rules">新版介紹</h1><h2>標題</h2><p style="display:none;position:fixed;color:#81152f;text-align:center">內文 <strong>粗體</strong></p>' +
+        '<script>hiddenCommand()</script><svg><script>svgCommand()</script></svg><style>#activity-rules{display:none}</style>' +
+        '<font size="5" color="#81152f">文字大小</font><ol><li>好禮</li></ol>' +
+        '<a href="javascript:bad()">無效連結</a><a href="https://example.org">有效連結</a><img onerror="bad()" src="' + upload.url + '" alt="原圖">';
+      const sanitized = (await read(await post({ action: "preview", html }))).html;
+      expect(sanitized).toContain("<h1>新版介紹</h1>");
+      expect(sanitized).toContain("font-size:24px");
+      expect(sanitized).toContain("text-align:center");
+      expect(sanitized).toContain('rel="noopener noreferrer"');
+      expect(sanitized).toContain(upload.url);
+      expect(sanitized).not.toMatch(/javascript:|display:none|position:fixed|activity-rules|script|onerror|<svg/);
+
+      const save = { action: "save", revision: null, title: "冬日介紹", html };
+      const draft = (await read(await post(save))).entry;
+      expect(draft.published_at).toBe(null);
+      expect(draft.draft_html).toBe(sanitized);
+      await read(await post(save), 409);
+      const published = (await read(await post({ action: "publish", revision: draft.revision }))).entry;
+      expect(published.published_draft_revision).toBe(draft.revision);
+      const newer = (await read(await post({ ...save, revision: draft.revision, html: "<h2>圖片已移除</h2>" }))).entry;
+      expect(newer.published_draft_revision).toBe(draft.revision);
+      await read(await post({ action: "publish", revision: draft.revision }), 409);
+      expect((await finance.query("select published_html from special_activity_introductions where activity_id=$1", [activity])).rows[0].published_html).toBe(sanitized);
+      expect((await read(await fetch(url + ownActivity))).entry).toBe(null);
+      await read(await post({ ...save, title: "另一活動" }, ownActivity));
+      expect((await read(await fetch(url + activity))).entry.draft_title).toBe("冬日介紹");
+      expect((await finance.query("select * from special_activity_designs where id=$1",[activity])).rows).toEqual(designBefore);
+      expect((await finance.query("select * from course_bag_release_versions")).rows).toEqual(releaseBefore);
+      expect((await finance.query("select * from special_activity_prize_inventory")).rows).toEqual(prizeBefore);
+      const privilege = await finance.query(`select has_table_privilege('anon','special_activity_introductions','SELECT') anon,
+        has_table_privilege('authenticated','special_activity_introductions','UPDATE') staff,
+        has_table_privilege('service_role','special_activity_introductions','UPDATE') server`);
+      expect(privilege.rows[0]).toEqual({ anon: false, staff: false, server: true });
+    });
+  } finally {
+    server.close();
+  }
+}, 20000);
