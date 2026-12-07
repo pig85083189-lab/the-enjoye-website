@@ -23,8 +23,11 @@ type Receipt = {
 type Sale = {
   action: "settle"; requestId: string; customerId: string; locationId: string;
   paymentConfirmed: true; method: keyof typeof methods; amountMinor: number;
-  items: { productId: string; quantity: number }[];
+  items: { productId: string; quantity: number; awardId?: string }[];
+  payments?: {method: keyof typeof methods; amount: number}[];
 };
+
+type AwardChoice = { awardId: string; productId: string; name: string; saving: number };
 
 class ReceiptRequestError extends Error {
   constructor(message: string, readonly rolledBack: boolean) { super(message); }
@@ -64,12 +67,29 @@ export function ProductSalesPanel({
   const [error, setError] = useState("");
   const [pending, setPending] = useState<Sale | null>(null);
   const running = useRef(false);
+  const [choices, setChoices] = useState<AwardChoice[] | null>(null);
+  const [secondMethod, setSecondMethod] = useState<keyof typeof methods | "">("");
+  const [firstAmount, setFirstAmount] = useState(0);
+  const [awards, setAwards] = useState<Record<string,string>>({});
+  function clearQuote() {
+    setChoices(null);
+    setAwards({});
+    setSecondMethod("");
+    setFirstAmount(0);
+    setConfirmed(false);
+  }
 
   const active = products.filter(product => product.isActive && product.currency === "TWD");
   const lines = Object.entries(cart).map(([id, quantity]) => ({
     id, quantity, product: active.find(product => product.id === id),
   }));
-  const total = lines.reduce((sum, line) => sum + (line.product?.priceMinor ?? 0) * line.quantity, 0);
+  const subtotal = lines.reduce((sum, line) => sum + (line.product?.priceMinor ?? 0) * line.quantity, 0);
+
+  const saving = (choices ?? []).reduce((sum, choice) =>
+    sum + (awards[choice.productId] === choice.awardId ? choice.saving : 0), 0);
+  const total = subtotal - saving;
+  const splitMethod = saving > 0 && total > 1 ? secondMethod : "";
+  const validSplit = !splitMethod || (method !== splitMethod && Number.isInteger(firstAmount) && firstAmount > 0 && firstAmount < total);
 
   async function run(task: () => Promise<void>) {
     if (running.current) return;
@@ -104,6 +124,7 @@ export function ProductSalesPanel({
   function choose(customer: Member) {
     if (pending) return;
     setMember(customer);
+    clearQuote();
     setReceipts(null);
     setMore(false);
     setConfirmed(false);
@@ -117,11 +138,12 @@ export function ProductSalesPanel({
     if (!member || !locationId || running.current) return;
     let attempt = pending;
     if (!attempt) {
-      if (!confirmed || !lines.length || lines.some(line => !line.product)) return;
+      if (!confirmed || !validSplit || !lines.length || lines.some(line => !line.product)) return;
       attempt = {
         action: "settle", requestId: crypto.randomUUID(), customerId: member.id, locationId,
         paymentConfirmed: true, method, amountMinor: total,
-        items: lines.map(line => ({ productId: line.id, quantity: line.quantity })),
+        ...(splitMethod && {payments:[{method,amount:firstAmount},{method:splitMethod,amount:total-firstAmount}]}),
+        items: lines.map(line => ({ productId: line.id, quantity: line.quantity, ...(awards[line.id] && { awardId: awards[line.id] }) })),
       };
     }
     const sale = attempt;
@@ -132,13 +154,14 @@ export function ProductSalesPanel({
       } catch (cause) {
         if (cause instanceof ReceiptRequestError && cause.rolledBack) {
           setPending(null);
-          setConfirmed(false);
+          clearQuote();
           onStockChanged();
         }
         throw cause;
       }
       setPending(null);
       setCart({});
+      clearQuote();
       setSelection("");
       setConfirmed(false);
       setNotice("商品結帳已完成。");
@@ -205,7 +228,7 @@ export function ProductSalesPanel({
               </label>
               <Button type="button" disabled={!selection || Object.keys(cart).length >= 30} onClick={() => {
                 setCart(previous => ({ ...previous, [selection]: Math.min((previous[selection] ?? 0) + 1, 999) }));
-                setConfirmed(false);
+                clearQuote();
               }}>加入商品</Button>
             </div>
             {lines.map(line => <div key={line.id} className="flex items-center justify-between gap-2 text-sm">
@@ -214,13 +237,37 @@ export function ProductSalesPanel({
                 className="w-20 rounded-lg border border-border px-2 py-1"
                 onChange={event => {
                   setCart(previous => ({ ...previous, [line.id]: Number(event.target.value) }));
-                  setConfirmed(false);
+                  clearQuote();
                 }}/></label>
               <Button type="button" variant="secondary" onClick={() => {
                 setCart(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== line.id)));
-                setConfirmed(false);
+                clearQuote();
               }}>移除</Button>
             </div>)}
+            {member.lineStatus === "verified" && lines.length > 0 && <section className="space-y-2 rounded-lg border border-[#ebdbb8] bg-[#faf5ed] p-3">
+              <Button type="button" variant="secondary" onClick={() => void run(async () => {
+                clearQuote();
+                const result = await request<{ choices: AwardChoice[] }>({ organizationId }, {
+                  action: "quoteAwards", customerId: member.id,
+                  items: lines.map(line => ({productId: line.id, quantity: line.quantity})),
+                });
+                setChoices(result.choices);
+              })}>查詢商品可用中獎權益</Button>
+              {choices?.length === 0 && <p role="status">本次商品沒有可用權益。</p>}
+              {choices && lines.filter(line=>choices.some(choice=>choice.productId===line.id)).map(line=><label key={line.id} className="block text-sm">
+                {line.product?.name} · 一份權益適用一件
+                <select className={field} value={awards[line.id] ?? ""} onChange={e=>{
+                  setAwards({...awards,[line.id]:e.target.value});setConfirmed(false);
+                }}>
+                  <option value="">不使用</option>
+                  {choices.filter(choice=>choice.productId===line.id).map(choice=><option key={choice.awardId}
+                    value={choice.awardId} disabled={Object.entries(awards).some(([product,award])=>product!==line.id&&award===choice.awardId)}>
+                    {choice.name} · 省下 {formatTwd(choice.saving)}
+                  </option>)}
+                </select>
+              </label>)}
+              {saving>0 && <p role="status">原價 {formatTwd(subtotal)} · 省下 {formatTwd(saving)} · 應收 {formatTwd(total)}</p>}
+            </section>}
             <label className="block text-sm">收款方式
               <select className={field} value={method} onChange={event => {
                 setMethod(event.target.value as keyof typeof methods);
@@ -229,12 +276,28 @@ export function ProductSalesPanel({
                 {Object.entries(methods).map(([id,label]) => <option key={id} value={id}>{label}</option>)}
               </select>
             </label>
+            {saving>0 && total>1 && <label className="block text-sm">第二種收款方式
+              <select className={field} value={splitMethod} onChange={event=>{
+                setSecondMethod(event.target.value as keyof typeof methods | "");setConfirmed(false);
+              }}>
+                <option value="">單一方式</option>
+                {Object.entries(methods).filter(([id])=>id!==method).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+              </select>
+            </label>}
+            {splitMethod && <div className="grid gap-2 sm:grid-cols-2">
+              <label className="text-sm">第一筆收款金額
+                <input className={field} type="number" min={1} max={total-1} value={firstAmount||""} onChange={event=>{
+                  setFirstAmount(Number(event.target.value));setConfirmed(false);
+                }}/>
+              </label>
+              <p>第二筆收款金額 {formatTwd(Math.max(0,total-firstAmount))}</p>
+            </div>}
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)}/>
               已確認會員 {memberLabel(member)}，實收 {formatTwd(total)}
             </label>
           </fieldset>
-          <Button type="submit" disabled={busy || !locationId || (!pending && (!confirmed || !lines.length))}>
+          <Button type="submit" disabled={busy || !locationId || (!pending && (!confirmed || !validSplit || !lines.length))}>
             {pending && !busy ? "用原交易編號重試" : "完成商品結帳"}
           </Button>
         </form>

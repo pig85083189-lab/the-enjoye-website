@@ -112,7 +112,8 @@ export async function POST(request: Request) {
   const scope = await authorize(body.organizationId);
   if (scope instanceof Response) return scope;
   const { db, organization, staff } = scope;
-  const amount = body.amountMinor;
+  const isAwardQuote = body.action === "quoteAwards";
+  const amount = isAwardQuote ? 0 : body.amountMinor;
   if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0 || amount > 100000000) {
     return reject("請核對交易金額", 400);
   }
@@ -157,30 +158,44 @@ export async function POST(request: Request) {
     return reversal.error ? reject("退款回補未完成，請核對正式交易", 409) : reply({ transactionId: reversal.data });
   }
 
-  if (body.action !== "settle" || body.paymentConfirmed !== true || !isId(body.requestId)
-    || !isId(body.customerId) || typeof body.locationId !== "string" || body.locationId.length > 100
-    || typeof body.method !== "string" || !methods.has(body.method)
-    || !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) {
+  if (!isId(body.customerId) || !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30 ||
+    (!isAwardQuote && (body.action !== "settle" || body.paymentConfirmed !== true || !isId(body.requestId) ||
+      typeof body.locationId !== "string" || body.locationId.length > 100 || typeof body.method !== "string" || !methods.has(body.method)))) {
     return reject("請核對商品、分店、會員與收款紀錄", 400);
   }
-  const items = [];
+  const items: { productId: string; quantity: number; awardId?: string }[] = [];
   for (const line of body.items) {
     if (!line || !isId(line.productId) || !Number.isInteger(line.quantity) || line.quantity < 1 || line.quantity > 999) {
       return reject("請核對商品及數量", 400);
     }
-    items.push({ productId: line.productId.toLowerCase(), quantity: line.quantity });
+    if (line.awardId !== undefined && !isId(line.awardId)) return reject("請核對中獎權益", 400);
+    items.push({ productId: line.productId.toLowerCase(), quantity: line.quantity,
+      ...(!isAwardQuote && line.awardId !== undefined && { awardId: line.awardId.toLowerCase() }) });
+  }
+  const includesCourseBag = items.some(line => line.productId === "5f915847-d724-44b9-b07e-06f94b1ef813");
+  const includesAward = items.some(line => line.awardId);
+  if (isAwardQuote) {
+    if (includesCourseBag) return reply({ choices: [] });
+    const quote = await db.rpc("special_activity_retail_award_quote", {
+      p_org: organization, p_member: body.customerId, p_items: items,
+    });
+    return quote.error?.message === "award_invalid_member" ? reply({ choices: [] })
+      : quote.error ? reject("暫時無法試算中獎權益", 409) : reply(quote.data);
   }
   const location = await db.from("locations").select("id").eq("organization_id", organization)
     .eq("app_id", body.locationId).eq("is_active", true).maybeSingle();
   if (location.error || !location.data) return reject("無法確認正式分店", 409);
 
-  const includesCourseBag = items.some(line => line.productId === "5f915847-d724-44b9-b07e-06f94b1ef813");
-  if (includesCourseBag && items.length !== 1) return reject("課程自由福袋請單獨結帳", 400);
-  const settlement = await db.rpc(includesCourseBag ? "course_bag_atomic_unit_checkout" : "settle_standalone_product_checkout", {
-    p_org: organization, p_location: location.data.id, p_customer: body.customerId,
-    p_actor: staff.userId, p_request: body.requestId, p_items: items,
-    p_method: body.method, p_received_minor: amount,
-  });
+  if (includesCourseBag && (items.length !== 1 || includesAward)) return reject("課程自由福袋請單獨結帳", 400);
+  const args = { p_org: organization, p_location: location.data.id, p_customer: body.customerId,
+    p_actor: staff.userId, p_request: body.requestId, p_items: items, p_received_minor: amount };
+  if (body.payments !== undefined && !includesAward) return reject("一般商品收款請使用原流程", 400);
+  const payments = body.payments ?? (amount > 0 ? [{ method: body.method, amount }] : []);
+  const settlement = includesAward
+    ? await db.rpc("settle_standalone_product_award_checkout", { ...args, p_payments: payments })
+    : await db.rpc(includesCourseBag ? "course_bag_atomic_unit_checkout" : "settle_standalone_product_checkout", {
+      ...args, p_method: body.method,
+    });
   if (includesCourseBag && settlement.error?.message === "course_bag_release_unavailable") {
     return reply({ error: "課程自由福袋尚未開放販售", rolledBack: true }, 409);
   }

@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { GET } from "./route";
 import { POST as confirm } from "../../staff/special-activities/enable/route";
+import { POST as retail } from "../../staff/products/receipts/route";
 import { POST as redeem } from "../../staff/special-activities/prize-records/route";
 
 const clients=vi.hoisted(()=>({ booking:null as any,finance:null as any, role:"OWNER" }));
@@ -15,13 +16,26 @@ const courseBag="1f394965-143c-4c0d-a24c-74ba09ecd90b";
 function adapter(db: any) {
  return { async rpc(name: string, body: Record<string,unknown>) {
   try {
-   const params=Object.values(body).map((value,i)=>Object.keys(body)[i]==="p_receipts"?JSON.stringify(value):value);
+   const params=Object.values(body).map((value,i)=>["p_receipts","p_items","p_payments"].includes(Object.keys(body)[i])?JSON.stringify(value):value);
    const named=Object.keys(body).map((key,i)=>key+"=>$"+(i+1)).join(",");
    return {data:(await db.query("select public."+name+"("+named+") as value",params)).rows[0].value};
   } catch (error) { return {error}; }
+ }, from(table: string) {
+   if (!["organizations","locations"].includes(table)) throw Error("Unexpected retail fixture table");
+   const filters: Record<string, unknown> = {};
+   const builder = {
+     select() { return builder; },
+     eq(column:string,value:unknown) { filters[column]=value; return builder; },
+     async maybeSingle() {
+       const keys=Object.keys(filters);
+       if(!keys.every(key=>["app_id","organization_id","is_active"].includes(key))) throw Error("Unexpected retail fixture filter");
+       return {data:(await db.query("select id from "+table+" where "+keys.map((key,index)=>key+"=$"+(index+1)).join(" and "),Object.values(filters))).rows[0]??null};
+     },
+   };
+   return builder;
  }};
 }
-vi.mock("@/lib/staff-auth/server",()=>({getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{role:clients.role,isActive:true,id:"owner"}})}));
+vi.mock("@/lib/staff-auth/server",()=>({getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{role:clients.role,isActive:true,id:"owner",userId:"owner", locationIds:["test-branch"]}})}));
 vi.mock("@/lib/course-cms/access",()=>({courseBookingCatalog:()=>adapter(clients.booking)}));
 vi.mock("@/lib/supabase/beauty-os-finance",()=>({createBeautyOsFinanceClient:()=>adapter(clients.finance)}));
 
@@ -33,7 +47,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    const request=new Request("http://"+req.headers.host+req.url,{
     headers:req.headers as Record<string,string>,method:req.method,body:req.method==="POST"?Buffer.concat(chunks).toString():undefined,
    });
-   const handler=req.url?.startsWith("/enable")?confirm:req.url?.startsWith("/redeem")?redeem:GET;
+   const handler=req.url?.startsWith("/enable")?confirm:req.url?.startsWith("/redeem")?redeem:req.url?.startsWith("/retail")?retail:GET;
    const result=await handler(request);
    res.writeHead(result.status,{"content-type":"application/json"});res.end(await result.text());
   }catch(error){res.writeHead(500);res.end(String(error));}
@@ -56,6 +70,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
      alter table member_points_entries drop constraint member_points_entries_check,
      add check((kind in ('earn','task_reward') and delta>0) or (kind='reverse' and delta<0));`);
    await finance.query(await readFile("supabase/migrations/20261207200000_special_activity_award_rights.sql","utf8"));
+   await finance.query(await readFile("supabase/migrations/20261207213000_special_activity_retail_awards.sql","utf8"));
    expect(await status()).toEqual(saleState);
    await booking.query(`
      create table transactions(id uuid primary key,organization_id uuid,customer_id uuid,treatment_id uuid,
@@ -206,6 +221,65 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
     await expect(pending.activate()).rejects.toThrow("award_policy_not_ready");
     expect(await q(finance,"select count(*)::int value from special_activity_prize_inventory where activity_id=$1",[pending.id])).toBe(0);
    }
+   // Keep the real activation gate intact. Seed retail policies only inside this isolated fixture.
+   const retailAward=async(type:string,amount:number,extra:object={})=>{
+    const act=await create("all_members",{kind:"line_member",value:""},1,1,single(policy));
+    await act.activate();
+    await finance.query("update special_activity_prize_inventory set award_snapshot=$2 where activity_id=$1",[act.id,{
+      ...policy,type,amount,uses:1,items:[{kind:"product",id:product,name:"測試正式商品"}],...extra,
+    }]);
+    return {act,award:await draw(finance,act.id,randomUUID())};
+   };
+   const retailRequest=(awardId:string,amount:number,requestId=randomUUID())=>({
+    organizationId:"org-the-enjoye",action:"settle",locationId:"test-branch",customerId:member,requestId,
+    method:"CASH",amountMinor:amount,paymentConfirmed:true,items:[{productId:product,quantity:1,awardId}],
+   });
+   const fixed=await retailAward("fixed_price",340);
+   const quote=await post("/retail",{organizationId:"org-the-enjoye",action:"quoteAwards",customerId:member,items:[{productId:product,quantity:1}]});
+   expect(quote.status,await quote.clone().text()).toBe(200);
+   expect((await quote.json()).choices).toContainEqual(expect.objectContaining({awardId:fixed.award.id,saving:160}));
+   const fixedRequest={...retailRequest(fixed.award.id,340),payments:[{method:"CASH",amount:140},{method:"CARD",amount:200}]};
+   const rejected=await post("/retail",{...fixedRequest,amountMinor:380,payments:[{method:"CASH",amount:380}]});
+   expect(rejected.status).toBe(409);
+   expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1",[fixed.award.id])).toBe(0);
+   const paid=await post("/retail",fixedRequest);
+   expect(paid.status,await paid.clone().text()).toBe(200);
+   const tx=(await paid.json()).transactionId;
+   expect((await (await post("/retail",fixedRequest)).json()).transactionId).toBe(tx);
+   expect(await q(finance,"select total_minor::int value from transactions where id=$1",[tx])).toBe(340);
+   expect(await q(finance,"select count(*)::int value from transaction_payments where transaction_id=$1",[tx])).toBe(2);
+   expect(await q(finance,"select number value from special_activity_award_receipt_history($1,$2,$3)",[org,fixed.act.id,member])).toBeTruthy();
+   expect(await q(finance,"select number value from special_activity_award_receipt_history($1,$2,$3)",[org,fixed.act.id,randomUUID()])).toBeUndefined();
+   const refund=await post("/retail",{organizationId:"org-the-enjoye",action:"void",transactionId:tx,amountMinor:340,refundConfirmed:true,reason:"fixture"});
+   expect(refund.status,await refund.clone().text()).toBe(200);
+   expect(await q(finance,"select status value from special_activity_award_receipt_history($1,$2,$3)",[org,fixed.act.id,member])).toBe("VOIDED");
+   expect(await q(finance,"select review_required value from special_activity_draw_records where id=$1",[fixed.award.id])).toBe(true);
+   for (const [type,value,amount] of [["cash_coupon",100,400],["percent_coupon",10,450],["free_product",0,0]] as const) {
+    const result=await retailAward(type,value);
+    const response=await post("/retail",retailRequest(result.award.id,amount));
+    expect(response.status,await response.clone().text()).toBe(200);
+    const id=(await response.json()).transactionId;
+    expect(await q(finance,"select total_minor::int value from transactions where id=$1",[id])).toBe(amount);
+   }
+   const limited=await retailAward("cash_coupon",100);
+   const settle=(db:any)=>q(db,`select settle_standalone_product_award_checkout($1,$2,$3,'owner',$4,$5,400,
+     '[{"method":"CASH","amount":400}]') value`,[org,location,member,randomUUID(),JSON.stringify([{productId:product,quantity:1,awardId:limited.award.id}])]);
+   const results=await Promise.allSettled([settle(finance),settle(second)]);
+   expect(results.filter(x=>x.status==="fulfilled")).toHaveLength(1);
+   expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1",[limited.award.id])).toBe(1);
+   const noStock=await retailAward("free_product",0);
+   await finance.query("update products set tracks_inventory=true where id=$1",[product]);
+   const stockRequest=retailRequest(noStock.award.id,0);
+   expect((await post("/retail",stockRequest)).status).toBe(409);
+   expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1",[noStock.award.id])).toBe(0);
+   expect(await q(finance,"select count(*)::int value from product_checkout_requests where request_id=$1",[stockRequest.requestId])).toBe(0);
+   await finance.query("update products set tracks_inventory=false where id=$1",[product]);
+   const wrong=await retailAward("cash_coupon",100,{items:[{kind:"product",id:randomUUID()}]});
+   expect((await post("/retail",retailRequest(wrong.award.id,400))).status).toBe(409);
+   const expired=await retailAward("cash_coupon",100);
+   await finance.query("update special_activity_draw_records set expires_at=clock_timestamp()-interval '1 second' where id=$1",[expired.award.id]);
+   expect((await post("/retail",retailRequest(expired.award.id,400))).status).toBe(409);
+   expect(await q(finance,"select has_function_privilege('authenticated','public.settle_standalone_product_award_checkout(uuid,uuid,uuid,text,uuid,jsonb,bigint,jsonb)','execute') value")).toBe(false);
    expect(await status()).toEqual(saleState);
   });
  }finally{vi.unstubAllEnvs();server.close();}
