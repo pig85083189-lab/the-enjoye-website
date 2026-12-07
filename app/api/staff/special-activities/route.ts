@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { parseAwardPolicy, type PrizeDraft } from "@/lib/special-activities/award-policy";
-import { readQualificationCatalog } from "@/lib/special-activities/qualification-catalog";
+import { readAwardAddons, readQualificationCatalog } from "@/lib/special-activities/qualification-catalog";
 export const dynamic="force-dynamic";
 const org="62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const reply=(data:object,status=200)=>NextResponse.json(data,{status,headers:{"Cache-Control":"private, no-store"}});
@@ -45,12 +45,13 @@ if(hasPolicies&&x.id===courseBagId)return reply({error:"課程自由福袋使用
 const pool: PrizeDraft[]=[];
 try {
  const catalog=hasPolicies?await readQualificationCatalog(db):{};
+ const addon=prizePool.some(prize=>prize?.policy?.addons===true)?await readAwardAddons():undefined;
  for(const p of prizePool){
   if(!p||typeof p.name!=="string"||!p.name.trim()||p.name.length>120||!Number.isInteger(p.weight)||p.weight<1||p.weight>100000||!Number.isInteger(p.stock)||p.stock<0||p.stock>100000)
    return reply({error:"獎項名稱、權重或庫存格式錯誤"},400);
   const prize: PrizeDraft={name:p.name.trim(),weight:p.weight,stock:p.stock};
   if(p.policy!==undefined){
-   const policy=parseAwardPolicy(p.policy,catalog,endsAt);
+   const policy=parseAwardPolicy(p.policy,{...catalog,addon},endsAt);
    if(!policy)return reply({error:"請確認獎項權益設定及正式項目"},400);
    if(policy.image){
     const image=await db.storage.from("special-activity-media").createSignedUrl(policy.image,60);

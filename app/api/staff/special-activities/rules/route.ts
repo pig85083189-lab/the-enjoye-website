@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { readQualificationCatalog } from "@/lib/special-activities/qualification-catalog";
+import { readAwardAddons, readQualificationCatalog } from "@/lib/special-activities/qualification-catalog";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { evaluateRule, idPattern, parseRule, type Catalog } from "@/lib/special-activities/qualification";
@@ -26,7 +26,8 @@ export async function GET(request: Request) {
     if (configuration?.conditions) configuration.conditions = configuration.conditions.map((condition: {kind: keyof Catalog; value: string}) => ({
       ...condition,value: options[condition.kind]?.find(item => item.id === condition.value || item.reference === condition.value)?.id ?? condition.value,
     }));
-    return reply({...current.data,options});
+    const addons=new URL(request.url).searchParams.get("awardAddons")==="1"?await readAwardAddons():undefined;
+    return reply({...current.data,options:{...options,...(addons&&{addon:addons})}});
   }catch{return reply({error:"規則或正式清單暫時無法讀取"},503);}
 }
 export async function POST(request: Request) {

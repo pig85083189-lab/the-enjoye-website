@@ -9,5 +9,6 @@ export async function GET() {
   if (!actor) return NextResponse.json({ enabled: false }, { headers: { "Cache-Control": "private, no-store" } });
   const enabled = process.env.BEAUTY_OS_PACKAGE_FINANCE_BRIDGE_ENABLED === "1" &&
     createBeautyOsFinanceClient() !== null;
-  return NextResponse.json({ enabled }, { headers: { "Cache-Control": "private, no-store" } });
+  const awardEnabled = process.env.SPECIAL_ACTIVITY_TREATMENT_CHECKOUT_ENABLED === "true" && createBeautyOsFinanceClient() !== null;
+  return NextResponse.json({ enabled, awardEnabled }, { headers: { "Cache-Control": "private, no-store" } });
 }

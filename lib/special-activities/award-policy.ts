@@ -6,7 +6,8 @@ export const awardTypes = {
   package_price: "套票購買優惠", pickup: "自訂獎品及現場領取",
 } as const;
 export type AwardType = keyof typeof awardTypes;
-export type AwardItem = { kind: "product" | "service" | "package"; id: string; name: string };
+export type AwardItem = { kind: "product" | "service" | "package" | "addon"; id: string; name: string };
+export type AwardCatalog = Catalog & {addon?: {id:string;name:string;active?:boolean}[]};
 export type AwardPolicy = {
   type: AwardType; amount: number; image: string; items: AwardItem[]; notes: string;
   expiry: "never" | "days" | "activity_end" | "date"; expiryDays: number; expiryDate: string;
@@ -19,14 +20,14 @@ export const newPolicy: AwardPolicy = {
   expiryDays: 30, expiryDate: "", uses: 1, minimum: 0, stackable: false, addons: false, transferable: false,
 };
 export const typesWithAmount: AwardType[] = ["fixed_price", "cash_coupon", "percent_coupon", "points", "package_price"];
-export function itemKinds(type: AwardType): AwardItem["kind"][] {
-  if (type === "free_service") return ["service"];
+export function itemKinds(type: AwardType, addons=false): AwardItem["kind"][] {
+  if (type === "free_service") return addons?["service","addon"]:["service"];
   if (type === "free_product") return ["product"];
   if (type === "package_price") return ["package"];
   if (type === "pickup" || type === "points") return [];
-  return ["product", "service", "package"];
+  return addons?["product","service","package","addon"]:["product","service","package"];
 }
-export function parseAwardPolicy(value: unknown, catalog: Catalog, endsAt: string): AwardPolicy | null {
+export function parseAwardPolicy(value: unknown, catalog: AwardCatalog, endsAt: string): AwardPolicy | null {
   if (!value || typeof value !== "object") return null;
   const x = value as Record<string, unknown>;
   const whole = (n: unknown, min: number, max: number): n is number =>
@@ -43,7 +44,7 @@ export function parseAwardPolicy(value: unknown, catalog: Catalog, endsAt: strin
       !Number.isFinite(Date.parse(expiryDate + "+08:00"))))) return null;
 
   const awardType = type as AwardType;
-  const eligibleKinds = itemKinds(awardType);
+  const eligibleKinds = itemKinds(awardType,addons);
   const spending = eligibleKinds.length > 0;
   if (!whole(amount, typesWithAmount.includes(awardType) ? 1 : 0, awardType === "percent_coupon" ? 100 : 100000) ||
     (!typesWithAmount.includes(awardType) && amount !== 0) ||

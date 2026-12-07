@@ -3,12 +3,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { formatTwd } from "@/lib/commerce/money";
 
-type Tender = "CASH"|"CARD"|"TRANSFER"|"OTHER";
+type Tender = "CASH"|"CARD"|"TRANSFER"|"OTHER"|"STORED_VALUE";
 type Choice = {id:string;name:string;saving:number;stackable:boolean};
 type Line = {id:string;name:string;regular:number;awards:Choice[]};
 type Payment = {method:Tender;amount:number};
 type Attempt = { checkoutId:string;selections:{lineId:string;awardId:string}[];total:number;payments:Payment[];confirmed:true };
-const methods={CASH:"現金",CARD:"刷卡",TRANSFER:"轉帳",OTHER:"其他"} as const;
+const methods={CASH:"現金",CARD:"刷卡",TRANSFER:"轉帳",OTHER:"其他",STORED_VALUE:"儲值金"} as const;
 const url="/api/staff/commerce/checkout";
 
 async function post(data:object) {

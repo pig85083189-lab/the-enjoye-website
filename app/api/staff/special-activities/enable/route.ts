@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
+import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { idPattern } from "@/lib/special-activities/qualification";
 
@@ -43,7 +44,14 @@ export async function POST(request: Request) {
     if (x.id === courseBag) return reply({ error: "課程自由福袋使用原有發布流程" }, 403);
     const db = createBeautyOsFinanceClient();
     if (!db) return reply({ error: "資料庫無法使用" }, 503);
-    const result = await db.rpc("special_activity_confirm_activation", {
+    const transactionsReady=process.env.SPECIAL_ACTIVITY_TREATMENT_CHECKOUT_ENABLED==="true";
+    if(transactionsReady){
+      const booking=createServiceRoleClient();
+      if(!booking)return reply({error:"無法核對預約庫交易狀態"},503);
+      const check=await booking.rpc("special_activity_read_treatment_evidence",{p_checkout:"00000000-0000-0000-0000-000000000000"});
+      if(check.error||check.data?.state!=="pending")return reply({error:"療程交易核銷尚未就緒"},503);
+    }
+    const result = await db.rpc(transactionsReady?"special_activity_confirm_transaction_award_activation":"special_activity_confirm_activation", {
       p_org: org, p_activity: x.id, p_version: x.updated_at, p_rule_version: x.ruleVersion,
     });
     if (result.error) return reply({ error: result.error.message === "award_policy_not_ready"

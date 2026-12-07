@@ -9,6 +9,7 @@ create table public.special_activity_treatment_booking (
   request jsonb not null,
   state text not null default 'planned' check(state in ('planned','posting','completed','rejected')),
   lines jsonb,
+  wallet jsonb,
   receipt_id uuid unique references public.transactions(id)
 );
 create unique index active_treatment_award_booking on public.special_activity_treatment_booking(draft_id)
@@ -73,17 +74,18 @@ grant execute on function public.special_activity_reject_treatment_checkout(uuid
 
 -- A plan is armed only after Finance durably reserved the uses. Booking
 -- settlement is invoked with the user's session and never trusts browser prices.
-create function public.special_activity_arm_treatment_checkout(p_checkout uuid,p_priced jsonb)
+create function public.special_activity_arm_treatment_checkout(p_checkout uuid,p_priced jsonb,p_wallet jsonb default null)
 returns boolean language plpgsql security definer set search_path='' as $$
 begin
   if jsonb_typeof(p_priced) is distinct from 'array' then return false; end if;
-  update public.special_activity_treatment_booking set lines=p_priced
-    where id=p_checkout and state in ('planned','completed') and (lines is null or lines=p_priced);
+  update public.special_activity_treatment_booking set lines=p_priced,wallet=p_wallet
+    where id=p_checkout and state in ('planned','completed')
+      and (lines is null or (lines=p_priced and wallet is not distinct from p_wallet));
   return found;
 end;
 $$;
-revoke all on function public.special_activity_arm_treatment_checkout(uuid,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.special_activity_arm_treatment_checkout(uuid,jsonb) to service_role;
+revoke all on function public.special_activity_arm_treatment_checkout(uuid,jsonb,jsonb) from public,anon,authenticated,service_role;
+grant execute on function public.special_activity_arm_treatment_checkout(uuid,jsonb,jsonb) to service_role;
 
 create function public.special_activity_read_treatment_evidence(p_checkout uuid)
 returns jsonb language plpgsql stable security definer set search_path='' as $$
@@ -131,6 +133,9 @@ declare plan public.special_activity_treatment_booking%rowtype;
   tenders jsonb;
   current_lines jsonb;
   original_lines jsonb;
+  wallet_amount bigint;
+  source_key text;
+  effect text;
 begin
   select * into strict plan from public.special_activity_treatment_booking where id=p_checkout;
   if auth.uid() is distinct from plan.actor then raise exception 'activity_award_wrong_actor'; end if;
@@ -142,7 +147,7 @@ begin
     or draft.customer_id<>plan.customer_id or draft.updated_at is distinct from plan.draft_version
     or draft.discount_total_minor<>0 or (draft.package_redemption is not null and draft.package_redemption<>'null'::jsonb)
     or exists(select from public.checkout_discounts where checkout_draft_id=draft.id)
-    or exists(select from public.checkout_payments where checkout_draft_id=draft.id and method in ('STORED_VALUE','PACKAGE'))
+    or exists(select from public.checkout_payments where checkout_draft_id=draft.id and method='PACKAGE')
     or exists(select from public.transactions where checkout_draft_id=draft.id)
     then raise exception 'activity_award_draft_changed'; end if;
   perform id from public.checkout_items where checkout_draft_id=draft.id order by id for update;
@@ -159,10 +164,22 @@ begin
     then raise exception 'activity_award_draft_changed'; end if;
   tenders:=plan.request->'p_tenders';
   if jsonb_typeof(tenders) is distinct from 'array' or jsonb_array_length(tenders)>4
-    or exists(select from jsonb_array_elements(tenders) x where x->>'method' not in ('CASH','CARD','TRANSFER','OTHER')
+    or exists(select from jsonb_array_elements(tenders) x where x->>'method' not in ('CASH','CARD','TRANSFER','OTHER','STORED_VALUE')
       or coalesce(x->>'id','')='' or coalesce(x->>'amount','')!~'^[1-9][0-9]{0,8}$')
     then raise exception 'activity_award_tenders_invalid'; end if;
+  select sum((x->>'amount')::bigint) into wallet_amount from jsonb_array_elements(tenders) x
+    where x->>'method'='STORED_VALUE';
   update public.special_activity_treatment_booking set state='posting' where id=p_checkout;
+  if wallet_amount is not null then
+    select coalesce(nullif(btrim(c.app_id),''),c.id::text) into source_key from public.customers c
+      where c.id=draft.customer_id and c.organization_id=draft.organization_id and c.status='ACTIVE';
+    effect:='booking-checkout:'||draft.app_id;
+    if source_key is null or plan.wallet->>'effect' is distinct from effect
+      or plan.wallet->'amount' is distinct from to_jsonb(wallet_amount) then raise exception 'activity_award_wallet_pending'; end if;
+    perform public.claim_stored_value_debit_receipt(draft.organization_id,draft.app_id,source_key,wallet_amount,effect);
+    if public.commit_stored_value_debit_receipt(draft.organization_id,draft.app_id,source_key,wallet_amount,effect)<>'POSTED'
+      then raise exception 'activity_award_wallet_pending'; end if;
+  end if;
   update public.checkout_items i set discount_amount_minor=l.saving,line_total_minor=i.line_subtotal_minor-l.saving
     from jsonb_to_recordset(plan.lines) l(id uuid,saving bigint) where i.id=l.id and i.checkout_draft_id=draft.id;
   delete from public.checkout_payments where checkout_draft_id=draft.id;
@@ -187,7 +204,7 @@ declare draft uuid;
 begin
   select id into draft from public.checkout_drafts where app_id=new.checkout_app_id
     and organization_id=new.organization_id for update;
-  if exists(select from public.special_activity_treatment_booking where draft_id=draft and state<>'rejected')
+  if exists(select from public.special_activity_treatment_booking where draft_id=draft and state in ('planned','completed'))
     then raise exception 'activity_award_checkout_locked'; end if;
   return new;
 end;

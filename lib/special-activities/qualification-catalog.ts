@@ -20,3 +20,13 @@ export async function readQualificationCatalog(db: Db): Promise<Catalog> {
   return {product:options(products.data),service:options(services.data),package:options(packages.data),
     member:members.data.map(m=>({id:m.id,name:m.full_name}))};
 }
+
+
+export async function readAwardAddons() {
+  const booking=courseBookingCatalog();
+  if(!booking)throw Error("Official add-on catalog unavailable");
+  const result=await booking.from("booking_addons").select("id,name,is_active")
+    .eq("organization_id",COURSE_BOOKING_ORG).order("name").limit(1001);
+  if(result.error||!result.data||result.data.length>=1000)throw Error("Official add-on catalog unavailable");
+  return result.data.map(row=>({id:row.id,name:row.name,active:row.is_active}));
+}

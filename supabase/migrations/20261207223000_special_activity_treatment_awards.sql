@@ -10,6 +10,7 @@ create table public.special_activity_treatment_checkout (
   expected_lines jsonb,
   expected_total bigint,
   state text not null check(state in ('held','rejected','completed','review')),
+  wallet_effect text unique,
   booking_receipt uuid unique,
   booking_number text,
   paid_at timestamptz,
@@ -70,7 +71,7 @@ language sql security definer set search_path='' as $$
     and public.special_activity_treatment_uses_available(d.id,(d.award_snapshot->>'uses')::integer)
     and (line.kind='SERVICE' or (line.kind='CUSTOM' and d.award_snapshot->>'addons'='true'))
     and exists(select from jsonb_array_elements(d.award_snapshot->'items') i
-      where i->>'kind'='service' and i->>'id'=line.scope::text)
+      where i->>'kind'=case when line.kind='CUSTOM' then 'addon' else 'service' end and i->>'id'=line.scope::text)
     and public.customer_line_membership_is_current(p_org,p_member)
     and saved.amount>0
   order by line.id,d.id
@@ -147,6 +148,42 @@ revoke all on function public.special_activity_hold_treatment_awards(uuid,uuid,u
   from public,anon,authenticated,service_role;
 grant execute on function public.special_activity_hold_treatment_awards(uuid,uuid,uuid,uuid,uuid,jsonb,jsonb,bigint,jsonb) to service_role;
 
+create function public.special_activity_debit_treatment_wallet(p_checkout uuid,p_app text,p_source text,p_location text,p_staff text)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare plan public.special_activity_treatment_checkout%rowtype;
+  amount bigint;
+  source_customer uuid;
+  wallet_customer uuid;
+  result jsonb;
+  effect text:='booking-checkout:'||p_app;
+begin
+  select * into plan from public.special_activity_treatment_checkout where id=p_checkout for update;
+  if not found or plan.state<>'held' then raise exception 'award_treatment_not_held'; end if;
+  select sum((x->>'amount')::bigint) into amount from jsonb_array_elements(plan.request->3) x
+    where x->>'method'='STORED_VALUE';
+  if amount is null or amount<=0 then raise exception 'award_treatment_wallet_amount'; end if;
+  if plan.wallet_effect is not null then
+    if plan.wallet_effect is distinct from effect then raise exception 'award_treatment_wallet_key_changed'; end if;
+    return jsonb_build_object('effect',effect,'amount',amount);
+  end if;
+  if plan.organization_id<>'62bd49b6-a4c3-4da1-b53e-4746923685f1' then
+    raise exception 'award_treatment_wallet_scope'; end if;
+  source_customer:=public.resolve_booking_source_customer(plan.organization_id,p_source);
+  select wallet_customer_id into wallet_customer from public.customer_wallet_identities
+    where organization_id=plan.organization_id and booking_customer_id=source_customer and status='ACTIVE' for update;
+  if wallet_customer is distinct from plan.member_id then raise exception 'award_treatment_wallet_scope'; end if;
+  result:=public.settle_booking_source_checkout('org-the-enjoye',p_source,p_app,p_location,amount,p_staff);
+  if result->>'effectKey' is distinct from effect or not exists (
+    select from public.stored_value_ledger_entries where organization_id=plan.organization_id
+      and customer_id=wallet_customer and effect_key=effect and type='PAYMENT' and amount_delta_minor=-amount
+  ) then raise exception 'award_treatment_wallet_unconfirmed'; end if;
+  update public.special_activity_treatment_checkout set wallet_effect=effect,updated_at=clock_timestamp() where id=p_checkout;
+  return jsonb_build_object('effect',effect,'amount',amount);
+end;
+$$;
+revoke all on function public.special_activity_debit_treatment_wallet(uuid,text,text,text,text) from public,anon,authenticated,service_role;
+grant execute on function public.special_activity_debit_treatment_wallet(uuid,text,text,text,text) to service_role;
+
 -- Only the server may forward evidence read from the Booking database.
 create function public.special_activity_finalize_treatment_awards(p_checkout uuid,p_evidence jsonb)
 returns text language plpgsql security definer set search_path='' as $$
@@ -167,6 +204,8 @@ begin
     or p_evidence->'lines' is distinct from plan.expected_lines
     or p_evidence->'total' is distinct from to_jsonb(plan.expected_total)
     or p_evidence->'tenders' is distinct from plan.request->3
+    or (exists(select from jsonb_array_elements(plan.request->3) x where x->>'method'='STORED_VALUE')
+      and plan.wallet_effect is null)
     or (plan.booking_receipt is not null and plan.booking_receipt<>receipt) then
     raise exception 'award_treatment_evidence_mismatch';
   end if;
@@ -223,5 +262,97 @@ language sql stable security definer set search_path='' as $$
 $$;
 revoke all on function public.special_activity_treatment_receipts(uuid,uuid,uuid) from public,anon,authenticated,service_role;
 grant execute on function public.special_activity_treatment_receipts(uuid,uuid,uuid) to service_role;
+
+create function public.special_activity_initialize_transaction_award_pool(p_org uuid,p_activity uuid,p_version timestamptz)
+returns integer language plpgsql security invoker set search_path='' as $$
+declare
+  activity public.special_activity_designs%rowtype;
+  item jsonb;
+  policy jsonb;
+  count_prizes integer;
+begin
+  select * into activity from public.special_activity_designs where id=p_activity and organization_id=p_org for update;
+  if not found then raise exception 'activity_not_found'; end if;
+  if activity.status<>'published' or activity.updated_at is distinct from p_version then raise exception 'version_conflict'; end if;
+  if activity.published_design->>'drawEnabled'='true' then raise exception 'draw_already_enabled'; end if;
+  if exists(select from public.special_activity_prize_inventory where activity_id=p_activity) then raise exception 'pool_already_initialized'; end if;
+  if jsonb_typeof(activity.published_design->'prizePool') is distinct from 'array' then raise exception 'invalid_pool'; end if;
+  count_prizes:=jsonb_array_length(activity.published_design->'prizePool');
+  if count_prizes not between 1 and 50 then raise exception 'invalid_pool_size'; end if;
+  for item in select value from jsonb_array_elements(activity.published_design->'prizePool') loop
+    if jsonb_typeof(item->'name') is distinct from 'string' or jsonb_typeof(item->'weight') is distinct from 'number'
+      or jsonb_typeof(item->'stock') is distinct from 'number' then raise exception 'invalid_prize'; end if;
+    policy:=item->'policy';
+    if policy is not null then
+      -- Lock a validated policy snapshot for each initialized inventory row.
+      if p_activity='1f394965-143c-4c0d-a24c-74ba09ecd90b' or jsonb_typeof(policy) is distinct from 'object'
+        or coalesce(policy->>'type','') not in ('pickup','points','fixed_price','cash_coupon','percent_coupon','free_service','free_product','package_price')
+        or policy->>'transferable' is distinct from 'false'
+        or jsonb_typeof(policy->'stackable') is distinct from 'boolean' or jsonb_typeof(policy->'addons') is distinct from 'boolean'
+        or coalesce(policy->>'minimum','') !~ '^(0|[1-9][0-9]{0,5}|1000000)$'
+        or jsonb_typeof(policy->'items') is distinct from 'array'
+        or (policy->>'type' in ('pickup','points') and (policy->>'stackable'<>'false' or policy->>'addons'<>'false'
+          or policy->>'minimum'<>'0' or policy->'items'<>'[]'::jsonb))
+        or (policy->>'type' not in ('pickup','points') and (jsonb_array_length(policy->'items') not between 1 and 24
+          or exists(select from jsonb_array_elements(policy->'items') scope
+            where coalesce(scope->>'id','') !~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+              or coalesce(scope->>'kind','') not in ('product','service','package','addon')
+              or (scope->>'kind'='addon' and policy->>'addons'<>'true')
+              or (policy->>'type'='free_service' and scope->>'kind' not in ('service','addon'))
+              or (policy->>'type'='free_product' and scope->>'kind'<>'product')
+              or (policy->>'type'='package_price' and scope->>'kind'<>'package'))))
+        or (policy->>'type' in ('fixed_price','cash_coupon','package_price') and
+          coalesce(policy->>'amount','') !~ '^([1-9][0-9]{0,4}|100000)$')
+        or (policy->>'type'='percent_coupon' and coalesce(policy->>'amount','') !~ '^([1-9][0-9]?|100)$')
+        or (policy->>'type' in ('free_service','free_product','pickup') and policy->>'amount' is distinct from '0')
+        or coalesce(policy->>'uses','') !~ '^([1-9][0-9]?|100)$'
+        or coalesce(policy->>'expiry','') not in ('never','days','activity_end','date')
+        or (policy->>'expiry'='days' and (coalesce(policy->>'expiryDays','') !~ '^[0-9]{1,4}$'
+          or (policy->>'expiryDays')::integer not between 1 and 3650))
+        or (policy->>'expiry'='activity_end' and
+          coalesce(nullif(activity.published_design->>'endsAt','')::timestamp at time zone 'Asia/Taipei','-infinity')<=now())
+        or (policy->>'expiry'='date' and
+          coalesce(nullif(policy->>'expiryDate','')::timestamp at time zone 'Asia/Taipei','-infinity')<=now())
+        or (policy->>'type'='points' and (policy->>'uses'<>'1' or policy->>'expiry'<>'never'
+          or coalesce(policy->>'amount','') !~ '^([1-9][0-9]{0,4}|100000)$'))
+        then raise exception 'award_policy_not_ready'; end if;
+      policy:=policy||jsonb_build_object('activityEndsAt',activity.published_design->>'endsAt');
+    end if;
+    insert into public.special_activity_prize_inventory(activity_id,name,weight,initial_stock,remaining,award_snapshot)
+    values(p_activity,btrim(item->>'name'),(item->>'weight')::integer,(item->>'stock')::integer,(item->>'stock')::integer,policy);
+  end loop;
+  if not exists(select from public.special_activity_prize_inventory where activity_id=p_activity and remaining>0)
+    then raise exception 'empty_stock'; end if;
+  return count_prizes;
+end;
+$$;
+
+revoke all on function public.special_activity_initialize_transaction_award_pool(uuid,uuid,timestamptz)
+ from public,anon,authenticated,service_role;
+
+create function public.special_activity_confirm_transaction_award_activation(
+  p_org uuid,p_activity uuid,p_version timestamptz,p_rule_version integer)
+returns integer language plpgsql security definer set search_path='' as $$
+declare settings public.special_activity_qualification_versions%rowtype;
+  count_prizes integer;
+begin
+  if p_activity='1f394965-143c-4c0d-a24c-74ba09ecd90b' then raise exception 'protected_course_bag'; end if;
+  perform id from public.special_activity_designs where id=p_activity and organization_id=p_org
+    and qualification_activated_at is null for update;
+  if not found then raise exception 'version_conflict'; end if;
+  select * into settings from public.special_activity_qualification_versions where activity_id=p_activity order by version desc limit 1;
+  if settings.version is distinct from p_rule_version or settings.configuration->>'runtimeVersion' is distinct from '2'
+    then raise exception 'version_conflict'; end if;
+  count_prizes:=public.special_activity_initialize_transaction_award_pool(p_org,p_activity,p_version);
+  update public.special_activity_designs set
+    published_design=jsonb_set(published_design,'{drawEnabled}','true'::jsonb),
+    qualification_activated_at=clock_timestamp(),updated_at=clock_timestamp()
+    where id=p_activity and organization_id=p_org;
+  return count_prizes;
+end;
+$$;
+revoke all on function public.special_activity_confirm_transaction_award_activation(uuid,uuid,timestamptz,integer)
+ from public,anon,authenticated,service_role;
+grant execute on function public.special_activity_confirm_transaction_award_activation(uuid,uuid,timestamptz,integer) to service_role;
 
 commit;

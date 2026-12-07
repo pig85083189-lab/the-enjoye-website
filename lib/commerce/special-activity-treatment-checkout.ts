@@ -6,6 +6,8 @@ import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
+import { readBookingCheckoutSource } from "./booking-source-checkout-server";
+import { linkVerifiedLineBookingSource } from "./line-verified-booking-source-server";
 import { validatePackageSaleTenders } from "./package-sale-tender-validation";
 
 const bookingOrg = "f59c48df-68d1-4718-822c-f03e21aa5d9d";
@@ -82,15 +84,22 @@ export async function runTreatmentAwardCheckout(draftId: string, revision: strin
       return reply({message:"請核對權益及已收款項"},400);
     let tenders;
     try {
-      const validated=total===0&&Array.isArray(payments)&&payments.length===0 ? []:validatePackageSaleTenders(payments,total);
-      tenders=validated.map((payment,index)=>({id:checkoutId+":"+index,method:payment.method,amount:payment.amount}));
+      if(!Array.isArray(payments)||payments.length>4)throw Error();
+      const walletPayments=payments.filter(payment=>payment?.method==="STORED_VALUE");
+      const walletAmount=walletPayments[0]?.amount??0;
+      if(walletPayments.length>1||(walletPayments.length&&(!Number.isSafeInteger(walletAmount)||walletAmount<=0||
+        Object.keys(walletPayments[0]).some(key=>key!=="method"&&key!=="amount")))||walletAmount>total)throw Error();
+      const external=payments.filter(payment=>payment?.method!=="STORED_VALUE");
+      const validated=total===walletAmount&&external.length===0 ? []:validatePackageSaleTenders(external,total-walletAmount);
+      const allocated = walletPayments.length ? [...validated,{method:"STORED_VALUE",amount:walletAmount}] : validated;
+      tenders=allocated.map((payment,index)=>({id:checkoutId+":"+index,method:payment.method,amount:payment.amount}));
     } catch { return reply({message:"請確認付款方式及應收金額"},400); }
     const scope=await verifiedDraft(draftId);
     if(scope instanceof Response)return scope;
     if(scope.row.updated_at!==revision)return reply({message:"結帳已變更，請重新試算"},409);
     const current=await booking.from("checkout_payments").select("method").eq("checkout_draft_id",scope.row.id);
     if(current.error)return pending();
-    if(current.data.some(row=>["STORED_VALUE","PACKAGE"].includes(row.method)))
+    if(current.data.some(row=>row.method==="PACKAGE"))
       return reply({message:"此結帳單包含儲值或套票，請先核對付款方式"},409);
     const request={p_org:financeOrg,p_checkout:checkoutId,p_member:scope.customer,
       p_draft:scope.row.id,p_booking_customer:scope.row.customer_id,p_lines:scope.lines,
@@ -121,7 +130,22 @@ export async function runTreatmentAwardCheckout(draftId: string, revision: strin
       return released.error||released.data!==true?pending():reply({state:"rejected",message:"權益或價格已變更，請核對原收款紀錄。"},409);
     }
     if(hold.data?.state!=="held")return pending();
-    const armed=await admin.rpc("special_activity_arm_treatment_checkout",{p_checkout:checkoutId,p_priced:hold.data.lines});
+    let wallet: {effect:string;amount:number}|null=null;
+    if(existing.data.request.p_tenders.some((tender:{method:string})=>tender.method==="STORED_VALUE")){
+      const source=await readBookingCheckoutSource(draftId);
+      if(!source)return pending();
+      const identity=await linkVerifiedLineBookingSource({
+        organizationAppId:source.organizationAppId,sourceCustomerKey:source.sourceCustomerKey,authUserId:actor.membership.authUserId,
+      });
+      if(identity.outcome!=="linked"&&identity.outcome!=="already_linked")return pending();
+      const debit=await finance.rpc("special_activity_debit_treatment_wallet",{
+        p_checkout:checkoutId,p_app:source.checkoutAppId,p_source:source.sourceCustomerKey,
+        p_location:source.locationAppId,p_staff:actor.membership.userId,
+      });
+      if(debit.error||debit.data?.effect!=="booking-checkout:"+source.checkoutAppId)return pending();
+      wallet=debit.data;
+    }
+    const armed=await admin.rpc("special_activity_arm_treatment_checkout",{p_checkout:checkoutId,p_priced:hold.data.lines,p_wallet:wallet});
     if(armed.error||armed.data!==true)return pending();
   }
   const posted=await booking.rpc("special_activity_post_treatment_checkout",{p_checkout:checkoutId});

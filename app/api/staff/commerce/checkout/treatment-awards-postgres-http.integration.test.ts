@@ -16,9 +16,13 @@ function scalar(db:any,name:string,args:Record<string,unknown>){
   return db.query((table?"select * from public.":"select public.")+name+"("+names+")"+(table?"":" value"),values)
     .then((result:any)=>({data:table?result.rows:result.rows[0]?.value,error:null}),(error:unknown)=>({data:null,error}));
 }
+vi.mock("@/lib/commerce/booking-source-checkout-server",()=>({readBookingCheckoutSource:async()=>({
+  organizationAppId:"org-the-enjoye",checkoutAppId:"course-draft",sourceCustomerKey:"fixture-booking-source",locationAppId:"test-branch",
+}),callBookingSourceCheckout:vi.fn()}));
+vi.mock("@/lib/commerce/line-verified-booking-source-server",()=>({linkVerifiedLineBookingSource:async()=>({outcome:"already_linked"})}));
 vi.mock("@/lib/commerce/commerce-remote-write-flag",()=>({isCommerceRemoteWritePilotEnabled:()=>true}));
 vi.mock("@/lib/staff-auth/server",()=>({
-  getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{isActive:true,role:"MANAGER",authUserId:ctx.current.actor}}),
+  getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{isActive:true,role:"MANAGER",authUserId:ctx.current.actor,userId:"staff-fixture"}}),
   getServerStaffAuthUser:async()=>({id:ctx.current.actor}),
 }));
 vi.mock("@/lib/supabase/admin",()=>({createServiceRoleClient:()=>({
@@ -83,14 +87,31 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
       await finance.query(await migration("migrations/20261207190000_special_activity_participation.sql"));
       await finance.query(await migration("migrations/20261207200000_special_activity_award_rights.sql"));
       await finance.query(await migration("migrations/20261207213000_special_activity_retail_awards.sql"));
+      await finance.query(await migration("migrations/20261115140000_customer_wallet_identity.sql"));
+      const sourceSql=await migration("migrations/20261115170000_booking_source_customer_links.sql");
+      const walletSql=await migration("migrations/20261116143000_stored_value_line_checkout_gate.sql");
+      for(const [sql,name] of [[sourceSql,"assert_booking_source_actor"],[sourceSql,"resolve_booking_source_customer"],
+        [sourceSql,"open_booking_source_checkout"],[sourceSql,"save_booking_source_checkout"],[walletSql,"settle_booking_source_checkout"]]){
+        const start=sql.indexOf("create or replace function public."+name+"(");
+        if(start<0)throw Error("Missing production SQL "+name);
+        await finance.query(sql.slice(start,sql.indexOf("$$;",start)+3));
+      }
       const sale=await status();
       await finance.query(await migration("migrations/20261207223000_special_activity_treatment_awards.sql"));
       await runFirstSettlement({isolatedCheckout:async(bookingFixture:any)=>{
         const {booking,retry,actor,draft,customer,revision,lineA,lineB,org}=bookingFixture;
+        await booking.query("alter table customers add column if not exists app_id text");
+        await booking.query("insert into customers(id,organization_id,status,app_id) values($1,$2,'ACTIVE','fixture-booking-source')",[customer,org]);
         await booking.query(await migration("booking/20261207223000_special_activity_treatment_booking.sql"));
         const [courseA,courseB,addon,activity]=Array.from({length:4},randomUUID);
         await booking.query("update checkout_items set reference_id=$1 where app_id='addon'",["booking-addon:"+addon]);
         const fOrg="62bd49b6-a4c3-4da1-b53e-4746923685f1";
+        const bookingTwin=(await finance.query("insert into customers(organization_id,full_name,app_id) values($1,'fixture POS customer','fixture-wallet-twin') returning id",[fOrg])).rows[0].id;
+        await finance.query("insert into customer_wallet_identities(organization_id,booking_customer_id,wallet_customer_id,reason,confirmed_by_staff_id) values($1,$2,$3,'isolated verified member','staff-fixture')",[fOrg,bookingTwin,member]);
+        await finance.query("insert into booking_source_customer_links(organization_id,source_customer_key,finance_booking_customer_id,status,evidence_kind) values($1,'fixture-booking-source',$2,'ACTIVE','CUSTOMER_PRESENT')",[fOrg,bookingTwin]);
+        const wallet=(await finance.query("insert into stored_value_accounts(organization_id,customer_id) values($1,$2) returning id",[fOrg,member])).rows[0].id;
+        await finance.query("insert into stored_value_ledger_entries(organization_id,account_id,customer_id,type,amount_delta_minor,effect_key,created_by_staff_id) values($1,$2,$3,'TOP_UP',2500,'fixture-wallet-credit','staff-fixture')",[fOrg,wallet,member]);
+        await finance.query("select set_config('request.jwt.claim.role','service_role',false)");
         await finance.query("insert into member_booking_finance_identity_links(organization_id,booking_organization_id,booking_customer_id,finance_customer_id) values($1,$2,$3,$4)",[fOrg,org,customer,member]);
         await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design,qualification_activated_at) values($1,$2,'fixture','published','{\"drawEnabled\":true}',now())",[activity,fOrg]);
         const grant=(await finance.query("insert into special_activity_entitlements(activity_id,member_id,grant_key,granted) values($1,$2,$3,10) returning id",[activity,member,randomUUID()])).rows[0].id;
@@ -98,7 +119,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
           const prize=(await finance.query("insert into special_activity_prize_inventory(activity_id,name,weight,initial_stock,remaining) values($1,'fixture',1,1,0) returning id",[activity])).rows[0].id;
           const id=randomUUID();
           await finance.query("insert into special_activity_draw_records(id,activity_id,member_id,entitlement_id,prize_id,request_id,prize_name,award_snapshot) values($1,$2,$3,$4,$5,$6,'fixture',$7)",
-            [id,activity,member,grant,prize,randomUUID(),{type,uses:1,amount,minimum:0,stackable:true,addons:scope===addon,items:[{kind:"service",id:scope}]}]);
+            [id,activity,member,grant,prize,randomUUID(),{type,uses:1,amount,minimum:0,stackable:true,addons:scope===addon,items:[{kind:scope===addon?"addon":"service",id:scope}]}]);
           return id;
         }
         const [fixed,free,percent,wrong]=[
@@ -116,7 +137,16 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
         expect((await booking.query("select count(*)::int n from transactions")).rows[0].n).toBe(0);
         const checkoutId=randomUUID();
         const total=2170;
-        const selection={checkoutId,selections,confirmed:true,total,payments:[{method:"CASH",amount:1000},{method:"CARD",amount:1170}]};
+        const selection={checkoutId,selections,confirmed:true,total,payments:[{method:"STORED_VALUE",amount:1000},{method:"CARD",amount:1170}]};
+        const invalid=await request("settle",{...selection,payments:[{method:"PACKAGE",amount:1000},{method:"CARD",amount:1170}]});
+        expect(invalid.status).toBe(400);
+        await booking.query("create function fixture_block_payment() returns trigger language plpgsql as $$begin raise exception 'fixture_payment_failed';end;$$; create trigger fixture_block_payment before insert on transactions for each row execute function fixture_block_payment()");
+        const paymentFailed=await request("settle",selection);
+        expect(paymentFailed.status).toBe(503);
+        expect((await retry.query("select count(*)::int n from transactions")).rows[0].n).toBe(0);
+        expect((await finance.query("select count(*)::int n from special_activity_award_uses where request_id=$1",[checkoutId])).rows[0].n).toBe(0);
+        expect((await finance.query("select state from special_activity_treatment_checkout where id=$1",[checkoutId])).rows[0].state).toBe("held");
+        await booking.query("drop trigger fixture_block_payment on transactions");
         ctx.failFinalize=true;
         const interrupted=await request("settle",selection);
         expect(interrupted.status,await interrupted.clone().text()).toBe(503);
@@ -124,7 +154,8 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
         expect((await finance.query("select count(*)::int n from special_activity_award_uses where request_id=$1",[checkoutId])).rows[0].n).toBe(0);
         const evidence=(await retry.query("select special_activity_read_treatment_evidence($1) value",[checkoutId])).rows[0].value;
         expect(evidence.total).toBe(total);
-        expect(evidence.tenders.map((row:any)=>row.amount)).toEqual([1000,1170]);
+        expect(evidence.tenders.map((row:any)=>row.amount)).toEqual([1170,1000]);
+        expect((await finance.query("select count(*)::int n from stored_value_ledger_entries where effect_key='booking-checkout:course-draft' and type='PAYMENT'")).rows[0].n).toBe(1);
         expect(evidence.lines.reduce((sum:number,line:any)=>sum+line.regular,0)).toBe(4899);
         const held=(await second.query("select special_activity_treatment_uses_available($1,1) available",[fixed])).rows[0].available;
         expect(held).toBe(false);
@@ -148,6 +179,23 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
         expect((await request("settle")).status).toBe(409);
         expect((await finance.query("select count(*)::int n from special_activity_treatment_receipts($1,$2,$3) where status='VOIDED'",[fOrg,activity,member])).rows[0].n).toBe(3);
         expect((await finance.query("select count(*)::int n from special_activity_treatment_receipts($1,$2,$3)",[fOrg,activity,randomUUID()])).rows[0].n).toBe(0);
+        const enabled=randomUUID();
+        const settings={runtimeVersion:2,mode:"manual"};
+        const pool=[
+          ["fixed_price",1000,"service"],["cash_coupon",50,"service"],["percent_coupon",10,"addon"],
+          ["free_service",0,"service"],["free_product",0,"product"],["package_price",1000,"package"],
+          ["pickup",0,""],["points",20,""],
+        ].map(([type,amount,kind])=>({name:String(type),stock:1,weight:1,policy:{
+          type,amount,items:kind?[{id:kind==="addon"?addon:courseA,kind}]:[],expiry:"never",uses:1,
+          minimum:0,stackable:false,addons:kind==="addon",transferable:false,
+        }}));
+        await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'all types','published',$3)",[enabled,fOrg,{prizePool:pool}]);
+        await finance.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,1,'manager',$2)",[enabled,settings]);
+        const activate=(name:string)=>finance.query("select "+name+"($1,$2,(select updated_at from special_activity_designs where id=$2),1) value",[fOrg,enabled]);
+        await expect(activate("special_activity_confirm_activation")).rejects.toThrow("award_policy_not_ready");
+        expect((await activate("special_activity_confirm_transaction_award_activation")).rows[0].value).toBe(8);
+        await expect(activate("special_activity_confirm_transaction_award_activation")).rejects.toThrow("version_conflict");
+        expect((await finance.query("select sum(amount_delta_minor)::int balance from stored_value_ledger_entries where account_id=$1",[wallet])).rows[0].balance).toBe(1500);
         expect(await status()).toEqual(sale);
       }});
     });

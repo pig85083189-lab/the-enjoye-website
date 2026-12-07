@@ -9,6 +9,12 @@ async function connect(db) {
   await c.connect();
   return c;
 }
+/** @param {{
+ * draft?: string, customer?: string, checkout?: string,
+ * beforeSettlement?: (fixture: any) => unknown,
+ * afterSettlement?: (fixture: any) => unknown,
+ * isolatedCheckout?: (fixture: any) => unknown
+ * }} options */
 export async function runFirstSettlement({draft=randomUUID(),customer=randomUUID(),checkout=randomUUID(),beforeSettlement,afterSettlement,isolatedCheckout}={}) {
 const database="first_settlement_"+randomUUID().replaceAll("-","");
 const admin=await connect("postgres");

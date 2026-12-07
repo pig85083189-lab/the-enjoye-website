@@ -20,9 +20,6 @@ const validId = (value: unknown): value is string =>
 export async function POST(request: Request) {
   if (request.headers.get("origin") !== new URL(request.url).origin) return fail(403, "無效請求來源");
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return fail(415, "請使用 JSON");
-  if (process.env.BEAUTY_OS_PACKAGE_FINANCE_BRIDGE_ENABLED !== "1") {
-    return fail(503, "套票付款尚未通過正式交易驗證，暫停收款");
-  }
   let body: Record<string, unknown>;
   try {
     const raw: unknown = await request.json();
@@ -30,8 +27,13 @@ export async function POST(request: Request) {
     body = raw as Record<string, unknown>;
   } catch { return fail(400, "資料格式不正確"); }
   const action = body.action;
-  if (action === "AWARD_REFUND_REVIEW") return requestAwardRefundReview(body);
-  if (action === "AWARD_QUOTE" || action === "AWARD_SETTLE") return awardCheckout(request, body, action);
+  const standardReady=process.env.BEAUTY_OS_PACKAGE_FINANCE_BRIDGE_ENABLED==="1";
+  const awardReady=process.env.SPECIAL_ACTIVITY_TREATMENT_CHECKOUT_ENABLED==="true";
+  if (action === "AWARD_REFUND_REVIEW" || action === "AWARD_QUOTE" || action === "AWARD_SETTLE") {
+    if(!standardReady&&!awardReady)return fail(503,"套票權益付款尚未開啟");
+    return action==="AWARD_REFUND_REVIEW"?requestAwardRefundReview(body):awardCheckout(request,body,action);
+  }
+  if(!standardReady)return fail(503,"套票付款尚未通過正式交易驗證，暫停收款");
   if (action !== "OPEN" && action !== "SAVE" && action !== "SETTLE") return fail(400, "不支援的交易操作");
   const allowed = action === "OPEN"
     ? ["action","organizationId","locationId","customerId","packageDefinitionId","checkoutAppId"]

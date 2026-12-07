@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { awardTypes, itemKinds, newPolicy, typesWithAmount, type AwardPolicy, type AwardType, type PrizeDraft } from "@/lib/special-activities/award-policy";
-import type { Catalog } from "@/lib/special-activities/qualification";
+import { awardTypes, itemKinds, newPolicy, typesWithAmount, type AwardCatalog, type AwardPolicy, type AwardType, type PrizeDraft } from "@/lib/special-activities/award-policy";
 
 const field = "w-full min-w-0 rounded-lg border border-[#c9aa70] bg-white p-2 text-[#472931]";
 const action = "rounded-lg border border-[#c9aa70] px-3 py-2 text-[#81152f] disabled:opacity-50";
@@ -11,13 +10,13 @@ const imageUrl = (path: string) => "/api/staff/special-activities/media?path=" +
 export default function AwardPoolEditor({ activity, pool, onChange, locked }: {
   activity: string; pool: PrizeDraft[]; onChange: (items: PrizeDraft[]) => void; locked: boolean;
 }) {
-  const [catalog, setCatalog] = useState<Catalog>({});
+  const [catalog, setCatalog] = useState<AwardCatalog>({});
   const [message, setMessage] = useState("");
   const [uploading, setUploading] = useState(false);
   useEffect(() => {
     if (!activity) return;
     const controller = new AbortController();
-    fetch("/api/staff/special-activities/rules?activity=" + encodeURIComponent(activity), { signal: controller.signal, cache: "no-store" })
+    fetch("/api/staff/special-activities/rules?activity=" + encodeURIComponent(activity) + "&awardAddons=1", { signal: controller.signal, cache: "no-store" })
       .then(async response => {
         if (!response.ok) throw Error();
         const data = await response.json();
@@ -48,7 +47,7 @@ export default function AwardPoolEditor({ activity, pool, onChange, locked }: {
     <fieldset disabled={locked || uploading} className="grid min-w-0 gap-4 xl:grid-cols-2">
       {pool.map((prize, index) => {
         const policy = prize.policy ?? newPolicy;
-        const kinds = itemKinds(policy.type);
+        const kinds = itemKinds(policy.type,policy.addons);
         const change = (patch: Partial<AwardPolicy>) => update(index, { ...prize, policy: { ...policy, ...patch } });
         return <section key={index} className="min-w-0 space-y-3 rounded-xl border border-[#ebdbb8] bg-[#faf5ed] p-4">
           <label className="block">獎項名稱<input className={field} maxLength={120} value={prize.name} onChange={e => update(index, { ...prize, name: e.target.value })}/></label>
@@ -96,7 +95,7 @@ export default function AwardPoolEditor({ activity, pool, onChange, locked }: {
             <p>限本人使用。轉讓流程未開放。</p>
             {kinds.length > 0 && <div className="flex flex-wrap gap-3">
               <label><input type="checkbox" checked={policy.stackable} onChange={e => change({ stackable: e.target.checked })}/> 可與其他優惠併用</label>
-              <label><input type="checkbox" checked={policy.addons} onChange={e => change({ addons: e.target.checked })}/> 加購適用</label>
+              <label><input type="checkbox" checked={policy.addons} onChange={e => change({ addons: e.target.checked, items: policy.items.filter(item=>e.target.checked||item.kind!=="addon") })}/> 加購適用</label>
             </div>}
             <label className="block">使用規則<textarea className={field} maxLength={1500} value={policy.notes} onChange={e => change({ notes: e.target.value })}/></label>
             <details className="rounded-lg border border-[#ebdbb8] bg-white p-3">
