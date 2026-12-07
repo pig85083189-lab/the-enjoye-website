@@ -1,4 +1,5 @@
 "use client";
+import TreatmentActivityAwards from "./TreatmentActivityAwards";
 import CourseBagCheckoutTest from "./CourseBagCheckoutTest";
 import CourseBagPackagePurchase from "./CourseBagPackagePurchase";
 
@@ -117,6 +118,7 @@ export function CheckoutPanel({
   remoteTransaction = null,
   showCourseBagCheckoutTest = false,
 }: CheckoutPanelProps) {
+  const [activityAwardActive,setActivityAwardActive]=useState(false);
   const commerceRev = useSyncExternalStore(
     subscribeCommerce,
     getCommerceRevision,
@@ -1360,7 +1362,12 @@ export function CheckoutPanel({
               )
             ) : null}
 
-            {!readOnly && quote && !pendingVoucher && !selectedRemotePackageId && !selectedVouchers.length && (
+            {!readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId &&
+              !selectedVouchers.length && !limitedFormalDraft && (
+              <TreatmentActivityAwards key={liveDraft.id} draftId={liveDraft.id} revision={liveDraft.updatedAt}
+                onActive={setActivityAwardActive} onCompleted={id=>onCompleted?.(id)}/>
+            )}
+            {!readOnly && !activityAwardActive && quote && !pendingVoucher && !selectedRemotePackageId && !selectedVouchers.length && (
               <section className="space-y-2 rounded-2xl border border-border p-3 text-sm">
                 <h3 className="font-semibold">正式福袋優惠試算</h3>
                 {quote.courses.filter(course => course.awards.length).map((course, index) => (
@@ -1429,7 +1436,7 @@ export function CheckoutPanel({
             <button
               type="button"
               data-checkout-confirm
-              disabled={!canConfirm || submitting || Boolean(selectedRemotePackageId) || Boolean(limitedFormalDraft && !limitedFormalDraft.settlementEnabled)}
+              disabled={!canConfirm || submitting || activityAwardActive || Boolean(selectedRemotePackageId) || Boolean(limitedFormalDraft && !limitedFormalDraft.settlementEnabled)}
               className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => {
                 if (!liveDraft || !canConfirm || submitting || selectedRemotePackageId || pendingVoucher) return;

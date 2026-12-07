@@ -1,3 +1,4 @@
+import { readTreatmentAwardQuote, runTreatmentAwardCheckout } from "@/lib/commerce/special-activity-treatment-checkout";
 import { settleFirstCourseBagCheckout } from "@/lib/commerce/course-bag-first-settlement";
 import { recoverCourseBagCheckout } from "@/lib/commerce/course-bag-checkout-recovery";
 import { NextResponse } from "next/server";
@@ -62,6 +63,9 @@ export async function POST(request: Request) {
   const action = body.action;
   let checkoutStage = "request";
   try {
+    const treatmentAwardsEnabled = process.env.SPECIAL_ACTIVITY_TREATMENT_CHECKOUT_ENABLED === "true";
+    if (action === "activity_award_quote") return treatmentAwardsEnabled
+      ? readTreatmentAwardQuote(body.draftId) : fail(404, "療程中獎權益尚未開放");
     if (action === "course_bag_quote") return readCourseBagCheckoutQuote(body.draftId);
     if (action === "hydrate") {
       const appointmentId = typeof body.appointmentId === "string" ? body.appointmentId.trim() : "";
@@ -163,6 +167,14 @@ export async function POST(request: Request) {
     }
 
     if (action === "settle") {
+      if (body.activityAward !== undefined && (!treatmentAwardsEnabled || body.courseBag !== undefined))
+        return fail(409, "療程中獎權益目前無法收款");
+      if (treatmentAwardsEnabled) {
+        if (request.headers.get("origin") !== new URL(request.url).origin)
+          return fail(403, "來源驗證失敗");
+        const result = await runTreatmentAwardCheckout(draftId,expectedUpdatedAt,body.activityAward);
+        if (result) return result;
+      }
       const booking = await createClient();
       const draft = await booking.from("checkout_drafts").select("id").eq("app_id", draftId).maybeSingle();
       const formal = body.courseBag;

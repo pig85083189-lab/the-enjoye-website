@@ -9,7 +9,7 @@ async function connect(db) {
   await c.connect();
   return c;
 }
-export async function runFirstSettlement({draft=randomUUID(),customer=randomUUID(),checkout=randomUUID(),beforeSettlement,afterSettlement}={}) {
+export async function runFirstSettlement({draft=randomUUID(),customer=randomUUID(),checkout=randomUUID(),beforeSettlement,afterSettlement,isolatedCheckout}={}) {
 const database="first_settlement_"+randomUUID().replaceAll("-","");
 const admin=await connect("postgres");
 let booking, retry;
@@ -36,6 +36,10 @@ try {
     values($1,$3,$4,'a','SERVICE','course-a','A',1800,1,1800,1800),($2,$3,$4,'b','SERVICE','course-b','B',1800,1,1800,1800),
     (gen_random_uuid(),$3,$4,'addon','CUSTOM','booking-addon:demo','Add-on',1299,1,1299,1299)`,[lineA,lineB,org,draft]);
   await booking.query("insert into checkout_payments(organization_id,checkout_draft_id,method,amount_minor) values($1,$2,'CASH',4899)",[org,draft]);
+  if(isolatedCheckout){
+    await Promise.all([booking,retry].map(c=>c.query("select set_config('tests.uid',$1,false)",[actor])));
+    return await isolatedCheckout({booking,retry,actor,draft,customer,revision:row.updated_at,lineA,lineB,org});
+  }
   const refused=randomUUID();
   const amounts=JSON.stringify({[lineA]:1440,[lineB]:1240});
   await booking.query("insert into course_bag_booking_settlement_plans values($1,$2,$3,$4,$5,3979,$6,'{}',false,null)",[refused,draft,customer,actor,row.updated_at,amounts]);
