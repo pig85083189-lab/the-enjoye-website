@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { AdditionalCoursePicker } from "@/features/calendar/AdditionalCoursePicker";
 import { OnsiteServiceAdjustment } from "@/features/calendar/OnsiteServiceAdjustment";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -1081,7 +1082,7 @@ function AppointmentEditor({
   oneTimeWalkinEnabled?: boolean;
   remoteCreate?: {
     customers: Array<{ id: string; name: string; phone: string }>;
-    services: Array<{ id: string; name: string; durationMinutes: number; priceMinor?: number }>;
+    services: Array<{ id: string; name: string; durationMinutes: number; priceMinor?: number; category?: string }>;
     staff: Array<{ id: string; name: string; locationIds?: string[]; role?: string }>;
   };
   onClose: () => void;
@@ -1198,10 +1199,11 @@ function AppointmentEditor({
     addon.allServices || addon.serviceIds.some(id => chosenServices.includes(id))) ?? [];
   const chosenAddons = eligibleAddons.filter(addon => selectedAddons.includes(addon.id));
   const hasMultipleItems = multiCreate && (extraServices.length > 0 || selectedAddons.length > 0);
-  const totalMinutes = services.filter(item => chosenServices.includes(item.id))
+  const bookedCourses = services.filter(item => chosenServices.includes(item.id));
+  const totalMinutes = bookedCourses
     .reduce((sum, item) => sum + item.durationMinutes, 0)
     + chosenAddons.reduce((sum, item) => sum + item.minutes, 0);
-  const totalPrice = services.filter(item => chosenServices.includes(item.id))
+  const totalPrice = bookedCourses
     .reduce((sum, item) => sum + (item.priceMinor ?? 0), 0)
     + chosenAddons.reduce((sum, item) => sum + item.price, 0);
   const multiEnd = hasMultipleItems && totalMinutes > 0 && date && start
@@ -1564,20 +1566,17 @@ function AppointmentEditor({
           </label>
           {multiCreate && activeCatalog && (
             <div className="space-y-2 text-sm">
-              <fieldset>
-                <legend>其他主課程</legend>
-                {services.filter(item => item.id !== serviceId && activeCatalog.serviceIds.includes(item.id)).map(item => (
-                  <label key={item.id} className="block">
-                    <input type="checkbox" checked={extraServices.includes(item.id)}
-                      disabled={!extraServices.includes(item.id) && extraServices.length >= 11}
-                      onChange={event => {
-                        setExtraServices(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id));
-                        setSelectedAddons([]);
-                      }} />
-                    {" "}{item.name} · {item.durationMinutes} 分 · NT$ {item.priceMinor}
-                  </label>
-                ))}
-              </fieldset>
+              <AdditionalCoursePicker
+                courses={services.filter(item => item.id !== serviceId &&
+                  (activeCatalog.serviceIds.includes(item.id) || extraServices.includes(item.id)))}
+                selected={extraServices}
+                onToggle={id => {
+                  setExtraServices(current => current.includes(id)
+                    ? current.filter(item => item !== id)
+                    : current.length < 11 && activeCatalog.serviceIds.includes(id) ? [...current, id] : current);
+                  setSelectedAddons([]);
+                }}
+              />
               {eligibleAddons.length > 0 && (
                 <fieldset>
                   <legend>加購服務</legend>
@@ -1592,7 +1591,9 @@ function AppointmentEditor({
                   ))}
                 </fieldset>
               )}
-              {hasMultipleItems && <p>合計 NT$ {totalPrice} · {totalMinutes} 分鐘</p>}
+              <p className="rounded-2xl bg-primary-light/40 px-3 py-2.5 font-medium text-text" aria-live="polite">
+                {bookedCourses.length} 項主課程 · {totalMinutes} 分鐘 · NT$ {totalPrice.toLocaleString("zh-TW")}
+              </p>
             </div>
           )}
           <label className="block text-sm text-secondary-text">

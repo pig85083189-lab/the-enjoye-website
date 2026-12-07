@@ -40,7 +40,7 @@ async function handle(request:Request,write:boolean){
  }
  const [q,services,addons,assigned,eligible,current,history,drafts,treatments]=await Promise.all([
  db.from("booking_staff_service_qualifications").select("service_id").eq("organization_id",oid).eq("location_id",loc.data.app_id).eq("staff_id",ap.staff_id).limit(501),
- db.from("services").select("id,name,duration_minutes,price_minor").eq("organization_id",oid).eq("is_active",true).limit(501),
+ db.from("services").select("id,name,duration_minutes,price_minor,category").eq("organization_id",oid).eq("is_active",true).limit(501),
  db.from("booking_addons").select("id,name,price_twd,duration_minutes,all_services").eq("organization_id",oid).eq("is_active",true).limit(501),
  db.from("booking_addon_staff").select("addon_id").eq("organization_id",oid).eq("location_id",loc.data.app_id).eq("staff_id",ap.staff_id).limit(501),
  db.from("booking_addon_services").select("addon_id,service_id").eq("organization_id",oid).limit(501),

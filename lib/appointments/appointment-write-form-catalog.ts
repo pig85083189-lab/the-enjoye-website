@@ -41,6 +41,7 @@ export type AppointmentWriteFormOption = {
 export type AppointmentWriteServiceOption = AppointmentWriteFormOption & {
   durationMinutes: number;
   priceMinor: number;
+  category?: string;
 };
 
 export type AppointmentWriteStaffOption = AppointmentWriteFormOption & {
@@ -153,7 +154,7 @@ export async function loadAppointmentWriteFormCatalog(
     await readNamedRows(
       client
         .from("services")
-        .select("app_id, organization_id, name, duration_minutes, price_minor, is_active")
+        .select("app_id, organization_id, name, duration_minutes, price_minor, is_active, category")
         .eq("organization_id", identity.organizationDbId),
     )
   ).flatMap((row) => {
@@ -174,7 +175,8 @@ export async function loadAppointmentWriteFormCatalog(
     if (!Number.isInteger(priceMinor) || priceMinor < 0) {
       return [];
     }
-    return [{ id, name, durationMinutes, priceMinor }];
+    const category = asName(row.category);
+    return [{ id, name, durationMinutes, priceMinor, ...(category ? { category } : {}) }];
   });
   const membershipRows = (
     await readNamedRows(

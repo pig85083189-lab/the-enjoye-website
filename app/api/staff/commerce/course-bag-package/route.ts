@@ -17,10 +17,10 @@ export async function GET(request: Request) {
   if (rights.error || !Array.isArray(rights.data?.records)) return reply({ error: "暫時無法讀取福袋權益" }, 503);
   return reply({ awards: rights.data.records
     .filter((award: { remainingPurchaseSessions: number | null }) => (award.remainingPurchaseSessions ?? 0) > 0)
-    .map(({ purchaseId, awardPosition, prizeName, unitPrice, remainingPurchaseSessions, courses }: {
+    .map(({ purchaseId, awardPosition, prizeName, unitPrice, paidSessions, purchaseMode, remainingPurchaseSessions, courses }: {
       purchaseId: string; awardPosition: number; prizeName: string; unitPrice: number;
-      remainingPurchaseSessions: number; courses: { id: string; name: string }[];
-    }) => ({ purchaseId, awardPosition, prizeName, unitPrice, remainingPurchaseSessions, courses })) });
+      paidSessions: number; purchaseMode: "once" | "cumulative"; remainingPurchaseSessions: number; courses: { id: string; name: string }[];
+    }) => ({ purchaseId, awardPosition, prizeName, unitPrice, paidSessions, purchaseMode, remainingPurchaseSessions, courses })) });
 }
 
 export async function POST(request: Request) {
