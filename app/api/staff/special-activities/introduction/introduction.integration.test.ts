@@ -175,6 +175,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("isolates publication, verifies managed i
       expect((await finance.query("select * from course_bag_release_versions")).rows).toEqual(releaseBefore);
       expect((await finance.query("select * from special_activity_prize_inventory")).rows).toEqual(prizeBefore);
       await finance.query(await readFile("supabase/migrations/20261207182000_special_activity_cover_presentation.sql", "utf8"));
+      await finance.query("alter table special_activity_designs add column qualification_activated_at timestamptz");
       const originalBasic = { title: "課程自由福袋", subtitle: "初始已發布副標題" };
       const publishedDesign = { ...originalBasic, drawEnabled: true, rules: "正式核准的規則",
         prizePool: [{ name: "原獎項", weight: 1, stock: 2 }] };

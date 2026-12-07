@@ -40,3 +40,12 @@ it("reads settled transaction evidence and refuses voided or incomplete transact
   expect((await (await POST(request())).json()).eligibleTransaction).toBe(false);
   expect(fixture.rpc).not.toHaveBeenCalled();
 });
+
+it("resolves an inactive product app ID without letting the caller select an arbitrary receipt key",()=>{
+ const options={product:[{id,name:"下架商品",reference:"historical-bag",active:false}]};
+ const config=parseRule({...draftRule,mode:"automatic",conditions:[{kind:"product",value:"historical-bag",reference:"forged"}]},options,true);
+ expect(config?.conditions).toEqual([{kind:"product",value:id,reference:"historical-bag"}]);
+ expect(config?.checkoutActive).toBe(true);
+ expect(parseRule({...draftRule,mode:"all_members",conditions:[{kind:"line_member",value:""}]},options,true)?.checkoutActive).toBe(false);
+ expect(parseRule({...draftRule,mode:"all_members",conditions:[{kind:"product",value:id}]},options,true)).toBeNull();
+});

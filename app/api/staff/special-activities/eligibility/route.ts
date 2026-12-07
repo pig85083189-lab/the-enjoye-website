@@ -44,7 +44,7 @@ export async function POST(req:Request){
  if(typeof x.reason!=="string"||x.reason.trim().length<1||x.reason.trim().length>500)return reply({error:"請填寫核發原因"},400);
  const test=x.test===true;
  if(test&&(x.activityId!=="1f394965-143c-4c0d-a24c-74ba09ecd90b"||x.count>10))return reply({error:"測試活動或次數無效"},400);
- if(!test&&process.env.SPECIAL_ACTIVITY_GRANT_ENABLED!=="true")return reply({error:"資格核發尚未開放"},403);
+
  const checked=await verify(x.customerId);
  if(!checked.ok)return checked;
  if(!(await checked.json()).eligible)return reply({error:"會員身分未通過驗證"},403);
@@ -55,7 +55,11 @@ export async function POST(req:Request){
  const r=await db.rpc("course_bag_test_manage_grant",{p_member:x.customerId,p_request:x.grantKey,p_quantity:x.count,p_actor:staff.membership.id});
  return r.error?reply({error:"測試資格核發未完成"},409):reply({test:true,granted:r.data});
  }
- const r=await db.rpc("special_activity_grant_audited",{p_org:org,p_activity:x.activityId,p_member:x.customerId,p_request:x.grantKey,p_quantity:x.count,p_actor:staff.membership.id,p_reason:x.reason.trim()});
+ const design=await db.from("special_activity_designs").select("qualification_activated_at").eq("organization_id",org).eq("id",x.activityId).maybeSingle();
+ if(design.error)return reply({error:"暫時無法讀取活動"},503);
+ if(!design.data?.qualification_activated_at&&(x.activityId!=="1f394965-143c-4c0d-a24c-74ba09ecd90b"||process.env.SPECIAL_ACTIVITY_GRANT_ENABLED!=="true"))
+  return reply({error:"請先正式啟用活動"},403);
+ const r=await db.rpc(design.data?.qualification_activated_at ? "special_activity_staff_grant" : "special_activity_grant_audited",{p_org:org,p_activity:x.activityId,p_member:x.customerId,p_request:x.grantKey,p_quantity:x.count,p_actor:staff.membership.id,p_reason:x.reason.trim()});
  if(r.error)return reply({error:"核發未完成，請確認活動及資格設定"},409);
  return reply({granted:r.data.granted,used:r.data.used});
  }catch{return reply({error:"核發暫時無法完成"},503);}

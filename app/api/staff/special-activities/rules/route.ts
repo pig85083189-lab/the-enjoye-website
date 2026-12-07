@@ -5,6 +5,7 @@ import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { evaluateRule, idPattern, parseRule, type Catalog } from "@/lib/special-activities/qualification";
 
 export const dynamic = "force-dynamic";
+const courseBagId = "1f394965-143c-4c0d-a24c-74ba09ecd90b";
 const org = "62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const reply = (body: object, status = 200) => NextResponse.json(body, {status,headers:{"Cache-Control":"private, no-store"}});
 type Db = NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>;
@@ -17,14 +18,16 @@ async function catalog(db: Db): Promise<Catalog> {
   const booking = courseBookingCatalog();
   if (!booking) throw Error("Official booking catalog unavailable");
   const [products,services,packages,members] = await Promise.all([
-    db.from("products").select("id,name").eq("organization_id",org).eq("is_active",true).order("name").limit(1001),
-    booking.from("services").select("id,name").eq("organization_id",COURSE_BOOKING_ORG).eq("is_active",true).order("name").limit(1001),
-    db.from("package_definitions").select("id,name").eq("organization_id",org).eq("is_active",true).order("name").limit(1001),
+    db.from("products").select("id,name,app_id,is_active").eq("organization_id",org).order("name").limit(1001),
+    booking.from("services").select("id,name,app_id,is_active").eq("organization_id",COURSE_BOOKING_ORG).order("name").limit(1001),
+    db.from("package_definitions").select("id,name,app_id,is_active").eq("organization_id",org).order("name").limit(1001),
     db.from("customers").select("id,full_name").eq("organization_id",org).eq("status","ACTIVE").order("full_name").limit(1001),
   ]);
   if (products.error || services.error || packages.error || members.error ||
     [products.data,services.data,packages.data,members.data].some(rows=>rows.length>=1000)) throw Error("Catalog unavailable");
-  return {product:products.data,service:services.data,package:packages.data,
+  const options = (rows: {id:string;name:string;app_id?:string|null;is_active:boolean}[]) =>
+    rows.map(row=>({id:row.id,name:row.name,reference:row.app_id??undefined,active:row.is_active}));
+  return {product:options(products.data),service:options(services.data),package:options(packages.data),
     member:members.data.map(m=>({id:m.id,name:m.full_name}))};
 }
 export async function GET(request: Request) {
@@ -37,6 +40,10 @@ export async function GET(request: Request) {
     const [current,options]=await Promise.all([db.rpc("special_activity_qualification_read",{p_org:org,p_activity:id}),catalog(db)]);
     if(current.error)throw current.error;
     if(!current.data)return reply({error:"找不到活動"},404);
+    const configuration = current.data.configuration;
+    if (configuration?.conditions) configuration.conditions = configuration.conditions.map((condition: {kind: keyof Catalog; value: string}) => ({
+      ...condition,value: options[condition.kind]?.find(item => item.id === condition.value || item.reference === condition.value)?.id ?? condition.value,
+    }));
     return reply({...current.data,options});
   }catch{return reply({error:"規則或正式清單暫時無法讀取"},503);}
 }
@@ -54,7 +61,7 @@ export async function POST(request: Request) {
   const db=createBeautyOsFinanceClient();
   if(!db)return reply({error:"資料庫無法使用"},503);
   try {
-    const rule=parseRule(payload.configuration,await catalog(db));
+    const rule=parseRule(payload.configuration,await catalog(db),payload.id!==courseBagId);
     if(!rule)return reply({error:"請確認規則、限額及正式選項"},400);
     if(payload.action==="preview") {
       const matches=payload.matches;
@@ -65,6 +72,11 @@ export async function POST(request: Request) {
     if (payload.action==="checkout") {
       const id=payload.transactionId;
       if(typeof id!=="string"||!idPattern.test(id))return reply({error:"請填寫正式交易 UUID"},400);
+      if (rule.runtimeVersion===2 && (rule.mode==="automatic" || rule.mode==="mixed")) {
+        const checked=await db.rpc("special_activity_checkout_diagnostic",{p_org:org,p_transaction:id,p_rule:rule});
+        if(checked.error)throw checked.error;
+        return reply(checked.data);
+      }
       const tx=await db.from("transactions").select("id,customer_id,total_minor,currency,status,completed_at,voided_at")
         .eq("organization_id",org).eq("id",id).maybeSingle();
       if(tx.error)throw tx.error;
@@ -76,10 +88,10 @@ export async function POST(request: Request) {
       const transaction=tx.data;
       const facts=rule.conditions.map(condition=>{
         switch(condition.kind){
-          case "product": return items.data.some(item=>item.type==="PRODUCT"&&item.reference_id===condition.value);
-          case "package": return items.data.some(item=>item.type==="PACKAGE_PURCHASE"&&item.reference_id===condition.value);
+          case "product": return items.data.some(item=>item.type==="PRODUCT"&&[condition.value,condition.reference].includes(item.reference_id));
+          case "package": return items.data.some(item=>item.type==="PACKAGE_PURCHASE"&&[condition.value,condition.reference].includes(item.reference_id));
           case "single_spend": return items.data.some(item=>item.type==="STORED_VALUE_TOP_UP")?null:
-            Number(transaction.total_minor)>=Math.round(Number(condition.value)*100);
+            Number(transaction.total_minor)>=Math.round(Number(condition.value)*(rule.runtimeVersion===2?1:100));
           case "member": return transaction.customer_id===condition.value;
           case "manual": return false;
           default: return null;

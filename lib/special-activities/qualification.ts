@@ -14,9 +14,10 @@ export const ruleKinds = {
   manual: "人工核發",
 } as const;
 export type Kind = keyof typeof ruleKinds;
-export type Condition = {kind: Kind; value: string};
+export type Condition = {kind: Kind; value: string; reference?: string};
 export type Rule = {
-  mode: "manual" | "automatic" | "mixed";
+  mode: "manual" | "automatic" | "mixed" | "all_members";
+  runtimeVersion?: 2;
   logic: "AND" | "OR";
   checkoutActive?: boolean;
   conditions: Condition[];
@@ -28,18 +29,18 @@ export type Rule = {
 };
 export const catalogKinds = ["product", "service", "package", "member"] as const;
 export type CatalogKind = typeof catalogKinds[number];
-export type Catalog = Partial<Record<CatalogKind, { id: string; name: string }[]>>;
+export type Catalog = Partial<Record<CatalogKind, { id: string; name: string; reference?: string; active?: boolean }[]>>;
 export const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const draftRule: Rule = {
   mode: "manual", logic: "AND", conditions: [{kind:"manual",value:""}],
   perGrant: 1, dailyCap: 1, monthlyCap: 1, activityCap: 1, validDays: 30,
 };
 
-export function parseRule(input: unknown, catalogs: Catalog): Rule | null {
+export function parseRule(input: unknown, catalogs: Catalog, currentRuntime = false): Rule | null {
   if (!input || typeof input !== "object") return null;
   const r = input as Record<string, unknown>;
   const {mode, logic, perGrant, dailyCap, monthlyCap, activityCap, validDays} = r;
-  if ((mode !== "manual" && mode !== "automatic" && mode !== "mixed") || (logic !== "AND" && logic !== "OR")) return null;
+  if ((mode !== "manual" && mode !== "automatic" && mode !== "mixed" && !(currentRuntime && mode === "all_members")) || (logic !== "AND" && logic !== "OR")) return null;
   const amount = (v: unknown, max: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= max;
   if (!amount(perGrant,100) || !amount(dailyCap,100) || !amount(monthlyCap,100) || !amount(activityCap,100) ||
       perGrant > dailyCap || dailyCap > monthlyCap || monthlyCap > activityCap || !amount(validDays,3650)) return null;
@@ -51,7 +52,10 @@ export function parseRule(input: unknown, catalogs: Catalog): Rule | null {
     const kind = input.kind as Kind;
     const value = input.value.trim();
     if (catalogKinds.some(k => k === kind)) {
-      if (!catalogs[kind as CatalogKind]?.some(option => option.id === value)) return null;
+      const option = catalogs[kind as CatalogKind]?.find(item => item.id === value || item.reference === value);
+      if (!option) return null;
+      conditions.push({kind,value:option.id,...(currentRuntime && option.reference ? {reference:option.reference} : {})});
+      continue;
     } else if (kind === "single_spend" || kind === "total_spend") {
       if (!/^\d{1,8}(\.\d{1,2})?$/.test(value) || !(Number(value) > 0)) return null;
     } else if (kind === "treatment_count") {
@@ -62,11 +66,13 @@ export function parseRule(input: unknown, catalogs: Catalog): Rule | null {
     } else if (value) return null;
     conditions.push({kind,value});
   }
-  const checkoutActive = r.checkoutActive === true;
+  const checkoutActive = currentRuntime ? mode === "automatic" || mode === "mixed" : r.checkoutActive === true;
+  if (currentRuntime && mode === "all_members" && (conditions.length !== 1 || conditions[0].kind !== "line_member")) return null;
   if (checkoutActive && (mode === "manual" || conditions.some(c => ![
     "line_member","product","package","single_spend","member","manual",
+    ...(currentRuntime ? ["service"] : []),
   ].includes(c.kind)))) return null;
-  return {mode,logic,conditions,perGrant,dailyCap,monthlyCap,activityCap,validDays,checkoutActive};
+  return {mode,logic,conditions,perGrant,dailyCap,monthlyCap,activityCap,validDays,checkoutActive,...(currentRuntime ? {runtimeVersion:2} : {})};
 }
 
 export function evaluateRule(rule: Rule, matches: readonly (boolean | null)[]): boolean | null {

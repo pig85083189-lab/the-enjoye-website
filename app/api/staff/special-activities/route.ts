@@ -4,7 +4,7 @@ import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 export const dynamic="force-dynamic";
 const org="62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const reply=(data:object,status=200)=>NextResponse.json(data,{status,headers:{"Cache-Control":"private, no-store"}});
-const activityFields="id,title,draft,status,updated_at,published_design";
+const activityFields="id,title,draft,status,updated_at,published_design,qualification_activated_at";
 function editorActivity<T extends { published_design?: unknown }>(row: T) {
  const {published_design: design, ...activity}=row;
  const publishedBasic=design&&typeof design==="object"&&"title" in design&&typeof design.title==="string"
