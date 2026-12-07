@@ -2,7 +2,6 @@ import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { idPattern } from "@/lib/special-activities/qualification";
 
-const release = "70a8ccdc-a9d0-45a3-bf3f-96babfc6d2e0";
 const reply = (data: object, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
 
@@ -33,8 +32,10 @@ export async function POST(request: Request) {
   } catch { return reply({ error: "資料格式錯誤" }, 400); }
   if (typeof body?.open !== "boolean" || (body.revision !== null &&
       (typeof body.revision !== "string" || !idPattern.test(body.revision)))) return reply({ error: "販售狀態格式錯誤" }, 400);
+  const current = await access.db.rpc("course_bag_sale_status");
+  if (current.error || !current.data?.releaseId) return reply({ error: "無法確認正式版本" }, 409);
   const { data, error } = await access.db.rpc("course_bag_set_sale", {
-    p_open: body.open, p_release: release, p_revision: body.revision, p_actor: access.actor,
+    p_open: body.open, p_release: current.data.releaseId, p_revision: body.revision, p_actor: access.actor,
   });
   return error ? reply({ error: error.message === "sale_stale"
     ? "販售狀態已變更，請重新讀取。" : "狀態切換未完成，請核對正式版本與獎池。" }, 409) : reply(data);

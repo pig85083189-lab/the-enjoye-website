@@ -9,8 +9,8 @@ const activity = "1f394965-143c-4c0d-a24c-74ba09ecd90b";
 const bag = "5f915847-d724-44b9-b07e-06f94b1ef813";
 const release = "70a8ccdc-a9d0-45a3-bf3f-96babfc6d2e0";
 
-export async function verifyCourseBagLaunch(checkReceipts) {
-await withFinancePackageFixture(async ({finance,second,member,award,course1,booking,actor}) => {
+export async function verifyCourseBagLaunch(checkReceipts, verifyNewRelease) {
+await withFinancePackageFixture(async ({finance,second,member,award,course1,booking,actor,course2}) => {
   await finance.query(`
     create table if not exists public.booking_source_customer_links(
       organization_id uuid, finance_booking_customer_id uuid, source_customer_key text,
@@ -26,6 +26,7 @@ await withFinancePackageFixture(async ({finance,second,member,award,course1,book
     "20261205003000_product_standalone_settlement",
     "20261205183000_course_bag_atomic_checkout",
     "20261205230000_course_bag_member_awards",
+    "20261206000000_course_bag_release_candidate",
     "20261206021000_course_bag_payment_observation",
     "20261206060000_course_bag_atomic_redemption",
     "20261206064000_course_bag_member_redemption_receipts",
@@ -150,6 +151,9 @@ await withFinancePackageFixture(async ({finance,second,member,award,course1,book
   assert.equal(await q(finance,"select has_function_privilege('authenticated','public.course_bag_set_sale(boolean,uuid,uuid,text)','execute') as value"),false);
   assert.ok(award);
   console.log("PASS isolated PostgreSQL: approved V3 opens, pauses, resumes, issues paid units once, serializes draw replay, keeps paid rights during pause, guards drawn and unused refunds, and settles discounted packages through verified booking source links.");
+  await verifyNewRelease?.({
+    finance, second, booking, member, course1, course2, actor, activity, bag, paid, draw, sale, status, release,
+  });
 });
 }
 
