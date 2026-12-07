@@ -1,0 +1,94 @@
+.static {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.carousel {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+}
+
+.viewport {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: #f1e3d5;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+}
+
+.visible {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+  animation: reveal 220ms ease-out;
+}
+
+.slide {
+  display: none;
+}
+
+@keyframes reveal {
+  from { opacity: .72; }
+}
+
+.controls {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #251810cc;
+  color: #fff;
+}
+
+.dot,
+.pause {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.dot::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #fff9;
+}
+
+.dot[aria-current="true"]::before {
+  background: #fff;
+  box-shadow: 0 0 0 2px #fff5;
+}
+
+.pause {
+  width: 32px;
+  font-size: .75rem;
+}
+
+.dot:focus-visible,
+.pause:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -4px;
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .visible {
+    animation: none;
+  }
+}

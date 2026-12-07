@@ -19,6 +19,10 @@ const media:Record<string,string>={};
 for(const k of ["cover","background","bag","character","animation","audio"]){
 const v=d[k]??"";if(typeof v!=="string"||(v!==""&&!/^62bd49b6-a4c3-4da1-b53e-4746923685f1\/[0-9a-f-]{36}\.(png|jpg|webp|gif|mp4|mp3|wav|m4a)$/.test(v)))return reply({error:"素材路徑無效"},400);media[k]=v;
 }
+const coverSlides=d.coverSlides??[],coverSeconds=d.coverSeconds??5;
+if(!Array.isArray(coverSlides)||coverSlides.length>10||new Set(coverSlides).size!==coverSlides.length||
+coverSlides.some(path=>typeof path!=="string"||!/^62bd49b6-a4c3-4da1-b53e-4746923685f1\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp|gif)$/.test(path)))return reply({error:"輪播限 10 張不同的圖片，且須使用活動素材庫。"},400);
+if(!Number.isInteger(coverSeconds)||coverSeconds<1||coverSeconds>60)return reply({error:"輪播秒數須為 1 到 60 的整數。"},400);
 const startsAt=d.startsAt??"",endsAt=d.endsAt??"",sortOrder=d.sortOrder??0;
 const validDate=(v:unknown)=>typeof v==="string"&&(v===""||(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"+08:00"))));
 if(!validDate(startsAt)||!validDate(endsAt)||(startsAt&&endsAt&&startsAt>=endsAt)||!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return reply({error:"活動時間或排序格式錯誤"},400);
@@ -26,7 +30,7 @@ const eligibility=d.eligibility??"manual",maxEntries=d.maxEntries??1,prizePool=d
 if(!["manual","all_members","purchase_verified"].includes(eligibility)||!Number.isInteger(maxEntries)||maxEntries<1||maxEntries>100||!Array.isArray(prizePool)||prizePool.length>50)return reply({error:"參加資格或獎池格式錯誤"},400);
 const pool=[];
 for(const p of prizePool){if(!p||typeof p.name!=="string"||!p.name.trim()||p.name.length>120||!Number.isInteger(p.weight)||p.weight<1||p.weight>100000||!Number.isInteger(p.stock)||p.stock<0||p.stock>100000)return reply({error:"獎項名稱、權重或庫存格式錯誤"},400);pool.push({name:p.name.trim(),weight:p.weight,stock:p.stock});}
-Object.assign(draft,media,{startsAt,endsAt,sortOrder,eligibility,maxEntries,prizePool:pool});
+Object.assign(draft,media,{coverSlides,coverSeconds,startsAt,endsAt,sortOrder,eligibility,maxEntries,prizePool:pool});
 const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
 const values={title:draft.title,draft,updated_at:new Date().toISOString()};
 if(x.id==null){const r=await db.from("special_activity_designs").insert({...values,organization_id:org}).select("id,title,draft,status,updated_at").single();return r.error?reply({error:"儲存失敗"},503):reply({activity:r.data});}
@@ -49,7 +53,7 @@ if(x.status==="published"&&current.data.published_design){
  const pool=await db.from("special_activity_prize_inventory").select("id").eq("activity_id",x.id).limit(1);
  if(pool.error)return reply({error:"無法確認活動獎池"},503);
  if(pool.data.length){
-  const keys=["title","subtitle","button","color","cover","background","bag","character","animation","audio","count","columns","sortOrder"];
+  const keys=["title","subtitle","button","color","cover","coverSlides","coverSeconds","background","bag","character","animation","audio","count","columns","sortOrder"];
   published={...current.data.published_design};
   for(const key of keys){
    if(Object.hasOwn(current.data.draft,key))published[key]=current.data.draft[key];
