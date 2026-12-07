@@ -61,7 +61,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    };
    expect((await fetch(url)).status).toBe(401);
    const product=randomUUID(),packageId=randomUUID();
-   const create=async(mode:string,condition={kind:"product",value:product},quantity=1,cap=2)=>{
+   const create=async(mode:string,condition: { kind: string; value: string; reference?: string } = {kind:"product",value:product},quantity=1,cap=2)=>{
     const id=randomUUID();
     await finance.query(`insert into special_activity_designs(id,organization_id,title,status,published_design)
        values($1,$2,'QA activity','published',$3)`,[id,org,{
