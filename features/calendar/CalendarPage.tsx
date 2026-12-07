@@ -69,6 +69,10 @@ import {
 import { appointmentWriteRangeFromTaipei } from "@/lib/appointments/appointment-write-time";
 import { appointmentWriteUserMessage } from "@/lib/appointments/appointment-write-ui-error";
 import {
+  isStaffMultiServiceBookingErrorCode,
+  StaffMultiServiceBookingError,
+} from "@/lib/appointments/staff-multi-service-booking-errors";
+import {
   addMinutes,
   combineLocalDateTime,
   formatHm,
@@ -1171,7 +1175,7 @@ function AppointmentEditor({
 
   const [extraServices, setExtraServices] = useState<string[]>([]);
   const [selectedAddons, setSelectedAddons] = useState<string[]>([]);
-  const multiRequest = useRef<string | null>(null);
+  const multiRequest = useRef<{ requestId: string; payload: string } | null>(null);
   const [catalog, setCatalog] = useState<{
     scope: string;
     serviceIds: string[];
@@ -1324,28 +1328,48 @@ function AppointmentEditor({
       const durationMinutes =
         services.find((s) => s.id === serviceId)?.durationMinutes ??
         DEFAULT_SERVICE_DURATION_MINUTES;
-      if (hasMultipleItems && (!activeCatalog || chosenServices.some(id => !activeCatalog.serviceIds.includes(id))
-        || chosenAddons.length !== selectedAddons.length || totalMinutes > 480)) {
-        setError("請重新確認美容師可提供的課程及加購項目");
+      const multiInput = hasMultipleItems ? {
+        customerId, locationId: loc, serviceIds: chosenServices, staffId,
+        start: `${date}T${start}:00+08:00`,
+        addonIds: chosenAddons.map(addon => addon.id), customerNote, internalNote,
+      } : null;
+      const multiPayload = multiInput ? JSON.stringify(multiInput) : null;
+      if (multiRequest.current && multiRequest.current.payload !== multiPayload) {
+        setError("上一筆預約結果未確認。請恢復原本的顧客、時間、課程及備註後重試，或先查看行事曆。");
         return;
       }
+      if (hasMultipleItems && !multiRequest.current) {
+        if (!activeCatalog || chosenServices.some(id => !activeCatalog.serviceIds.includes(id))
+          || chosenAddons.length !== selectedAddons.length) {
+          setError("所選美容師無法提供其中一項課程或加購，請重新選擇。");
+          return;
+        }
+        if (totalMinutes > 480) {
+          setError("主課程與加購合計不可超過 480 分鐘。");
+          return;
+        }
+      }
       const result = await remoteSubmission.submit(async (appointmentId) => {
-        if (hasMultipleItems) {
-          multiRequest.current ??= crypto.randomUUID();
+        if (multiInput && multiPayload) {
+          const retrying = multiRequest.current !== null;
+          const { requestId } = multiRequest.current ??= { requestId: crypto.randomUUID(), payload: multiPayload };
           const response = await fetch("/api/staff/multi-service-booking", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              customerId, locationId: loc, serviceIds: chosenServices, staffId,
-              start: `${date}T${start}:00+08:00`, requestId: multiRequest.current,
-              addonIds: chosenAddons.map(addon => addon.id), customerNote, internalNote,
-            }),
+            body: JSON.stringify({ ...multiInput, requestId }),
           });
+          const data = await response.json().catch(() => null);
           if (!response.ok) {
-            if (response.status === 409) throw new Error("時段或服務條件不符，預約未完成");
-            throw new Error("無法確認多項服務預約結果");
+            const code = data?.error;
+            if (response.status < 500 && isStaffMultiServiceBookingErrorCode(code)) {
+              if (!retrying && !code.startsWith("IDEMPOTENCY_")) multiRequest.current = null;
+              throw new StaffMultiServiceBookingError(code);
+            }
+            throw new StaffMultiServiceBookingError("BOOKING_UNAVAILABLE");
           }
-          return response.json();
+          if (typeof data?.appointmentId !== "string")
+            throw new StaffMultiServiceBookingError("BOOKING_UNAVAILABLE");
+          return data;
         }
         return submitCalendarRemoteAppointmentCreate({
           organizationId,
@@ -1370,7 +1394,8 @@ function AppointmentEditor({
         return;
       }
       if (result === "error") {
-        setError(appointmentWriteUserMessage(remoteSubmission.error));
+        setError(remoteSubmission.error instanceof StaffMultiServiceBookingError
+          ? remoteSubmission.error.message : appointmentWriteUserMessage(remoteSubmission.error));
       }
       return;
     }
