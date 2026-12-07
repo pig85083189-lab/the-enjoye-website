@@ -88,6 +88,7 @@ interface CheckoutPanelProps {
   commerceRemoteWrite?: boolean;
   remoteDraft?: CheckoutDraft | null;
   remoteTransaction?: Transaction | null;
+  showCourseBagCheckoutTest?: boolean;
 }
 
 type FormalAward = { purchaseId: string; position: number; price: number };
@@ -114,6 +115,7 @@ export function CheckoutPanel({
   commerceRemoteWrite = false,
   remoteDraft = null,
   remoteTransaction = null,
+  showCourseBagCheckoutTest = false,
 }: CheckoutPanelProps) {
   const commerceRev = useSyncExternalStore(
     subscribeCommerce,
@@ -1389,8 +1391,8 @@ export function CheckoutPanel({
             {!readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId && (
               <CourseBagPackagePurchase key={liveDraft.id} draftId={liveDraft.id} />
             )}
-            {!readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId && (
-              <CourseBagCheckoutTest key={liveDraft.id} draftId={liveDraft.id} revision={liveDraft.updatedAt} />
+            {showCourseBagCheckoutTest && !readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId && (
+              <CourseBagCheckoutTest key={`course-bag-test:${liveDraft.id}`} draftId={liveDraft.id} revision={liveDraft.updatedAt} />
             )}
             {error ? (
               <p className="mt-3 text-[12px] text-[#B07A4A]" role="alert">

@@ -11,6 +11,10 @@ export default async function CheckoutPage() {
       <CheckoutPageClient
         commerceRemoteReadPilot={isCommerceRemoteReadPilotEnabled()}
         commerceRemoteWritePilot={isCommerceRemoteWritePilotEnabled()}
+        showCourseBagCheckoutTest={
+          process.env.VERCEL_ENV === "preview" ||
+          (!process.env.VERCEL_ENV && process.env.NODE_ENV === "development")
+        }
       />
     </Suspense>
   );

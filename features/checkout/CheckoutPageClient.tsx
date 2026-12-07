@@ -119,9 +119,11 @@ function selectFromPointer(event: SyntheticEvent<HTMLElement>) {
 export function CheckoutPageClient({
   commerceRemoteReadPilot = false,
   commerceRemoteWritePilot = false,
+  showCourseBagCheckoutTest = false,
 }: {
   commerceRemoteReadPilot?: boolean;
   commerceRemoteWritePilot?: boolean;
+  showCourseBagCheckoutTest?: boolean;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -477,7 +479,7 @@ export function CheckoutPageClient({
       <div
         data-checkout-workspace-split
         data-checkout-gap={showPanel ? CHECKOUT_WORKSPACE_GAP_PX : 0}
-        className={cn("flex items-start", showPanel && "min-[1200px]:gap-4")}
+        className={cn("flex flex-col min-[1200px]:flex-row min-[1200px]:items-start", showPanel && "min-[1200px]:gap-4")}
       >
         <div className="min-w-0 flex-1">
           <div
@@ -613,7 +615,7 @@ export function CheckoutPageClient({
         </div>
 
         {showPanel && selectedPanelItem ? (
-          <div className="hidden min-[1200px]:block">
+          <div className="empty:hidden min-[1200px]:shrink-0">
             <CheckoutWorkspacePanel
               item={selectedPanelItem}
               customer={selectedCustomer}
@@ -625,6 +627,7 @@ export function CheckoutPageClient({
               remoteWrite={remoteWriteEnabled}
               remoteCandidate={selectedRemoteCandidate}
               remoteDraftState={remoteDraftState}
+              showCourseBagCheckoutTest={showCourseBagCheckoutTest}
               locationName={
                 selectedRemoteCandidate
                   ? locations.find((row) => row.id === selectedRemoteCandidate.locationId)?.name ??
@@ -637,31 +640,6 @@ export function CheckoutPageClient({
           </div>
         ) : null}
       </div>
-
-      {showPanel && selectedPanelItem ? (
-        <div className="min-[1200px]:hidden">
-          <CheckoutWorkspacePanel
-            item={selectedPanelItem}
-            customer={selectedCustomer}
-            organizationId={organization.id}
-            staffId={staffId}
-            treatmentId={treatmentIdParam}
-            preselectedPackageId={packageIdParam}
-            remoteRead={commerceRemoteReadPilot}
-            remoteWrite={remoteWriteEnabled}
-            remoteCandidate={selectedRemoteCandidate}
-            remoteDraftState={remoteDraftState}
-            locationName={
-              selectedRemoteCandidate
-                ? locations.find((row) => row.id === selectedRemoteCandidate.locationId)?.name ??
-                  currentLocation?.name
-                : currentLocation?.name
-            }
-            onClose={closePanel}
-            onCompleted={(txId) => router.push(`/staff/transactions?id=${txId}`)}
-          />
-        </div>
-      ) : null}
 
       {commerceRemoteReadPilot ? null : generalSaleOpen ? (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-text/30 p-0 min-[720px]:items-center min-[720px]:p-6">
@@ -745,6 +723,7 @@ function CheckoutWorkspacePanel({
   remoteWrite,
   remoteCandidate,
   remoteDraftState,
+  showCourseBagCheckoutTest,
   locationName,
   onClose,
   onCompleted,
@@ -759,6 +738,7 @@ function CheckoutWorkspacePanel({
   remoteWrite: boolean;
   remoteCandidate: CommerceCheckoutCandidate | null;
   remoteDraftState: CommerceRemoteDraftState;
+  showCourseBagCheckoutTest: boolean;
   locationName?: string;
   onClose: () => void;
   onCompleted: (txId: string) => void;
@@ -802,6 +782,7 @@ function CheckoutWorkspacePanel({
         commerceRemoteRead
         commerceRemoteWrite
         remoteDraft={remoteDraftState.draft}
+        showCourseBagCheckoutTest={showCourseBagCheckoutTest}
         remoteTransaction={remoteDraftState.transaction}
         onClose={onClose}
         onCompleted={onCompleted}
