@@ -5,8 +5,10 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { GET } from "./route";
+import { POST as confirm } from "../../staff/special-activities/enable/route";
+import { POST as redeem } from "../../staff/special-activities/prize-records/route";
 
-const clients=vi.hoisted(()=>({ booking:null as any,finance:null as any }));
+const clients=vi.hoisted(()=>({ booking:null as any,finance:null as any, role:"OWNER" }));
 const org="62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const bookingOrg="f59c48df-68d1-4718-822c-f03e21aa5d9d";
 const courseBag="1f394965-143c-4c0d-a24c-74ba09ecd90b";
@@ -19,13 +21,20 @@ function adapter(db: any) {
   } catch (error) { return {error}; }
  }};
 }
+vi.mock("@/lib/staff-auth/server",()=>({getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{role:clients.role,isActive:true,id:"owner"}})}));
 vi.mock("@/lib/course-cms/access",()=>({courseBookingCatalog:()=>adapter(clients.booking)}));
 vi.mock("@/lib/supabase/beauty-os-finance",()=>({createBeautyOsFinanceClient:()=>adapter(clients.finance)}));
 
 it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation, authentic HTTP reconciliation and atomic activity draws on isolated databases",async()=>{
  const server=createServer(async(req,res)=>{
   try{
-   const result=await GET(new Request("http://"+req.headers.host+req.url,{headers:req.headers as Record<string,string>}));
+   const chunks: Buffer[]=[];
+   for await (const chunk of req) chunks.push(chunk);
+   const request=new Request("http://"+req.headers.host+req.url,{
+    headers:req.headers as Record<string,string>,method:req.method,body:req.method==="POST"?Buffer.concat(chunks).toString():undefined,
+   });
+   const handler=req.url?.startsWith("/enable")?confirm:req.url?.startsWith("/redeem")?redeem:GET;
+   const result=await handler(request);
    res.writeHead(result.status,{"content-type":"application/json"});res.end(await result.text());
   }catch(error){res.writeHead(500);res.end(String(error));}
  });
@@ -40,6 +49,13 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    const saleState=await status();
    await finance.query("alter table member_booking_finance_identity_links add column verified_at timestamptz default now()");
    await finance.query(await readFile("supabase/migrations/20261207190000_special_activity_participation.sql","utf8"));
+   const pointsSql = (await readFile("supabase/member_points_phase1.review.sql","utf8")).split("-- No browser grants")[0];
+   await finance.query(pointsSql);
+   await finance.query(`alter table member_points_entries drop constraint member_points_entries_kind_check,
+     add check(kind in ('earn','reverse','task_reward'));
+     alter table member_points_entries drop constraint member_points_entries_check,
+     add check((kind in ('earn','task_reward') and delta>0) or (kind='reverse' and delta<0));`);
+   await finance.query(await readFile("supabase/migrations/20261207200000_special_activity_award_rights.sql","utf8"));
    expect(await status()).toEqual(saleState);
    await booking.query(`
      create table transactions(id uuid primary key,organization_id uuid,customer_id uuid,treatment_id uuid,
@@ -61,12 +77,12 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    };
    expect((await fetch(url)).status).toBe(401);
    const product=randomUUID(),packageId=randomUUID();
-   const create=async(mode:string,condition: { kind: string; value: string; reference?: string } = {kind:"product",value:product},quantity=1,cap=2)=>{
+   const create=async(mode:string,condition: { kind: string; value: string; reference?: string } = {kind:"product",value:product},quantity=1,cap=2,pool:object[]=[{name:"第一獎",stock:1,weight:2},{name:"第二獎",stock:1,weight:1}])=>{
     const id=randomUUID();
     await finance.query(`insert into special_activity_designs(id,organization_id,title,status,published_design)
        values($1,$2,'QA activity','published',$3)`,[id,org,{
       title:"QA activity",eligibility:"manual",maxEntries:1,drawEnabled:false,
-      prizePool:[{name:"第一獎",stock:1,weight:2},{name:"第二獎",stock:1,weight:1}],
+      prizePool:pool,
     }]);
     const config={runtimeVersion:2,mode,logic:"AND",perGrant:quantity,dailyCap:cap,monthlyCap:cap,activityCap:cap,validDays:30,
       checkoutActive:["automatic","mixed"].includes(mode),conditions:[condition]};
@@ -152,6 +168,44 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    expect(await q(finance,"select review_required value from special_activity_draw_records where id=$1",[draws[0].id])).toBe(true);
    expect(await q(finance,"select state value from special_activity_checkout_events where activity_id=$1 and transaction_id=$2",[service.id,bookingTx])).toBe("revoked");
    expect(await q(finance,"select has_function_privilege('anon','public.special_activity_draw_qualified(uuid,uuid,uuid,uuid)','execute') value")).toBe(false);
+   const policy={type:"pickup",amount:0,uses:2,expiry:"days",expiryDays:7,notes:"舊規則",transferable:false,stackable:false,minimum:0,addons:false,items:[]};
+   const single=(policy:object)=>[{name:"權益測試",weight:1,stock:1,policy}];
+   const pickup=await create("all_members",{kind:"line_member",value:""},1,1,single(policy));
+   const stamp=(await q(finance,"select updated_at::text value from special_activity_designs where id=$1",[pickup.id]));
+   const origin=new URL(url).origin;
+   const post=(path:string,payload:object)=> fetch(origin+path,{
+     method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify(payload),
+   });
+   clients.role="STAFF";
+   expect((await post("/enable",{id:pickup.id,updated_at:stamp,ruleVersion:1})).status).toBe(403);
+   clients.role="OWNER";
+   expect((await post("/enable",{id:pickup.id,updated_at:stamp,ruleVersion:2})).status).toBe(409);
+   const confirmed=await post("/enable",{id:pickup.id,updated_at:stamp,ruleVersion:1});
+   expect(confirmed.status,await confirmed.clone().text()).toBe(200);
+   await expect(pickup.activate()).rejects.toThrow("draw_already_enabled");
+   const pickupAward=await draw(finance,pickup.id,randomUUID());
+   expect(pickupAward.award_snapshot.notes).toBe("舊規則");
+   await expect(q(finance,"select special_activity_redeem_manual_review($1,$2,'staff','bypass') as value",[org,pickupAward.id])).resolves.toBe(false);
+   const claim=(db:any,key:string,used:number)=>q(db,"select special_activity_claim_pickup($1,$2,$3,$4,'owner','領取') as value",[org,pickupAward.id,key,used]);
+   const key=randomUUID();
+   const pickupRequest={id:pickupAward.id,requestId:key,expectedUses:0,reason:"領取"};
+   expect((await post("/redeem",pickupRequest)).status).toBe(200);
+   expect((await post("/redeem",pickupRequest)).status).toBe(200);
+   const race=await Promise.all([claim(finance,randomUUID(),1),claim(second,randomUUID(),1)]);
+   expect(race.sort()).toEqual([false,true]);
+   expect(await q(finance,"select uses_used as value from special_activity_award_details($1,$2,$3)",[org,pickup.id,member])).toBe(2);
+   expect(await q(finance,"select uses_used as value from special_activity_award_details($1,$2,$3)",[org,pickup.id,randomUUID()])).toBeUndefined();
+   const points=await create("all_members",{kind:"line_member",value:""},1,1,single({...policy,type:"points",uses:1,expiry:"never",amount:25}));
+   await points.activate();
+   const pointsKey=randomUUID();
+   const wins=await Promise.all([draw(finance,points.id,pointsKey),draw(second,points.id,pointsKey)]);
+   expect(wins[0].id).toBe(wins[1].id);
+   expect(await q(finance,"select balance::int value from member_points_accounts where customer_id=$1",[member])).toBe(25);
+   for (const type of ["fixed_price","cash_coupon","percent_coupon","free_service","free_product","package_price"]) {
+    const pending=await create("all_members",{kind:"line_member",value:""},1,1,single({...policy,type}));
+    await expect(pending.activate()).rejects.toThrow("award_policy_not_ready");
+    expect(await q(finance,"select count(*)::int value from special_activity_prize_inventory where activity_id=$1",[pending.id])).toBe(0);
+   }
    expect(await status()).toEqual(saleState);
   });
  }finally{vi.unstubAllEnvs();server.close();}

@@ -29,7 +29,15 @@ export async function GET(request: Request) {
   });
   if (result.error) return reply({ error: "無法讀取得獎紀錄" }, 503);
   const rows = result.data ?? [];
-  return reply({ rows: rows.slice(0, 25), hasMore: rows.length > 25 });
+  const count = await db.rpc("special_activity_award_details", { p_org: org, p_activity: activity, p_member: member });
+  if (count.error) return reply({ error: "無法讀取核銷次數" }, 503);
+  const snapshots = new Map<string, { award_snapshot: { type: string; uses: number }; uses_used: number }>(
+    (count.data ?? []).map((record: { id: string }) => [record.id, record]));
+  return reply({ rows: rows.slice(0, 25).map((row: { id: string }) => {
+    const snapshot = snapshots.get(row.id);
+    return snapshot ? { ...row, award_type: snapshot.award_snapshot.type,
+      uses_allowed: snapshot.award_snapshot.uses, uses_used: snapshot.uses_used } : row;
+  }), hasMore: rows.length > 25 });
 }
 
 export async function POST(request: Request) {
@@ -41,14 +49,18 @@ export async function POST(request: Request) {
   let payload: unknown;
   try { payload = JSON.parse(raw); } catch { return reply({ error: "格式錯誤" }, 400); }
   if (!payload || typeof payload !== "object") return reply({ error: "格式錯誤" }, 400);
-  const { id, reason } = payload as Record<string, unknown>;
+  const { id, reason, requestId, expectedUses } = payload as Record<string, unknown>;
   if (typeof id !== "string" || !uuid.test(id) || typeof reason !== "string" ||
       reason.trim().length < 1 || reason.trim().length > 500) return reply({ error: "請填寫核銷原因" }, 400);
   const db = createBeautyOsFinanceClient();
   if (!db) return reply({ error: "資料庫無法使用" }, 503);
-  const result = await db.rpc("special_activity_redeem_manual_review", {
-    p_org: org, p_draw: id, p_actor: staff.id, p_reason: reason.trim(),
-  });
+  if (requestId !== undefined && (typeof requestId !== "string" || !uuid.test(requestId) ||
+      typeof expectedUses !== "number" || !Number.isInteger(expectedUses) || expectedUses < 0 || expectedUses >= 100)) {
+    return reply({ error: "核銷請求無效" }, 400);
+  }
+  const args = { p_org: org, p_draw: id, p_actor: staff.id, p_reason: reason.trim() };
+  const result = requestId === undefined ? await db.rpc("special_activity_redeem_manual_review", args)
+    : await db.rpc("special_activity_claim_pickup", { ...args, p_request: requestId, p_expected_uses: expectedUses });
   if (result.error) return reply({ error: "核銷結果無法確認，請重新查詢" }, 503);
   return result.data === true ? reply({ ok: true }) : reply({ error: "此獎品已核銷或不符合核銷條件" }, 409);
 }

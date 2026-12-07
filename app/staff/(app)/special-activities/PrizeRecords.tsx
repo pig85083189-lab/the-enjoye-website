@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 type Prize = {
   id: string; member_id: string; member_name: string | null; prize_name: string;
   status: "pending" | "redeemed" | "expired" | "review"; created_at: string; expires_at: string | null;
+  award_type?: string; uses_allowed?: number; uses_used?: number;
   redeemed_at: string | null; redeemed_by: string | null; redemption_reason: string | null;
 };
 const statusLabels = { pending: "待核銷", redeemed: "已核銷", expired: "已過期", review: "異常待審" };
@@ -41,10 +42,14 @@ export default function PrizeRecords({ activity }: { activity: string }) {
     const reason = window.prompt("請填寫核銷原因")?.trim();
     if (!reason || reason.length > 500 || !window.confirm("確定登記此筆人工核銷？")) return;
     void run(async () => {
+      const key = "award-pickup:" + prize.id + ":" + prize.uses_used + ":" + encodeURIComponent(reason);
+      const requestId = prize.award_type === "pickup" ? sessionStorage.getItem(key) ?? crypto.randomUUID() : undefined;
+      if (requestId) sessionStorage.setItem(key, requestId);
       const response = await fetch(route, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: prize.id, reason }) });
+        body: JSON.stringify({ id: prize.id, reason, requestId, expectedUses: prize.uses_used }) });
       const payload = await response.json();
       if (!response.ok) throw Error(payload.error || "核銷失敗");
+      if (requestId) sessionStorage.removeItem(key);
       setRows(items => items?.filter(item => item.id !== prize.id) ?? null);
       await load(page);
       setMessage("已登記核銷。");
@@ -65,7 +70,8 @@ export default function PrizeRecords({ activity }: { activity: string }) {
       <p>{prize.member_name || prize.member_id} · {date(prize.created_at)}</p>
       {prize.expires_at && <p>使用期限 {date(prize.expires_at)}</p>}
       {prize.redeemed_at && <p>核銷時間 {date(prize.redeemed_at)} · 操作人員 {prize.redeemed_by} · {prize.redemption_reason}</p>}
-      {prize.status === "pending" && <button className="rounded-lg border px-3 py-2" type="button" disabled={busy} onClick={() => redeem(prize)}>登記人工核銷</button>}
+      {prize.uses_allowed !== undefined && <p>已使用 {prize.uses_used}／{prize.uses_allowed} 次</p>}
+      {prize.status === "pending" && (!prize.award_type || prize.award_type === "pickup") && <button className="rounded-lg border px-3 py-2" type="button" disabled={busy} onClick={() => redeem(prize)}>登記人工核銷</button>}
     </article>)}
     {rows && <div className="flex gap-3">
       <button type="button" disabled={busy || page === 0} onClick={() => void run(() => load(page - 1))}>上一頁</button>

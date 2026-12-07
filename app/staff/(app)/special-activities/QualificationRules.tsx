@@ -7,7 +7,7 @@ const url = "/api/staff/special-activities/rules";
 const field = "min-h-11 min-w-0 w-full rounded-lg border border-[#c9aa70] bg-white px-3 py-2 text-[#472931] disabled:opacity-50";
 const card = "space-y-3 rounded-xl border border-[#ebdbb8] bg-[#faf5ed] p-4";
 const heading = "font-semibold text-[#81152f]";
-const modes = { manual: "員工手動授予", all_members: "所有會員", automatic: "符合消費條件", mixed: "混合發放" };
+const modes = { manual: "員工手動授予", all_members: "所有有效 LINE 會員", automatic: "符合消費條件", mixed: "混合發放" };
 const titles = { perGrant: "每次贈送抽獎次數", activityCap: "活動期間每人上限", dailyCap: "每日每人上限", monthlyCap: "每月每人上限", validDays: "消費資格有效天數" };
 const consumption: Kind[] = ["product", "service", "package", "single_spend"];
 const protectedActivity = "1f394965-143c-4c0d-a24c-74ba09ecd90b";
@@ -17,6 +17,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
   const [draft, setDraft] = useState<Rule>(draftRule);
   const [version, setVersion] = useState<number | null>(null);
   const [options, setOptions] = useState<Catalog>({});
+  const [search, setSearch] = useState<Record<string,string>>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const needsRules = draft.mode === "automatic" || draft.mode === "mixed";
@@ -68,6 +69,14 @@ export default function QualificationRules({ activity }: { activity: string }) {
   function conditionEditor(index: number) {
     const condition = draft.conditions[index];
     const catalog = catalogKinds.includes(condition.kind as CatalogKind) ? options[condition.kind as CatalogKind] ?? [] : null;
+    const selected = [condition.value, ...(condition.alternatives ?? []).map(row => row.value)].filter(Boolean);
+    const term = (search[condition.kind] ?? "").trim().toLowerCase();
+    const changeItems = (items: string[]) => setDraft(previous => ({
+      ...previous,
+      conditions: previous.conditions.map((row, position) => position === index ? {
+        kind: row.kind, value: items[0] ?? "", ...(items.length > 1 ? { alternatives: items.slice(1).map(value => ({value})) } : {}),
+      } : row),
+    }));
     const values = kinds.includes(condition.kind) ? kinds : [...kinds, condition.kind];
     const change = (kind: Kind, value: string) =>
       setDraft(previous =>({...previous,conditions:previous.conditions.map((row,position)=>position===index?{kind,value}:row)}));
@@ -76,7 +85,22 @@ export default function QualificationRules({ activity }: { activity: string }) {
         onChange={e => change(e.target.value as Kind, "")}>
         {values.map(kind => <option key={kind} value={kind}>{ruleKinds[kind]}</option>)}
       </select>
-      {catalog && <select aria-label={ruleKinds[condition.kind]} className={field} value={condition.value}
+      {catalog && !legacy && condition.kind !== "member" && <div className="space-y-2">
+        <input className={field} aria-label={"搜尋" + ruleKinds[condition.kind]} placeholder="搜尋正式項目"
+          value={search[condition.kind] ?? ""} onChange={e => setSearch({...search,[condition.kind]:e.target.value})}/>
+        <div className="max-h-40 space-y-2 overflow-auto rounded-lg border border-[#ebdbb8] bg-white p-2">
+          {catalog.filter(item => selected.includes(item.id) || (item.active !== false && item.name.toLowerCase().includes(term)))
+            .map(item => <label className="flex gap-2 break-words" key={item.id}>
+              <input type="checkbox" checked={selected.includes(item.id)} disabled={item.active === false && !selected.includes(item.id)}
+                onChange={e => changeItems(e.target.checked ? [...selected,item.id] : selected.filter(id => id !== item.id))}/>
+              {item.name}
+            </label>)}
+          {selected.filter(id => !catalog.some(item=>item.id===id)).map(id =>
+            <button type="button" className="underline" key={id} onClick={()=>changeItems(selected.filter(value=>value!==id))}>移除已失效的項目</button>)}
+        </div>
+        <p className="text-xs">已選 {selected.length} 項。此條件中的任一項符合即成立。</p>
+      </div>}
+      {catalog && (legacy || condition.kind === "member") && <select aria-label={ruleKinds[condition.kind]} className={field} value={condition.value}
         onChange={e => change(condition.kind, e.target.value)}>
         <option value="">{catalog.length ? "請選擇正式項目" : "目前無正式項目"}</option>
         {condition.value && !catalog.some(item=>item.id===condition.value) &&

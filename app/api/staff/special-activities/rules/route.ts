@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { courseBookingCatalog, COURSE_BOOKING_ORG } from "@/lib/course-cms/access";
+import { readQualificationCatalog } from "@/lib/special-activities/qualification-catalog";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { evaluateRule, idPattern, parseRule, type Catalog } from "@/lib/special-activities/qualification";
@@ -8,27 +8,9 @@ export const dynamic = "force-dynamic";
 const courseBagId = "1f394965-143c-4c0d-a24c-74ba09ecd90b";
 const org = "62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const reply = (body: object, status = 200) => NextResponse.json(body, {status,headers:{"Cache-Control":"private, no-store"}});
-type Db = NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>;
-
 async function manager(){
   const auth = await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});
   return auth.status==="ok" && auth.membership.isActive && ["OWNER","MANAGER"].includes(auth.membership.role) ? auth.membership : null;
-}
-async function catalog(db: Db): Promise<Catalog> {
-  const booking = courseBookingCatalog();
-  if (!booking) throw Error("Official booking catalog unavailable");
-  const [products,services,packages,members] = await Promise.all([
-    db.from("products").select("id,name,app_id,is_active").eq("organization_id",org).order("name").limit(1001),
-    booking.from("services").select("id,name,app_id,is_active").eq("organization_id",COURSE_BOOKING_ORG).order("name").limit(1001),
-    db.from("package_definitions").select("id,name,app_id,is_active").eq("organization_id",org).order("name").limit(1001),
-    db.from("customers").select("id,full_name").eq("organization_id",org).eq("status","ACTIVE").order("full_name").limit(1001),
-  ]);
-  if (products.error || services.error || packages.error || members.error ||
-    [products.data,services.data,packages.data,members.data].some(rows=>rows.length>=1000)) throw Error("Catalog unavailable");
-  const options = (rows: {id:string;name:string;app_id?:string|null;is_active:boolean}[]) =>
-    rows.map(row=>({id:row.id,name:row.name,reference:row.app_id??undefined,active:row.is_active}));
-  return {product:options(products.data),service:options(services.data),package:options(packages.data),
-    member:members.data.map(m=>({id:m.id,name:m.full_name}))};
 }
 export async function GET(request: Request) {
   if(!await manager()) return reply({error:"無操作權限"},403);
@@ -37,7 +19,7 @@ export async function GET(request: Request) {
   const db=createBeautyOsFinanceClient();
   if(!db)return reply({error:"資料庫無法使用"},503);
   try {
-    const [current,options]=await Promise.all([db.rpc("special_activity_qualification_read",{p_org:org,p_activity:id}),catalog(db)]);
+    const [current,options]=await Promise.all([db.rpc("special_activity_qualification_read",{p_org:org,p_activity:id}),readQualificationCatalog(db)]);
     if(current.error)throw current.error;
     if(!current.data)return reply({error:"找不到活動"},404);
     const configuration = current.data.configuration;
@@ -61,7 +43,7 @@ export async function POST(request: Request) {
   const db=createBeautyOsFinanceClient();
   if(!db)return reply({error:"資料庫無法使用"},503);
   try {
-    const rule=parseRule(payload.configuration,await catalog(db),payload.id!==courseBagId);
+    const rule=parseRule(payload.configuration,await readQualificationCatalog(db),payload.id!==courseBagId);
     if(!rule)return reply({error:"請確認規則、限額及正式選項"},400);
     if(payload.action==="preview") {
       const matches=payload.matches;

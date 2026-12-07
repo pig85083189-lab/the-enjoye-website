@@ -14,7 +14,7 @@ export const ruleKinds = {
   manual: "人工核發",
 } as const;
 export type Kind = keyof typeof ruleKinds;
-export type Condition = {kind: Kind; value: string; reference?: string};
+export type Condition = {kind: Kind; value: string; reference?: string; alternatives?: {value: string; reference?: string}[]};
 export type Rule = {
   mode: "manual" | "automatic" | "mixed" | "all_members";
   runtimeVersion?: 2;
@@ -54,7 +54,17 @@ export function parseRule(input: unknown, catalogs: Catalog, currentRuntime = fa
     if (catalogKinds.some(k => k === kind)) {
       const option = catalogs[kind as CatalogKind]?.find(item => item.id === value || item.reference === value);
       if (!option) return null;
-      conditions.push({kind,value:option.id,...(currentRuntime && option.reference ? {reference:option.reference} : {})});
+      const alternatives: NonNullable<Condition["alternatives"]> = [];
+      if (Object.hasOwn(input, "alternatives")) {
+        if (!currentRuntime || kind === "member" || !Array.isArray(input.alternatives) || input.alternatives.length > 20) return null;
+        for (const item of input.alternatives) {
+          const match = catalogs[kind as CatalogKind]?.find(row => row.id === item?.value && row.active !== false);
+          if (!match || match.id === option.id || alternatives.some(row => row.value === match.id)) return null;
+          alternatives.push({value:match.id,...(match.reference ? {reference:match.reference} : {})});
+        }
+      }
+      conditions.push({kind,value:option.id,...(currentRuntime && option.reference ? {reference:option.reference} : {}),
+        ...(alternatives.length ? {alternatives} : {})});
       continue;
     } else if (kind === "single_spend" || kind === "total_spend") {
       if (!/^\d{1,8}(\.\d{1,2})?$/.test(value) || !(Number(value) > 0)) return null;
