@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { NextRequest } from "next/server";
 import { expect, it, vi } from "vitest";
 import * as introduction from "./route";
+import * as designs from "../route";
 import * as media from "../../course-cms/media/route";
 
 const state = vi.hoisted(() => ({
@@ -22,11 +23,12 @@ function dbAdapter() {
       const params: unknown[] = [];
       const param = (value: unknown) => { params.push(value); return "$" + params.length; };
       let columns = "*";
+      let modifiers = "";
       let write: { method: "insert" | "update"; row: Record<string, unknown> } | undefined;
       async function run(single = false) {
         try {
           const filters = where.length ? " where " + where.join(" and ") : "";
-          let statement = "select " + columns + " from " + table + filters;
+          let statement = "select " + columns + " from " + table + filters + modifiers;
           if (write?.method === "insert") {
             const keys = Object.keys(write.row);
             statement = "insert into " + table + " (" + keys.join(",") + ") values (" +
@@ -44,6 +46,11 @@ function dbAdapter() {
       }
       const chain = {
         select: (value: string) => { columns = value; return chain; },
+        order: (key: string, { ascending }: { ascending: boolean }) => {
+          modifiers += " order by " + key + (ascending ? " asc" : " desc");
+          return chain;
+        },
+        limit: (value: number) => { modifiers += " limit " + value; return chain; },
         eq: (key: string, value: unknown) => { where.push(key + "=" + param(value)); return chain; },
         neq: (key: string, value: unknown) => { where.push(key + "<>" + param(value)); return chain; },
         in: (key: string, value: unknown) => { where.push(key + "=any(" + param(value) + ")"); return chain; },
@@ -77,10 +84,12 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("isolates publication, verifies managed i
       for await (const chunk of req) chunks.push(chunk);
       const request = new NextRequest("http://" + req.headers.host + req.url, {
         method: req.method, headers: new Headers(req.headers as Record<string, string>),
-        body: req.method === "POST" ? Buffer.concat(chunks) : undefined,
+        body: chunks.length ? Buffer.concat(chunks) : undefined,
       });
       const response = req.url?.startsWith("/media") ? await media.POST(request)
-        : await (req.method === "POST" ? introduction.POST(request) : introduction.GET(request));
+        : req.url?.startsWith("/designs") ? await (request.method === "PATCH" ? designs.PATCH(request)
+          : request.method === "POST" ? designs.POST(request) : designs.GET())
+        : await (request.method === "POST" ? introduction.POST(request) : introduction.GET(request));
       res.writeHead(response.status, { "content-type": "application/json" });
       res.end(await response.text());
     } catch (error) {
@@ -165,6 +174,43 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("isolates publication, verifies managed i
       expect((await finance.query("select * from special_activity_designs where id=$1",[activity])).rows).toEqual(designBefore);
       expect((await finance.query("select * from course_bag_release_versions")).rows).toEqual(releaseBefore);
       expect((await finance.query("select * from special_activity_prize_inventory")).rows).toEqual(prizeBefore);
+      await finance.query(await readFile("supabase/migrations/20261207182000_special_activity_cover_presentation.sql", "utf8"));
+      const originalBasic = { title: "課程自由福袋", subtitle: "初始已發布副標題" };
+      const publishedDesign = { ...originalBasic, drawEnabled: true, rules: "正式核准的規則",
+        prizePool: [{ name: "原獎項", weight: 1, stock: 2 }] };
+      const editable = { ...originalBasic, title: "冬季福袋宣傳", subtitle: "新版副標題", button: "查看活動",
+        prizes: "展示獎項", rules: "草稿中的規則", color: "#81152f", count: 9, columns: 3,
+        coverSlides: [org + "/" + randomUUID() + ".jpg"], coverSeconds: 7 };
+      const frozenActivity = randomUUID();
+      await finance.query(`insert into special_activity_designs(id,organization_id,title,status,published_design,updated_at)
+        values($1,$2,$3,'published',$4,date_trunc('milliseconds',clock_timestamp()))`, [frozenActivity,org,originalBasic.title,publishedDesign]);
+      await finance.query(`insert into special_activity_prize_inventory(activity_id,name,weight,initial_stock,remaining)
+        values($1,'原獎項',1,2,2)`, [frozenActivity]);
+      const registeredPools = (await finance.query("select * from special_activity_prize_inventory order by id")).rows;
+      const readDesign = async () => (await read(await fetch(origin + "/designs"))).activities.find((item: { id: string }) => item.id === frozenActivity);
+      const sendDesign = (method: string, body: object) => fetch(origin + "/designs", {
+        method, headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      const firstDesign = await readDesign();
+      expect(firstDesign.publishedBasic).toEqual(originalBasic);
+      expect(firstDesign).not.toHaveProperty("published_design");
+      const draftDesign = (await read(await sendDesign("POST", { id: frozenActivity, updated_at: firstDesign.updated_at, draft: editable }))).activity;
+      expect(draftDesign.draft.title).toBe(editable.title);
+      expect(draftDesign.publishedBasic).toEqual(originalBasic);
+      expect((await readDesign()).publishedBasic).toEqual(originalBasic);
+      const publishedEdition = (await read(await sendDesign("PATCH", {
+        id: frozenActivity, updated_at: draftDesign.updated_at, status: "published",
+      }))).activity;
+      const newBasic = { title: editable.title, subtitle: editable.subtitle };
+      expect(publishedEdition.publishedBasic).toEqual(newBasic);
+      expect((await readDesign()).publishedBasic).toEqual(newBasic);
+      expect((await finance.query("select published_design from special_activity_designs where id=$1", [frozenActivity])).rows[0].published_design)
+        .toMatchObject({ ...publishedDesign, ...newBasic, coverSlides: editable.coverSlides, coverSeconds: 7 });
+      await expect(finance.query("update special_activity_designs set published_design=published_design || '{\"rules\":\"不應成功\"}' where id=$1", [frozenActivity]))
+        .rejects.toThrow("initialized_activity_snapshot_locked");
+      expect((await finance.query("select * from course_bag_release_versions")).rows).toEqual(releaseBefore);
+      expect((await finance.query("select * from special_activity_prize_inventory order by id")).rows).toEqual(registeredPools);
+      expect((await read(await fetch(url + activity))).entry.published_draft_revision).toBe(draft.revision);
       const privilege = await finance.query(`select has_table_privilege('anon','special_activity_introductions','SELECT') anon,
         has_table_privilege('authenticated','special_activity_introductions','UPDATE') staff,
         has_table_privilege('service_role','special_activity_introductions','UPDATE') server`);

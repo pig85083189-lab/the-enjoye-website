@@ -4,8 +4,16 @@ import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 export const dynamic="force-dynamic";
 const org="62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const reply=(data:object,status=200)=>NextResponse.json(data,{status,headers:{"Cache-Control":"private, no-store"}});
+const activityFields="id,title,draft,status,updated_at,published_design";
+function editorActivity<T extends { published_design?: unknown }>(row: T) {
+ const {published_design: design, ...activity}=row;
+ const publishedBasic=design&&typeof design==="object"&&"title" in design&&typeof design.title==="string"
+   ? {title:design.title,subtitle:"subtitle" in design&&typeof design.subtitle==="string"?design.subtitle:""}
+   : null;
+ return {...activity,publishedBasic};
+}
 async function authorized(){const a=await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});return a.status==="ok"&&a.membership.isActive&&["OWNER","MANAGER"].includes(a.membership.role);}
-export async function GET(){if(!await authorized())return reply({error:"無操作權限"},403);const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);const r=await db.from("special_activity_designs").select("id,title,draft,status,updated_at").eq("organization_id",org).order("updated_at",{ascending:false}).limit(100);return r.error?reply({error:"讀取失敗"},503):reply({activities:r.data});}
+export async function GET(){if(!await authorized())return reply({error:"無操作權限"},403);const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);const r=await db.from("special_activity_designs").select(activityFields).eq("organization_id",org).order("updated_at",{ascending:false}).limit(100);return r.error?reply({error:"讀取失敗"},503):reply({activities:r.data.map(editorActivity)});}
 export async function POST(req:Request){
 if(!await authorized()||req.headers.get("origin")!==new URL(req.url).origin)return reply({error:"無操作權限"},403);
 const raw=await req.text();if(raw.length>50000)return reply({error:"資料過大"},400);
@@ -33,10 +41,10 @@ for(const p of prizePool){if(!p||typeof p.name!=="string"||!p.name.trim()||p.nam
 Object.assign(draft,media,{coverSlides,coverSeconds,startsAt,endsAt,sortOrder,eligibility,maxEntries,prizePool:pool});
 const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
 const values={title:draft.title,draft,updated_at:new Date().toISOString()};
-if(x.id==null){const r=await db.from("special_activity_designs").insert({...values,organization_id:org}).select("id,title,draft,status,updated_at").single();return r.error?reply({error:"儲存失敗"},503):reply({activity:r.data});}
+if(x.id==null){const r=await db.from("special_activity_designs").insert({...values,organization_id:org}).select(activityFields).single();return r.error?reply({error:"儲存失敗"},503):reply({activity:editorActivity(r.data)});}
 if(typeof x.id!=="string"||!/^[0-9a-f-]{36}$/i.test(x.id)||typeof x.updated_at!=="string")return reply({error:"版本格式錯誤"},400);
-const r=await db.from("special_activity_designs").update(values).eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).neq("status","archived").select("id,title,draft,status,updated_at").maybeSingle();
-return r.error?reply({error:"儲存失敗"},503):!r.data?reply({error:"版本已變更，請重新讀取"},409):reply({activity:r.data});
+const r=await db.from("special_activity_designs").update(values).eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).neq("status","archived").select(activityFields).maybeSingle();
+return r.error?reply({error:"儲存失敗"},503):!r.data?reply({error:"版本已變更，請重新讀取"},409):reply({activity:editorActivity(r.data)});
 }
 
 export async function PATCH(req:Request){
@@ -61,6 +69,6 @@ if(x.status==="published"&&current.data.published_design){
  }
 }
 const values={status:x.status,updated_at:new Date().toISOString(),...(x.status==="published"?{published_design:published}:{})};
-const r=await db.from("special_activity_designs").update(values).eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).select("id,title,draft,status,updated_at").maybeSingle();
-return r.error?reply({error:"狀態更新失敗"},503):!r.data?reply({error:"版本已變更"},409):reply({activity:r.data});
+const r=await db.from("special_activity_designs").update(values).eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).select(activityFields).maybeSingle();
+return r.error?reply({error:"狀態更新失敗"},503):!r.data?reply({error:"版本已變更"},409):reply({activity:editorActivity(r.data)});
 }

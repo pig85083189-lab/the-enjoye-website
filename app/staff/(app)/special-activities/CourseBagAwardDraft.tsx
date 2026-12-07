@@ -124,9 +124,9 @@ export default function CourseBagAwardDraft() {
         <fieldset disabled={busy} className={styles.priceFieldset}>
           <legend>指定課程優惠</legend>
           {editing && <div className={styles.cardFields + " " + styles.headingFields}>
-            <label>區塊標題 <input value={settings.title} maxLength={120}
+            <label>優惠區塊標題 <input value={settings.title} maxLength={120}
               onChange={event => update({ ...settings, title: event.target.value })} /></label>
-            <label>副標題 <input value={settings.subtitle} maxLength={240}
+            <label>優惠區塊副標題 <input value={settings.subtitle} maxLength={240}
               onChange={event => update({ ...settings, subtitle: event.target.value })} /></label>
           </div>}
           <div className={styles.cards}>
