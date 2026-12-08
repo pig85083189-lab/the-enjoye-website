@@ -36,8 +36,8 @@ export async function POST(req:Request){
    if(!image.data?.some(file=>file.name===fileName))return fail(400,"IMAGE_UNAVAILABLE");
  }
  const row={organization_id:s.org,title:b.title.trim(),image_url:b.image_url,button_label:b.button_label,href:b.href,enabled:b.enabled,allow_dismiss:b.allow_dismiss,frequency:b.frequency,priority:b.priority,starts_at:b.starts_at,ends_at:b.ends_at};
- const edit=action==="draft"?{draft:row}:{...row,enabled:true,draft:null,revision:randomUUID()};
- const insert=action==="draft"?{...row,enabled:false,draft:row}:edit;
+ const edit:Record<string,unknown>=action==="draft"?{draft:row}:{...row,enabled:true,draft:null,revision:randomUUID()};
+ const insert:Record<string,unknown>=action==="draft"?{...row,enabled:false,draft:row}:edit;
  const r=b.id?await s.db.from("member_campaign_popups").update(edit).eq("organization_id",s.org).eq("id",b.id).select("id").single():await s.db.from("member_campaign_popups").insert(insert).select("id").single();
  if(r.error)return fail(409,"SAVE_FAILED");return NextResponse.json({ok:true,id:r.data.id},{headers});
  }catch{return fail(503,"UNAVAILABLE");}
