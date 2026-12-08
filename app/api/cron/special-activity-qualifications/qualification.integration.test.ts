@@ -340,6 +340,46 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    expect(reviewed.status,await reviewed.clone().text()).toBe(200);
    expect((await reviewed.json()).stage).toBe("review");
    expect(await q(finance,"select refund_reason value from special_activity_package_review_receipts($1,$2,array['test-branch'],0) where id=$3",[org,member,paidPackage.receiptId])).toBe("測試審查");
+   await finance.query(await readFile("supabase/migrations/20261208143000_special_activity_course_bag_prerequisite.sql","utf8"));
+   const coursePromotion=randomUUID(), newBagSku=randomUUID(), sourceReceipt=randomUUID(), sourceTreatment=randomUUID();
+   const coursePolicy={type:"fixed_price",amount:1299,items:[{kind:"service",id:course1}]};
+   await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft) values($1,$2,'separate course promotion','draft',$3)",
+     [coursePromotion,org,{prizePool:[{...single(coursePolicy)[0],stock:2}]}]);
+   await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'separate course bag',500,'TWD',true,false)",[newBagSku,org]);
+   await finance.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,1,'manager',$2)",
+     [coursePromotion,{runtimeVersion:2,mode:"automatic",logic:"AND",validDays:30,checkoutActive:false,
+       courseBag:{productId:newBagSku},conditions:[{kind:"service",value:course1,reference:"course-a"}]}]);
+   await booking.query("insert into treatments values($1,$2,$3,'COMPLETED',clock_timestamp())",[sourceTreatment,bookingOrg,bookingMember]);
+   await booking.query("insert into transactions values($1,$2,$3,$4,'COMPLETED',clock_timestamp(),null,'TWD',1800)",
+     [sourceReceipt,bookingOrg,bookingMember,sourceTreatment]);
+   await booking.query("insert into transaction_items values($1,$2,'SERVICE','course-a')",[bookingOrg,sourceReceipt]);
+   const orderRequest=randomUUID();
+   const qualify=(db:any,request=orderRequest,source=sourceReceipt,who=member,received=500)=>q(db,
+     "select special_activity_stage_course_bag_checkout($1,$2,1,$3,$4,'staff-fixture',$5,$6,1,'CASH',$7) value",
+     [org,coursePromotion,location,who,request,source,received]);
+   const observeSource=async()=>{
+     const facts=await q(booking,"select special_activity_booking_receipts(null,array[$1::uuid]) value",[sourceReceipt]);
+     expect(await q(finance,"select special_activity_record_booking_evidence($1,$2,clock_timestamp()) value",
+       [org,JSON.stringify(facts)])).toBe(1);
+   };
+   const evidence=()=>q(finance,"select special_activity_stage_course_bag_evidence_status($1,$2) value",[org,orderRequest]);
+   await expect(qualify(finance)).rejects.toThrow("course_bag_treatment_payment_required");
+   await observeSource();
+   await expect(qualify(finance,orderRequest,bookingTx)).rejects.toThrow("course_bag_treatment_payment_required");
+   await expect(qualify(finance,orderRequest,sourceReceipt,randomUUID())).rejects.toThrow("course_bag_member_required");
+   await expect(qualify(finance,orderRequest,sourceReceipt,member,499)).rejects.toThrow("course_bag_checkout_invalid");
+   const paidReceipts=await Promise.all([finance,second].map(conn=>qualify(conn)));
+   expect(paidReceipts[0]).toBe(paidReceipts[1]);
+   await expect(qualify(finance,randomUUID())).rejects.toThrow("course_bag_treatment_already_linked");
+   expect(await evidence()).toBe("verified");
+   expect(await q(finance,"select total_minor::int value from transactions where id=$1",[paidReceipts[0]])).toBe(500);
+   expect(await q(finance,"select (pool_snapshot->0->'policy'->>'amount')::int value from special_activity_qualified_course_bag_orders where request_id=$1",[orderRequest])).toBe(1299);
+   await finance.query("update special_activity_booking_evidence set observed_at=now()-interval '4 minutes' where transaction_id=$1",[sourceReceipt]);
+   expect(await evidence()).toBe("pending");
+   expect(await qualify(finance)).toBe(paidReceipts[0]);
+   await booking.query("update transactions set status='VOIDED',voided_at=now() where id=$1",[sourceReceipt]);
+   await observeSource();
+   expect(await evidence()).toBe("review");
    expect(await status()).toEqual(saleState);
   });
  }finally{vi.unstubAllEnvs();server.close();}
