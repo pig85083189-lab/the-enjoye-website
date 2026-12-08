@@ -18,12 +18,14 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
   const [offer, setOffer] = useState<Offer | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [busy, setBusy] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const [notice, setNotice] = useState("");
   const [reason, setReason] = useState("");
   const sending = useRef(false);
   const retryId = useRef<string | null>(null);
+  const storageKey = "enjoye-top-up-bag:" + [organizationId, locationId, customerId].join(":");
   const terminal = order?.state === "settled" || order?.state === "cancelled";
-  const held = busy || Boolean(order && order.state !== "cancelled");
+  const held = busy || recovering || Boolean(order && order.state !== "cancelled");
   useEffect(() => {
     onHoldChange(held);
     return () => onHoldChange(false);
@@ -37,13 +39,30 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
       if (releaseClosed) return;
       try {
         const params = new URLSearchParams({ organizationId, locationId, customerId, planned: String(planned ?? "") });
-        const result = await fetch(endpoint + "?" + params.toString(), { cache: "no-store", signal: controller.signal });
-        if (!result.ok) throw new Error();
-        const current = await result.json() as { offer?: Offer; order?: Order; disabled?: boolean } | null;
+        let previousId: string | null = null;
+        try { previousId = sessionStorage.getItem(storageKey); } catch {}
+        if (previousId) {
+          params.set("orderId", previousId);
+          setRecovering(true);
+        }
+        const get = async () => {
+          const result = await fetch(endpoint + "?" + params.toString(), { cache: "no-store", signal: controller.signal });
+          if (!result.ok) throw new Error();
+          return await result.json() as { offer?: Offer; order?: Order; disabled?: boolean } | null;
+        };
+        let current = await get();
+        if (previousId && !current) {
+          params.delete("orderId");
+          current = await get();
+        }
         if (controller.signal.aborted) return;
+        setRecovering(false);
         releaseClosed = current?.disabled === true;
         setOffer(current?.offer ?? null);
-        if (current?.order) setOrder(current.order);
+        if (current?.order) {
+          setOrder(current.order);
+          try { sessionStorage.setItem(storageKey, current.order.id); } catch {}
+        }
       } catch {
         if (!controller.signal.aborted) setOffer(null);
       }
@@ -54,13 +73,14 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [organizationId, locationId, customerId, planned, busy, terminal]);
+  }, [organizationId, locationId, customerId, planned, busy, terminal, storageKey]);
 
   async function send(action: string, amount?: number) {
     if (sending.current) return;
     if (action === "open") retryId.current ??= crypto.randomUUID();
     const orderId = order?.id ?? retryId.current;
     if (!orderId) return;
+    try { sessionStorage.setItem(storageKey, orderId); } catch {}
     sending.current = true;
     setBusy(true);
     setNotice("");
@@ -77,6 +97,7 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
       if (!response.ok || result.id !== orderId) throw new Error(result.error ?? "交易待確認，請勿重複收款");
       if (result.state === "cancelled") {
         retryId.current = null;
+        try { sessionStorage.removeItem(storageKey); } catch {}
         setOrder(null);
       } else {
         setOrder(result);
@@ -89,7 +110,7 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
     }
   }
 
-  if (!offer && !order && !notice) return null;
+  if (!offer && !order && !notice && !recovering) return null;
   const bag = order?.state === "pending_bag";
   const principal = order?.state === "drawn";
   const amount = bag ? order.bagPrice : principal ? order.principal : null;
@@ -97,9 +118,10 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
   return (
     <section className="mt-4 space-y-2 rounded-2xl border border-[#EBDBB8] bg-[#FAF5ED] p-3 text-sm">
       <h3 className="font-semibold text-[#81152F]">儲值福袋</h3>
+      {recovering && !order && <p role="status">正在核對原福袋交易，請勿再次收款。</p>}
       {!order && offer && <>
         <p>{offer.title}・{offer.tier}・{formatTwd(offer.bagPrice)}</p>
-        <button type="button" className="font-semibold text-[#81152F]" disabled={busy} onClick={() => { void send("open"); }}>
+        <button type="button" className="font-semibold text-[#81152F]" disabled={busy || recovering} onClick={() => { void send("open"); }}>
           加購福袋
         </button>
       </>}

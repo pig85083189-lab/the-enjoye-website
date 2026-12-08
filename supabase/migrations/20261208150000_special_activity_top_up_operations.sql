@@ -22,7 +22,7 @@ returns jsonb language sql stable set search_path='' as $$
 $$;
 
 create function public.special_activity_top_up_staff_offer(
- p_org uuid,p_member uuid,p_location uuid,p_planned bigint
+ p_org uuid,p_member uuid,p_location uuid,p_planned bigint,p_order uuid default null
 ) returns jsonb language plpgsql security definer set search_path='' as $$
 declare o public.special_activity_current_top_up_orders%rowtype; offers jsonb;
 begin
@@ -30,9 +30,10 @@ begin
  select c.* into o from public.special_activity_current_top_up_orders c
   join public.special_activity_current_top_up_releases r on r.activity_id=c.activity_id and r.organization_id=c.organization_id
   where c.organization_id=p_org and c.customer_id=p_member and c.location_id=p_location
-    and c.state in ('pending_bag','bag_paid','drawn','review')
+    and (case when p_order is not null then c.id=p_order else c.state in ('pending_bag','bag_paid','drawn','review') end)
   order by (c.state='review') desc,c.id limit 1;
  if found then return jsonb_build_object('order',public.special_activity_top_up_order_response(o)); end if;
+ if p_order is not null then return null; end if;
  if p_planned is null or p_planned not between 1 and 100000000 then return null; end if;
  select jsonb_agg(jsonb_build_object('activityId',r.activity_id,'version',r.version,'title',a.title,'tier',tier->>'name','bagPrice',500))
  into offers from public.special_activity_current_top_up_releases r
@@ -138,11 +139,11 @@ end;
 $$;
 
 revoke all on function public.special_activity_top_up_order_response(public.special_activity_current_top_up_orders),
-  public.special_activity_top_up_staff_offer(uuid,uuid,uuid,bigint),
+  public.special_activity_top_up_staff_offer(uuid,uuid,uuid,bigint,uuid),
   public.special_activity_top_up_staff_action(uuid,uuid,uuid,text,text,uuid,uuid,integer,bigint,text,bigint,text),
   public.special_activity_top_up_member_order(uuid,uuid,uuid,uuid)
 from public,anon,authenticated,service_role;
-grant execute on function public.special_activity_top_up_staff_offer(uuid,uuid,uuid,bigint),
+grant execute on function public.special_activity_top_up_staff_offer(uuid,uuid,uuid,bigint,uuid),
   public.special_activity_top_up_staff_action(uuid,uuid,uuid,text,text,uuid,uuid,integer,bigint,text,bigint,text),
   public.special_activity_top_up_member_order(uuid,uuid,uuid,uuid) to service_role;
 commit;

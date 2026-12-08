@@ -375,7 +375,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
           method:"POST",headers:{origin,"content-type":"application/json"},
           body:JSON.stringify({...httpInput,action,orderId:httpOrder,...fields}),
         });
-        const httpOffer=()=>fetch(origin+"/top-up-bag?"+new URLSearchParams({...httpInput,planned:String(httpInput.planned)}));
+        const httpOffer=(orderId?:string)=>fetch(origin+"/top-up-bag?"+new URLSearchParams({...httpInput,planned:String(httpInput.planned),...(orderId?{orderId}:{})}));
         expect((await httpAction("open",{activityId:discountedActivity,version:1})).status).toBe(404);
         vi.stubEnv("SPECIAL_ACTIVITY_CURRENT_TOP_UP_OPERATIONS_ENABLED","1");
         expect(await (await httpOffer()).json()).toBeNull();
@@ -401,11 +401,12 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
         const principalAttestation={method:"CREDIT_CARD",amount:8800,manualPaymentConfirmed:true};
         const paid=await (await httpAction("principal",principalAttestation)).json();
         expect(paid).toMatchObject({state:"settled"});
+        expect(await (await httpOffer(httpOrder)).json()).toMatchObject({order:{id:httpOrder,state:"settled",principalReceipt:paid.principalReceipt}});
         expect((await (await httpAction("principal",principalAttestation)).json()).principalReceipt).toBe(paid.principalReceipt);
         expect(await memberRpc(foreignMember,null)).toMatchObject({id:httpOrder,state:"settled",principalReceipt:paid.principalReceipt});
         expect((await finance.query(`select
           has_function_privilege('authenticated','public.special_activity_top_up_member_order(uuid,uuid,uuid,uuid)','execute') as member,
-          has_function_privilege('anon','public.special_activity_top_up_staff_offer(uuid,uuid,uuid,bigint)','execute') as guest`)).rows[0])
+          has_function_privilege('anon','public.special_activity_top_up_staff_offer(uuid,uuid,uuid,bigint,uuid)','execute') as guest`)).rows[0])
           .toEqual({member:false,guest:false});
         vi.unstubAllEnvs();
         await finance.query(await migration("migrations/20261208140000_special_activity_oil_bag_settlement.sql"));

@@ -50,12 +50,14 @@ function enabled() {
 export async function GET(request: Request) {
   if (!enabled()) return reply({ disabled: true });
   const input = Object.fromEntries(new URL(request.url).searchParams);
+  const order = input.orderId;
+  if (order && !uuid.test(order)) return reply({ error: "無效的福袋交易編號" }, 400);
   const result = await scope(input);
   if (result instanceof Response) return result;
   const { db, actor: _actor, ...ids } = result;
   const planned = Number(input.planned);
   const { data, error } = await db.rpc("special_activity_top_up_staff_offer", {
-    ...ids, p_planned: validAmount(planned) ? planned : null,
+    ...ids, p_planned: validAmount(planned) ? planned : null, p_order: order || null,
   });
   if (error) return reply({ error: "目前無法查詢福袋交易" }, 503);
   return reply(data);
