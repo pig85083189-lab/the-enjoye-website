@@ -120,6 +120,10 @@ export async function settlePackageComponents(draftId:string,revision:string,inp
         p_checkout:plan.id,p_app:source.checkoutAppId,p_source:source.sourceCustomerKey,
         p_location:source.locationAppId,p_staff:actor.membership.userId,
       });
+      if(!debit.error&&debit.data?.state==="rejected"){
+        const released=await admin.rpc("special_activity_reject_treatment_checkout",{p_checkout:plan.id});
+        return released.error||released.data!==true?pending():reply({state:"rejected",message:"儲值金餘額不足，尚未扣款或扣除套票。"},409);
+      }
       if(debit.error||debit.data?.effect!=="booking-checkout:"+source.checkoutAppId)return pending();
       wallet=debit.data;
     }
