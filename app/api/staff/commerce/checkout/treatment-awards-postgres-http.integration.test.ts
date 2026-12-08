@@ -76,7 +76,7 @@ vi.mock("@/lib/commerce/course-bag-checkout-quote",async original=>{
   })};
 });
 
-it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package"])("recovers a mixed-tender Booking receipt against the real %s ledger",async(mode)=>{
+it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"])("recovers a mixed-tender Booking receipt against the real %s ledger",async(mode)=>{
   const server=createServer(async(req,res)=>{
     try{
       const body:Buffer[]=[];for await(const chunk of req)body.push(chunk);
@@ -127,7 +127,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package"])("recovers a mix
         await finance.query("insert into customer_wallet_identities(organization_id,booking_customer_id,wallet_customer_id,reason,confirmed_by_staff_id) values($1,$2,$3,'isolated verified member','staff-fixture')",[fOrg,bookingTwin,member]);
         await finance.query("insert into booking_source_customer_links(organization_id,source_customer_key,finance_booking_customer_id,status,evidence_kind) values($1,'fixture-booking-source',$2,'ACTIVE','CUSTOMER_PRESENT')",[fOrg,bookingTwin]);
         const wallet=(await finance.query("insert into stored_value_accounts(organization_id,customer_id) values($1,$2) returning id",[fOrg,member])).rows[0].id;
-        await finance.query("insert into stored_value_ledger_entries(organization_id,account_id,customer_id,type,amount_delta_minor,effect_key,created_by_staff_id) values($1,$2,$3,'TOP_UP',$4,'fixture-wallet-credit','staff-fixture')",[fOrg,wallet,member,mode==="package"?500:2500]);
+        await finance.query("insert into stored_value_ledger_entries(organization_id,account_id,customer_id,type,amount_delta_minor,effect_key,created_by_staff_id) values($1,$2,$3,'TOP_UP',$4,'fixture-wallet-credit','staff-fixture')",[fOrg,wallet,member,mode!=="award"?500:2500]);
         await finance.query("select set_config('request.jwt.claim.role','service_role',false)");
         await finance.query("insert into member_booking_finance_identity_links(organization_id,booking_organization_id,booking_customer_id,finance_customer_id) values($1,$2,$3,$4)",[fOrg,org,customer,member]);
         await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design,qualification_activated_at) values($1,$2,'fixture','published','{\"drawEnabled\":true}',now())",[activity,fOrg]);
@@ -144,7 +144,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package"])("recovers a mix
         ];
         ctx.current={...bookingFixture,finance,member,courses:{"course-a":courseA,"course-b":courseB}};
         const addonLine=(await booking.query("select id from checkout_items where app_id='addon'")).rows[0].id;
-        if(mode==="package"){
+        if(mode!=="award"){
           vi.stubEnv("BEAUTY_OS_PACKAGE_COMPONENTS_ENABLED","1");
           await finance.query(await migration("migrations/20261208213000_package_component_entitlements.sql"));
           await finance.query(await migration("migrations/20261208214000_package_component_wallet.sql"));
@@ -152,9 +152,14 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package"])("recovers a mix
           await finance.query("select set_config('request.jwt.claim.sub',(select auth_user_id::text from staff_auth_memberships limit 1),false)");
           const existingCourse=(await finance.query("select id from services where app_id='course-a'")).rows[0].id;
           const plan=randomUUID();
+          const anotherAddon=randomUUID();
+          await booking.query(`insert into checkout_items(organization_id,checkout_draft_id,app_id,type,reference_id,name_snapshot,unit_price_minor,quantity,line_subtotal_minor,discount_amount_minor,line_total_minor,sort_order)
+            select organization_id,checkout_draft_id,'another-addon','CUSTOM',$2,'Additional fixture addon',250,1,250,0,250,90
+            from checkout_items where checkout_draft_id=$1 and app_id='addon'`,[draft,"booking-addon:"+anotherAddon]);
           const items=[
             {kind:"SERVICE",id:existingCourse,reference:"course-a",name:"Main package",units:2},
             {kind:"CUSTOM",id:addon,reference:"booking-addon:"+addon,name:"Addon package",units:2},
+            {kind:"CUSTOM",id:anotherAddon,reference:"booking-addon:"+anotherAddon,name:"Second addon package",units:3},
           ];
           await finance.query("insert into package_definitions(id,organization_id,app_id,name,included_services,session_count,price_minor,component_plan) values($1,$2,'fixture-components','Component plan',$3,2,3600,$4)",
             [plan,fOrg,JSON.stringify([{serviceId:existingCourse,sessionsPerRedemption:1}]),JSON.stringify(items)]);
@@ -170,11 +175,12 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package"])("recovers a mix
           expect(quote.status).toBe(200);
           const data=await quote.json();
           const selected=data.lines.filter((line:any)=>line.rights.length);
-          expect(selected.length).toBe(2);
+          expect(selected.length).toBe(3);
           const total=data.lines.reduce((sum:number,line:any)=>sum+(line.rights.length?0:line.regular),0);
           const checkoutId=randomUUID();
           const input={checkoutId,confirmed:true,total,selections:selected.map((line:any)=>({lineId:line.id,entitlementId:line.rights[0].entitlement_id})),
-            payments:[{method:"STORED_VALUE",amount:1000},{method:"CASH",amount:total-1000}]};
+            payments:mode==="package-wallet"?[{method:"STORED_VALUE",amount:total}]
+              :[{method:"STORED_VALUE",amount:1000},{method:"CASH",amount:total-1000}]};
           expect(total).toBeGreaterThan(1000);
           const declinedId=randomUUID();
           const declined=await send("settle",{...input,checkoutId:declinedId});
@@ -200,9 +206,14 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package"])("recovers a mix
           expect((await send("settle",{...input,payments:[{method:"CASH",amount:total}]})).status).toBe(409);
           expect((await finance.query("select count(*)::int n from stored_value_ledger_entries where effect_key='booking-checkout:course-draft' and type='PAYMENT'")).rows[0].n).toBe(1);
           const history=(await finance.query("select * from package_component_history($1,$2)",[fOrg,member])).rows;
-          expect(history.length).toBe(2);
-          expect(history.map((row:any)=>[Number(row.remaining),row.uses.length])).toEqual([[1,1],[1,1]]);
-          expect(history[0].uses[0].receipt).toBe(history[1].uses[0].receipt);
+          expect(history.length).toBe(3);
+          expect(history.map((row:any)=>[row.name,Number(row.remaining),row.uses.length])).toEqual([
+            ["Addon package",1,1],["Second addon package",2,1],["Main package",1,1],
+          ]);
+          expect(new Set(history.map((row:any)=>row.uses[0].receipt)).size).toBe(1);
+          const tenders=(await booking.query("select method::text,amount_minor::int amount from transaction_payments order by app_id")).rows;
+          expect(tenders).toEqual(mode==="package-wallet"?[{method:"STORED_VALUE",amount:total}]
+            :[{method:"CASH",amount:total-1000},{method:"STORED_VALUE",amount:1000}]);
           await booking.query("update transactions set status='VOIDED',voided_at=now() where status='COMPLETED'");
           expect((await send("settle",input)).status).toBe(409);
           expect((await finance.query("select state from package_component_checkouts where id=$1",[checkoutId])).rows[0].state).toBe("review");
