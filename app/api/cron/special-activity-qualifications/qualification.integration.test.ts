@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -10,13 +11,15 @@ import { POST as packageCheckout } from "../../staff/packages/checkout-transacti
 import { POST as retail } from "../../staff/products/receipts/route";
 import { POST as redeem } from "../../staff/special-activities/prize-records/route";
 
-const clients=vi.hoisted(()=>({ booking:null as any,finance:null as any, role:"OWNER", actor:"" }));
+const clients=vi.hoisted(()=>({ booking:null as any,finance:null as any, role:"OWNER", actor:"", bookingUnavailable:false }));
 const org="62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const bookingOrg="f59c48df-68d1-4718-822c-f03e21aa5d9d";
 const courseBag="1f394965-143c-4c0d-a24c-74ba09ecd90b";
+const requireMemberFixture=()=>createRequire(import.meta.url)("../../../../scripts/free-bag-member-http-fixture.cjs");
 function adapter(db: any) {
  return { async rpc(name: string, body: Record<string,unknown>) {
   try {
+   if(name==="special_activity_booking_receipts"&&clients.bookingUnavailable) throw Error("isolated Booking outage");
    const params=Object.values(body).map((value,i)=>["p_receipts","p_items","p_payments"].includes(Object.keys(body)[i])?JSON.stringify(value):value);
    const named=Object.keys(body).map((key,i)=>key+"=>$"+(i+1)).join(",");
    if(name==="special_activity_package_award_quote"){
@@ -340,11 +343,56 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    expect(reviewed.status,await reviewed.clone().text()).toBe(200);
    expect((await reviewed.json()).stage).toBe("review");
    expect(await q(finance,"select refund_reason value from special_activity_package_review_receipts($1,$2,array['test-branch'],0) where id=$3",[org,member,paidPackage.receiptId])).toBe("測試審查");
-   await finance.query(await readFile("supabase/migrations/20261208143000_special_activity_course_bag_prerequisite.sql","utf8"));
+   for(const file of ["20261208140000_special_activity_oil_bag_settlement.sql","20261208143000_special_activity_course_bag_prerequisite.sql",
+     "20261208153000_special_activity_oil_bag_retail_rights.sql","20261208154000_special_activity_course_bag_package_rights.sql",
+     "20261208155000_special_activity_free_bag_member_operations.sql"])
+     await finance.query(await readFile("supabase/migrations/"+file,"utf8"));
+   const [oilEvent,oilProduct,oilBag,oilOrder]=Array.from({length:4},randomUUID);
+   for(const [sku,price] of [[oilProduct,1000],[oilBag,500]])
+     await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'oil fixture',$3,'TWD',true,false)",[sku,org,price]);
+   const oilPolicy={type:"percent_coupon",amount:20,uses:2,oilPurchaseLimit:3,items:[{kind:"product",id:oilProduct}]};
+   await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft) values($1,$2,'oil fixture','draft',$3)",
+     [oilEvent,org,{prizePool:[{...single(oilPolicy)[0],stock:2}]}]);
+   await finance.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,1,'manager',$2)",
+     [oilEvent,{runtimeVersion:2,validDays:30,checkoutActive:false,oilBag:{productId:oilBag,eligibleProducts:[oilProduct]}}]);
+   if (process.env.TEST_MEMBER_APP_ROOT) {
+     await finance.query("update special_activity_designs set status='published',published_design='{}'::jsonb where id=$1",[oilEvent]);
+     await finance.query("insert into special_activity_free_bag_releases values($1,1,$2,'oil',true)",[oilEvent,org]);
+   }
+   const oilItems=[{productId:oilProduct,quantity:1},{productId:oilBag,quantity:2}];
+   const sourceOil=await q(finance,"select special_activity_stage_oil_bag_checkout($1,$2,1,$3,$4,'staff-fixture',$5,$6,'CASH',2000) value",
+     [org,oilEvent,location,member,oilOrder,JSON.stringify(oilItems)]);
+   const oilRights=(await finance.query("select id from special_activity_oil_bag_units where request_id=$1 order by ordinal",[oilOrder])).rows.map((r:any)=>r.id);
+   expect(oilRights).toHaveLength(2);
+   for(const id of oilRights) await q(finance,"select special_activity_stage_draw_oil_bag($1,$2,$3) value",[org,member,id]);
+   const oilCart=(quantity:number,awardId?:string)=>[{productId:oilProduct,quantity,...(awardId?{awardId}:{})}];
+   const oilQuote=await post("/retail",{action:"quoteAwards",organizationId:"org-the-enjoye",customerId:member,items:oilCart(2)});
+   expect(oilQuote.status,await oilQuote.clone().text()).toBe(200);
+   expect((await oilQuote.json()).choices).toEqual(expect.arrayContaining(
+     oilRights.map((awardId:string)=>expect.objectContaining({awardId,saving:400}))));
+   const firstOil={action:"settle",organizationId:"org-the-enjoye",locationId:"test-branch",customerId:member,
+     method:"CASH",requestId:randomUUID(),paymentConfirmed:true,amountMinor:1600,items:oilCart(2,oilRights[0])};
+   const firstOilSale=await post("/retail",firstOil);
+   expect(firstOilSale.status,await firstOilSale.clone().text()).toBe(200);
+   expect((await post("/retail",firstOil)).status).toBe(200);
+   const checkOil=async(id:string)=>(await finance.query(`select units_used,
+      (select count(*)::int from special_activity_award_uses where draw_id=a.draw_id) uses
+      from special_activity_oil_bag_awards a where draw_id=$1`,[id])).rows[0];
+   expect(await checkOil(oilRights[0])).toEqual({units_used:2,uses:1});
+   expect(await checkOil(oilRights[1])).toEqual({units_used:0,uses:0});
+   expect((await post("/retail",{...firstOil,requestId:randomUUID()})).status).toBe(409);
+   const concurrentOil=await Promise.allSettled([finance,second].map(db=>q(db,
+     "select settle_standalone_product_award_checkout($1,$2,$3,'staff-fixture',$4,$5,800,$6) value",
+     [org,location,member,randomUUID(),JSON.stringify(oilCart(1,oilRights[0])),JSON.stringify([{method:"CASH",amount:800}])])));
+   expect(concurrentOil.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+   expect(await checkOil(oilRights[0])).toEqual({units_used:3,uses:2});
+   await finance.query("update transactions set status='VOIDED',voided_at=clock_timestamp(),voided_by='staff-fixture',void_reason='isolated oil refund' where id=$1",[sourceOil]);
+   expect((await post("/retail",{...firstOil,requestId:randomUUID(),items:oilCart(2,oilRights[1])})).status).toBe(409);
+   expect(await checkOil(oilRights[1])).toEqual({units_used:0,uses:0});
    const coursePromotion=randomUUID(), newBagSku=randomUUID(), sourceReceipt=randomUUID(), sourceTreatment=randomUUID();
    const coursePolicy={type:"fixed_price",amount:1299,items:[{kind:"service",id:course1}]};
    await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft) values($1,$2,'separate course promotion','draft',$3)",
-     [coursePromotion,org,{prizePool:[{...single(coursePolicy)[0],stock:2}]}]);
+     [coursePromotion,org,{prizePool:[{...single(coursePolicy)[0],stock:4}]}]);
    await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'separate course bag',500,'TWD',true,false)",[newBagSku,org]);
    await finance.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,1,'manager',$2)",
      [coursePromotion,{runtimeVersion:2,mode:"automatic",logic:"AND",validDays:30,checkoutActive:false,
@@ -353,9 +401,15 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    await booking.query("insert into transactions values($1,$2,$3,$4,'COMPLETED',clock_timestamp(),null,'TWD',1800)",
      [sourceReceipt,bookingOrg,bookingMember,sourceTreatment]);
    await booking.query("insert into transaction_items values($1,$2,'SERVICE','course-a')",[bookingOrg,sourceReceipt]);
+   expect(await q(finance,"select special_activity_free_bag_member_rights($1,$2,$3) value",[org,coursePromotion,member])).toBeNull();
+   expect(await q(finance,"select special_activity_free_bag_member_draw($1,$2,$3,$4) value",[org,coursePromotion,member,randomUUID()])).toBeNull();
+   if (process.env.TEST_MEMBER_APP_ROOT) {
+     await finance.query("update special_activity_designs set status='published',published_design='{}'::jsonb where id=$1",[coursePromotion]);
+     await finance.query("insert into special_activity_free_bag_releases values($1,1,$2,'course',true)",[coursePromotion,org]);
+   }
    const orderRequest=randomUUID();
-   const qualify=(db:any,request=orderRequest,source=sourceReceipt,who=member,received=500)=>q(db,
-     "select special_activity_stage_course_bag_checkout($1,$2,1,$3,$4,'staff-fixture',$5,$6,1,'CASH',$7) value",
+   const qualify=(db:any,request=orderRequest,source=sourceReceipt,who=member,received=1000)=>q(db,
+     "select special_activity_stage_course_bag_checkout($1,$2,1,$3,$4,'staff-fixture',$5,$6,2,'CASH',$7) value",
      [org,coursePromotion,location,who,request,source,received]);
    const observeSource=async()=>{
      const facts=await q(booking,"select special_activity_booking_receipts(null,array[$1::uuid]) value",[sourceReceipt]);
@@ -372,7 +426,70 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    expect(paidReceipts[0]).toBe(paidReceipts[1]);
    await expect(qualify(finance,randomUUID())).rejects.toThrow("course_bag_treatment_already_linked");
    expect(await evidence()).toBe("verified");
-   expect(await q(finance,"select total_minor::int value from transactions where id=$1",[paidReceipts[0]])).toBe(500);
+   expect(await q(finance,"select total_minor::int value from transactions where id=$1",[paidReceipts[0]])).toBe(1000);
+   const courseRights=(await finance.query("select id from special_activity_qualified_course_bag_units where request_id=$1 order by ordinal",[orderRequest])).rows.map((r:any)=>r.id);
+   expect(courseRights).toHaveLength(2);
+   const drawCourse=(db:any,unit:string,who=member)=>q(db,
+     "select special_activity_stage_draw_qualified_course_bag($1,$2,$3) value",[org,who,unit]);
+   await expect(drawCourse(finance,courseRights[0],randomUUID())).rejects.toThrow("course_bag_draw_unavailable");
+   const courseDraws=await Promise.all([finance,second].map(db=>drawCourse(db,courseRights[0])));
+   expect(courseDraws[0]).toEqual(courseDraws[1]);
+   if (process.env.TEST_MEMBER_APP_ROOT) {
+     const fixture=requireMemberFixture();
+     const subject="U"+"c".repeat(32);
+     await fixture.seedMember(finance,booking,org,member,subject);
+     expect(await q(finance,"select special_activity_free_bag_member_rights($1,$2,$3) value",[org,coursePromotion,member]))
+       .toMatchObject({remaining:1,nextUnitId:courseRights[1]});
+     const memberHttp=await fixture.serve(finance,booking);
+     try {
+       const payload={activityId:coursePromotion,requestId:randomUUID(),freeBagUnitId:courseRights[1]};
+       expect((await memberHttp.draw(payload,memberHttp.session(subject))).status).toBe(404);
+       vi.stubEnv("SPECIAL_ACTIVITY_FREE_BAG_OPERATIONS_ENABLED","1");
+       expect((await memberHttp.draw(payload)).status).toBe(401);
+       expect((await memberHttp.draw({...payload,activityId:oilEvent},memberHttp.session(subject))).status).toBe(404);
+       await finance.query("update special_activity_booking_evidence set observed_at=now()-interval '4 minutes' where transaction_id=$1",[sourceReceipt]);
+       const result=await memberHttp.draw(payload,memberHttp.session(subject));
+       expect(result.status,await result.clone().text()).toBe(200);
+       expect(await (await memberHttp.draw(payload,memberHttp.session(subject))).json()).toEqual(await result.json());
+       expect(await q(finance,"select special_activity_free_bag_member_rights($1,$2,$3) value",[org,coursePromotion,member]))
+         .toMatchObject({remaining:0,nextUnitId:null,records:expect.arrayContaining([expect.objectContaining({id:courseRights[1]})])});
+       const oilResult=await memberHttp.draw({activityId:oilEvent,requestId:randomUUID(),freeBagUnitId:oilRights[0]},memberHttp.session(subject));
+       expect(oilResult.status,await oilResult.clone().text()).toBe(200);
+       expect(await (await oilResult.json()).prize).toBeTruthy();
+     } finally {memberHttp.close();}
+   } else {
+     await drawCourse(finance,courseRights[1]);
+   }
+   for(const [app,service] of [["fixture-course-plan","course-a"],["fixture-other-course-plan","course-b"]])
+     await finance.query("insert into package_definitions(organization_id,app_id,name,included_services,session_count,price_minor,currency,is_active) values($1,$2,'course fixture',$3,2,3600,'TWD',true)",
+       [org,app,JSON.stringify([{serviceId:service,sessionsPerRedemption:1}])]);
+   const newCourseScope={...packageScope,packageDefinitionId:"fixture-course-plan"};
+   vi.stubEnv("SPECIAL_ACTIVITY_FREE_BAG_OPERATIONS_ENABLED","1");
+   await finance.query("update special_activity_booking_evidence set observed_at=now()-interval '4 minutes' where transaction_id=$1",[sourceReceipt]);
+   expect(await evidence()).toBe("pending");
+   const courseQuote=await post("/checkout-transaction",{...newCourseScope,action:"AWARD_QUOTE"});
+   expect(courseQuote.status,await courseQuote.clone().text()).toBe(200);
+   expect((await courseQuote.json()).choices).toContainEqual(expect.objectContaining({award_id:courseRights[0],amount:2598,original_amount:3600}));
+   const wrongCourseQuote=await post("/checkout-transaction",{...newCourseScope,packageDefinitionId:"fixture-other-course-plan",action:"AWARD_QUOTE"});
+   expect(wrongCourseQuote.status,await wrongCourseQuote.clone().text()).toBe(200);
+   expect((await wrongCourseQuote.json()).choices).toEqual([]);
+   const courseSale={...newCourseScope,action:"AWARD_SETTLE",requestId:randomUUID(),awardId:courseRights[0],
+     amountMinor:2598,paymentConfirmed:true,payments:[{method:"CASH",amount:600},{method:"CARD",amount:1998}]};
+   clients.bookingUnavailable=true;
+   expect((await post("/checkout-transaction",courseSale)).status).toBe(503);
+   expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1",[courseRights[0]])).toBe(0);
+   clients.bookingUnavailable=false;
+   const coursePaid=await post("/checkout-transaction",courseSale);
+   expect(coursePaid.status,await coursePaid.clone().text()).toBe(200);
+   const coursePackage=(await coursePaid.json()).bundle;
+   clients.bookingUnavailable=true;
+   expect((await (await post("/checkout-transaction",courseSale)).json()).bundle).toEqual(coursePackage);
+   clients.bookingUnavailable=false;
+   expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1 and transaction_id=$2",[courseRights[0],coursePackage.receiptId])).toBe(1);
+   expect(await q(finance,"select session_count_snapshot value from customer_packages where id=$1",[coursePackage.customerPackageDbId])).toBe(2);
+   expect((await post("/checkout-transaction",{...courseSale,requestId:randomUUID()})).status).toBe(409);
+   expect((await post("/checkout-transaction",{...reviewPayload,receiptId:coursePackage.receiptId})).status).toBe(200);
+   expect(await q(finance,"select review_required value from special_activity_draw_records where id=$1",[courseRights[0]])).toBe(true);
    expect(await q(finance,"select (pool_snapshot->0->'policy'->>'amount')::int value from special_activity_qualified_course_bag_orders where request_id=$1",[orderRequest])).toBe(1299);
    await finance.query("update special_activity_booking_evidence set observed_at=now()-interval '4 minutes' where transaction_id=$1",[sourceReceipt]);
    expect(await evidence()).toBe("pending");
@@ -380,6 +497,8 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    await booking.query("update transactions set status='VOIDED',voided_at=now() where id=$1",[sourceReceipt]);
    await observeSource();
    expect(await evidence()).toBe("review");
+   expect((await post("/checkout-transaction",{...courseSale,requestId:randomUUID(),awardId:courseRights[1]})).status).toBe(409);
+   expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1",[courseRights[1]])).toBe(0);
    expect(await status()).toEqual(saleState);
   });
  }finally{vi.unstubAllEnvs();server.close();}

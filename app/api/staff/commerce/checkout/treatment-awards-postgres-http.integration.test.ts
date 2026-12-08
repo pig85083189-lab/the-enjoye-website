@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -395,7 +396,31 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
         ).then((result:any)=>result.rows[0].value);
         expect(await memberRpc(member,httpOrder)).toBeNull();
         expect(await memberRpc(foreignMember,randomUUID())).toBeNull();
+        if (process.env.TEST_MEMBER_APP_ROOT) {
+          const [{serve}, subjects] = [createRequire(import.meta.url)("../../../../../scripts/free-bag-member-http-fixture.cjs"),
+            ["U"+"a".repeat(32),"U"+"b".repeat(32)]];
+          const [hash,otherHash]=subjects.map(subject=>createHash("sha256").update(subject).digest("hex"));
+          await finance.query("create table if not exists member_finance_binding_challenges(organization_id uuid,line_subject_hash text,status text,confirmed_at timestamptz,confirmed_customer_id uuid)");
+          await booking.query("create table if not exists member_contact_profiles(organization_id uuid,line_user_id_hash text,display_name text,contact_phone text)");
+          for (const [who,subjectHash] of [[foreignMember,hash],[member,otherHash]]) {
+            await finance.query("update member_line_customer_links set line_subject_hash=$2 where customer_id=$1",[who,subjectHash]);
+            await booking.query("insert into member_contact_profiles(organization_id,line_user_id_hash,display_name,contact_phone) values('f59c48df-68d1-4718-822c-f03e21aa5d9d',$1,'隔離 LINE 會員','0900000000')",[subjectHash]);
+          }
+          const memberHttp=await serve(finance,booking);
+          try {
+            const payload={activityId:discountedActivity,requestId:randomUUID(),topUpOrderId:httpOrder};
+            expect((await memberHttp.draw(payload)).status).toBe(401);
+            expect((await memberHttp.draw(payload,memberHttp.session(subjects[0])+"tampered")).status).toBe(401);
+            expect((await memberHttp.draw(payload,memberHttp.session(subjects[1]))).status).toBe(404);
+            const first=await memberHttp.draw(payload,memberHttp.session(subjects[0]));
+            expect(first.status,await first.clone().text()).toBe(200);
+            expect(await first.json()).toMatchObject({prize:"8 折",remaining:0});
+            expect(await (await memberHttp.draw(payload,memberHttp.session(subjects[0]))).json()).toMatchObject({prize:"8 折",remaining:0});
+            expect(await memberRpc(foreignMember,httpOrder)).toMatchObject({id:httpOrder,state:"drawn",principal:8800});
+          } finally { memberHttp.close(); }
+        } else {
         expect(await memberRpc(foreignMember,httpOrder)).toMatchObject({id:httpOrder,state:"drawn",principal:8800});
+        }
         expect(await (await httpOffer()).json()).toMatchObject({order:{id:httpOrder,principal:8800}});
         expect(await (await httpAction("unknown-principal")).json()).toMatchObject({unknown:"principal"});
         const principalAttestation={method:"CREDIT_CARD",amount:8800,manualPaymentConfirmed:true};
@@ -404,6 +429,12 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
         expect(await (await httpOffer(httpOrder)).json()).toMatchObject({order:{id:httpOrder,state:"settled",principalReceipt:paid.principalReceipt}});
         expect((await (await httpAction("principal",principalAttestation)).json()).principalReceipt).toBe(paid.principalReceipt);
         expect(await memberRpc(foreignMember,null)).toMatchObject({id:httpOrder,state:"settled",principalReceipt:paid.principalReceipt});
+        expect(await (await httpAction("review",{reason:"isolated recovery review"})).json()).toMatchObject({state:"review"});
+        expect(await (await httpOffer(httpOrder)).json()).toMatchObject({order:{
+          state:"review",bagReceipt:bagResult.bagReceipt,principalReceipt:paid.principalReceipt}});
+        expect((await finance.query(`select count(*)::int as completed,sum(total_minor)::int as total
+          from transactions where id=any($1::uuid[]) and status='COMPLETED'`,[[bagResult.bagReceipt,paid.principalReceipt]])).rows[0])
+          .toEqual({completed:2,total:9300});
         expect((await finance.query(`select
           has_function_privilege('authenticated','public.special_activity_top_up_member_order(uuid,uuid,uuid,uuid)','execute') as member,
           has_function_privilege('anon','public.special_activity_top_up_staff_offer(uuid,uuid,uuid,bigint,uuid)','execute') as guest`)).rows[0])

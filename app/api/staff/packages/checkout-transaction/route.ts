@@ -3,6 +3,7 @@ import { POST as runPackagePreflight } from "../checkout-preflight/route";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { getAuthenticatedStaffMembership, getServerStaffAuthUser } from "@/lib/staff-auth/server";
 import { idPattern } from "@/lib/special-activities/qualification";
+import { courseBookingCatalog } from "@/lib/course-cms/access";
 import { validatePackageSaleTenders } from "@/lib/commerce/package-sale-tender-validation";
 
 export const dynamic = "force-dynamic";
@@ -171,6 +172,32 @@ async function awardCheckout(request:Request, body:Record<string,unknown>, actio
   ]);
   if(member.error||plan.error||!member.data||!plan.data)return fail(409,"無法確認會員或套票方案");
   const scope={p_org:org.data.id,p_member:member.data.id};
+  if (process.env.SPECIAL_ACTIVITY_FREE_BAG_OPERATIONS_ENABLED === "1") {
+    const targets = await db.rpc("special_activity_course_bag_package_refresh_targets", {
+      ...scope, p_plan: plan.data.id,
+      p_draw: settle ? body.awardId : null,
+      p_request: settle ? body.requestId : null,
+    });
+    if (targets.error || !Array.isArray(targets.data) || !targets.data.every(isUuid)) {
+      return fail(503,"無法核對福袋的療程付款紀錄");
+    }
+    if (targets.data.length) {
+      const booking = courseBookingCatalog();
+      const checkedAt = new Date().toISOString();
+      const observations = booking && await booking.rpc("special_activity_booking_receipts", {
+        p_since: null, p_ids: targets.data,
+      });
+      if (!observations || observations.error || !Array.isArray(observations.data)) {
+        return fail(503,"療程付款紀錄待確認，請沿用原交易重試");
+      }
+      const saved = await db.rpc("special_activity_record_booking_evidence", {
+        p_org: scope.p_org, p_receipts: observations.data, p_checked_at: checkedAt,
+      });
+      if (saved.error || saved.data !== targets.data.length) {
+        return fail(503,"療程付款紀錄待確認，請沿用原交易重試");
+      }
+    }
+  }
   if(!settle){
     const results=await db.rpc("special_activity_package_award_quote",{...scope,p_package:plan.data.id});
     if(results.error||!Array.isArray(results.data))return fail(503,"無法讀取套票權益");
