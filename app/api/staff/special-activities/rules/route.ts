@@ -101,10 +101,11 @@ export async function POST(request: Request) {
       const kind=key==="oilBag"?"product":"service";
       const config=input[key];
       const bagId=config && typeof config==="object" && "productId" in config ? config.productId : null;
-      const bag=catalog.product?.find(item=>item.id===bagId && item.active===true && item.price===500);
+      const bag=catalog.product?.find(item=>item.id===bagId && item.price===500
+        && (item.active===true || (key==="courseBag" && item.reference==="special-activity-new-course-bag")));
       const condition=rule.conditions[0];
       if (!bag || bag.id==="5f915847-d724-44b9-b07e-06f94b1ef813" || rule.conditions.length!==1 || condition.kind!==kind) {
-        return reply({error:"請選擇獨立的在售 NT$500 福袋商品，並設定一項符合本福袋種類的資格條件。"},400);
+        return reply({error:"請選擇符合活動的 NT$500 福袋商品，並設定一項資格條件。"},400);
       }
       const ids=[condition.value,...(condition.alternatives??[]).map(item=>item.value)];
       if (ids.includes(bag.id) || ids.some(id=>!catalog[kind]?.some(option=>option.id===id && option.active===true))) {

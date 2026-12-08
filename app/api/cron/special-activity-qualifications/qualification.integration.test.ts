@@ -583,6 +583,12 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
      .rejects.toThrow("top_up_release_approval_stale");
 
    await finance.query(await readFile("supabase/migrations/20261208164000_special_activity_paid_bag_staff_checkout.sql","utf8"));
+   const dedicated=await q(finance,"select id value from products where app_id='special-activity-new-course-bag' and not is_active and not tracks_inventory and price_minor=500");
+   expect(dedicated).toBeTruthy();
+   const dedicatedDraft=await post("/rules",{action:"save",id:newCourse,version:1,configuration:{
+     ...paidDrafts[1][1],courseBag:{productId:dedicated},
+   }});
+   expect(dedicatedDraft.status,await dedicatedDraft.clone().text()).toBe(200);
    const paidOilEvent=randomUUID(), staffBag=randomUUID();
    await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'隔離福袋',500,'TWD',true,false)",[staffBag,org]);
    await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft,published_design) values($1,$2,'隔離新精油活動','published',$3,'{}')",

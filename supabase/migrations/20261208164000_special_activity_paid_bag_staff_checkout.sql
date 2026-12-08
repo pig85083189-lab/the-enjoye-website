@@ -1,5 +1,12 @@
 begin;
 
+-- Dedicated new-course SKU. Keep the historic bag and its stock separate.
+insert into public.products(organization_id,app_id,sku,name,price_minor,currency,is_active,tracks_inventory)
+select org.id,'special-activity-new-course-bag','COURSE-BAG-NEW','課程自由福袋（新活動專用）',500,'TWD',false,false
+from public.organizations org where org.app_id='org-the-enjoye'
+  and not exists(select from public.products sku where sku.organization_id=org.id and sku.app_id='special-activity-new-course-bag');
+
+
 create function public.special_activity_paid_bag_staff_options(p_org uuid)
 returns jsonb language sql stable security definer set search_path='' as $$
   select coalesce(jsonb_agg(jsonb_build_object('id',r.activity_id,'title',a.title,'kind',r.kind,
@@ -46,12 +53,15 @@ revoke all on public.special_activity_paid_bag_checkout_scopes from public,anon,
 create function public.special_activity_guard_paid_bag_receipt()
 returns trigger language plpgsql security definer set search_path='' as $$
 begin
-  if new.type='PRODUCT' and exists(
+  if new.type='PRODUCT' and (
+    exists(select from public.products sku where sku.id::text=new.reference_id and sku.organization_id=new.organization_id
+      and sku.app_id='special-activity-new-course-bag')
+    or exists(
     select from public.special_activity_free_bag_releases r
     join public.special_activity_qualification_versions v on v.activity_id=r.activity_id and v.version=r.version
     where r.organization_id=new.organization_id and
       coalesce(v.configuration->'oilBag'->>'productId',v.configuration->'courseBag'->>'productId')=new.reference_id
-  ) and not exists(
+  )) and not exists(
     select from public.special_activity_paid_bag_checkout_scopes permit
     join public.product_checkout_requests req on req.organization_id=permit.organization_id and req.request_id=permit.request_id
     where req.transaction_id=new.transaction_id and permit.organization_id=new.organization_id and permit.product_id::text=new.reference_id

@@ -230,9 +230,9 @@ export default function QualificationRules({ activity }: { activity: string }) {
               <select className={field} value={bag.productId} onChange={event=>{
                 const productId=event.target.value;
                 setDraft(previous=>({...previous,...(bagKind==="oil"?{oilBag:{productId,eligibleProducts:[]}}:{courseBag:{productId}})}));
-              }}><option value="">選擇在售福袋商品</option>
-                {(options.product??[]).filter(item=>item.active===true&&item.price===500&&item.id!=="5f915847-d724-44b9-b07e-06f94b1ef813")
-                  .map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+              }}><option value="">選擇福袋商品</option>
+                {(options.product??[]).filter(item=>item.price===500&&(item.active===true||(bagKind==="course"&&item.reference==="special-activity-new-course-bag"))&&item.id!=="5f915847-d724-44b9-b07e-06f94b1ef813")
+                  .map(item=><option key={item.id} value={item.id}>{item.name}{item.active===false?"（僅可設草稿）":""}</option>)}
               </select>
             </label>
             <p>上方只設定一項{bagKind==="oil"?"商品":"療程"}條件，可複選正式品項。草稿儲存不會開放販售或抽獎。</p>
