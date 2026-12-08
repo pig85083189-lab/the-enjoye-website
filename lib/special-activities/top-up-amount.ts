@@ -32,7 +32,7 @@ export type TopUpTierDraft = {
 };
 
 export type TierCatalog = {
-  products: { id: string; price?: number; active?: boolean }[];
+  products: { id: string; price?: number; active?: boolean; tracksInventory?: boolean }[];
   pools: { id: string; name: string }[];
 };
 

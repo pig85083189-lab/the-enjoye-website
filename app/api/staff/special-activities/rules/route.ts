@@ -91,11 +91,41 @@ export async function POST(request: Request) {
     }
     if(payload.action!=="save")return reply({error:"操作無效"},400);
     const input=payload.configuration as Record<string,unknown>;
+    const paidKinds = (["topUpTiers","oilBag","courseBag"] as const).filter(key => Object.hasOwn(input,key));
+    if (paidKinds.length > 1) return reply({error:"每個活動只能選擇一種福袋設定。"},400);
+    if (paidKinds.length && (payload.id===courseBagId || rule.mode!=="automatic")) {
+      return reply({error:"付費福袋請使用新活動與符合消費條件模式。"},400);
+    }
+    if (paidKinds[0] === "oilBag" || paidKinds[0] === "courseBag") {
+      const key=paidKinds[0];
+      const kind=key==="oilBag"?"product":"service";
+      const config=input[key];
+      const bagId=config && typeof config==="object" && "productId" in config ? config.productId : null;
+      const bag=catalog.product?.find(item=>item.id===bagId && item.active===true && item.price===500);
+      const condition=rule.conditions[0];
+      if (!bag || bag.id==="5f915847-d724-44b9-b07e-06f94b1ef813" || rule.conditions.length!==1 || condition.kind!==kind) {
+        return reply({error:"請選擇獨立的在售 NT$500 福袋商品，並設定一項符合本福袋種類的資格條件。"},400);
+      }
+      const ids=[condition.value,...(condition.alternatives??[]).map(item=>item.value)];
+      if (ids.includes(bag.id) || ids.some(id=>!catalog[kind]?.some(option=>option.id===id && option.active===true))) {
+        return reply({error:"資格品項須為啟用中的正式品項，福袋商品不能同時作為資格商品。"},400);
+      }
+      if (key==="oilBag") rule.oilBag={productId:bag.id,eligibleProducts:ids};
+      else rule.courseBag={productId:bag.id};
+      rule.checkoutActive=false;
+    }
     if (Object.hasOwn(input,"topUpTiers")) {
       if (payload.id===courseBagId || (rule.mode!=="automatic" && rule.mode!=="mixed"))
         return reply({error:"儲值福袋級距僅可設定於新的自動或混合發放活動。"},400);
       const checked=parseTopUpTiers(input.topUpTiers,{products:catalog.product??[],pools:await readTopUpPoolDrafts(db,payload.id)});
       if("error" in checked)return reply({error:checked.error},400);
+      if (rule.conditions.length!==1 || rule.conditions[0].kind!=="top_up") {
+        return reply({error:"儲值福袋只使用一項儲值金額條件，實際適用區間以各級距為準。"},400);
+      }
+      if (checked.tiers.some(tier=>tier.price!==500 || tier.perTransaction!==1 ||
+          !catalog.product?.some(item=>item.id===tier.productId && item.tracksInventory===false))) {
+        return reply({error:"儲值福袋須選擇在售、不追蹤商品庫存的 NT$500 商品，每筆限購一袋。"},400);
+      }
       rule.topUpTiers=checked.tiers;
       rule.checkoutActive=false;
     }

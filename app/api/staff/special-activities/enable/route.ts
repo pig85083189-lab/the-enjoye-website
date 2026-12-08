@@ -9,6 +9,10 @@ const org = "62bd49b6-a4c3-4da1-b53e-4746923685f1";
 const courseBag = "1f394965-143c-4c0d-a24c-74ba09ecd90b";
 const reply = (data: object, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
 
+function paidBag(config: unknown) {
+  return Boolean(config && typeof config==="object" && ["topUpTiers","oilBag","courseBag"].some(key=>Object.hasOwn(config,key)));
+}
+
 async function isManager() {
   const auth = await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});
   return auth.status === "ok" && auth.membership.isActive && ["OWNER", "MANAGER"].includes(auth.membership.role);
@@ -28,6 +32,11 @@ export async function GET(request: Request) {
   if (activity.error || rule.error) return reply({ error: "無法確認活動設定" }, 503);
   if (!activity.data) return reply({ error: "找不到活動" }, 404);
   const { updated_at, status, published_design, qualification_activated_at } = activity.data;
+  if (paidBag(rule.data?.configuration) || (Array.isArray(published_design?.prizePool) &&
+      published_design.prizePool.some((prize:{policy?:object})=>prize?.policy &&
+        ["topUpOnly","oilPurchaseLimit"].some(key=>Object.hasOwn(prize.policy!,key))))) {
+    return reply({ error:"付費福袋仍在開放前驗收，不能使用通用啟用流程。" },409);
+  }
   return reply({ updated_at, status, qualification_activated_at, rule: rule.data,
     title: published_design?.title, rules: published_design?.rules, pool: published_design?.prizePool ?? [] });
 }
@@ -44,6 +53,12 @@ export async function POST(request: Request) {
     if (x.id === courseBag) return reply({ error: "課程自由福袋使用原有發布流程" }, 403);
     const db = createBeautyOsFinanceClient();
     if (!db) return reply({ error: "資料庫無法使用" }, 503);
+    const saved=await db.rpc("special_activity_qualification_read",{p_org:org,p_activity:x.id});
+    if (saved.error) return reply({error:"無法確認活動設定"},503);
+    const config=saved.data?.configuration;
+    if (paidBag(config)) {
+      return reply({error:"付費福袋仍在開放前驗收，不能使用通用啟用流程。"},409);
+    }
     const transactionsReady=process.env.SPECIAL_ACTIVITY_TREATMENT_CHECKOUT_ENABLED==="true";
     if(transactionsReady){
       const booking=createServiceRoleClient();
@@ -57,7 +72,7 @@ export async function POST(request: Request) {
     if (result.error) return reply({ error: result.error.message === "award_policy_not_ready"
       ? "部分權益尚未連接正式付款或核銷，無法啟用。"
       : result.error.message === "paid_bag_checkout_not_ready"
-        ? "儲值福袋的加購及核銷尚未完成，級距僅可儲存為草稿。"
+        ? "付費福袋仍在開放前驗收，不能使用通用啟用流程。"
         : "啟用失敗，請重新確認活動版本、獎池及參加資格。" }, 409);
     return reply({ initialized: result.data });
   } catch {

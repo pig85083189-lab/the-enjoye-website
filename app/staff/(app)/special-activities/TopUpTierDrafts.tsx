@@ -32,7 +32,7 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
   const matches=tiers ? matchingTopUpTier(tiers,Number(sample)) : null;
   const validation=tiers ? parseTopUpTiers(tiers,{products,pools}) : null;
   function update(index:number,patch:Partial<TopUpTierDraft>) {
-    onChange(tiers?.map((tier,i)=>i===index?{...tier,...patch}:tier));
+    onChange(tiers?.map((tier,i)=>i===index?{...tier,...patch,perTransaction:1}:tier));
   }
   return <details className="space-y-3 rounded-xl border border-[#ebdbb8] bg-[#faf5ed] p-4">
     <summary className="cursor-pointer font-semibold text-[#81152f]" onClick={()=>{if(!pools.length&&!loading)void loadPools()}}>儲值福袋級距草稿</summary>
@@ -40,7 +40,7 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
       <input type="checkbox" checked={Boolean(tiers)} onChange={e=>onChange(e.target.checked?[newTier()]:undefined)}/>設定儲值福袋級距
     </label>
     {tiers&&<>
-      <p>級距草稿須綁定正式商品與獨立獎池草稿。交易與核銷串接完成前，此設定禁止正式啟用。</p>
+      <p>級距草稿須綁定正式商品與獨立獎池草稿。此設定只會儲存草稿。</p>
       <button type="button" className="underline" disabled={loading} onClick={()=>void loadPools()}>重新讀取獎池草稿</button>
       {notice&&<p role="status">{notice}</p>}
       {tiers.map((tier,index)=><fieldset key={index} className="grid gap-2 rounded-lg border border-[#ebdbb8] p-3 sm:grid-cols-2">
@@ -55,7 +55,7 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
           const item=products.find(p=>p.id===e.target.value);
           update(index,{productId:item?.id??"",price:item?.price??0});
         }}><option value="">選擇商品</option>
-          {products.filter(item=>item.active!==false&&item.price).map(item=>
+          {products.filter(item=>item.active===true&&item.price===500&&item.tracksInventory===false).map(item=>
             <option value={item.id} key={item.id}>{item.name}（NT$ {item.price}）</option>)}
         </select></label>
         <label>獨立獎池草稿<select className={field} value={tier.poolActivityId}
@@ -63,9 +63,8 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
           {tier.poolActivityId&&!pools.some(pool=>pool.id===tier.poolActivityId)&&<option value={tier.poolActivityId}>未讀取的獎池</option>}
           {pools.map(pool=><option key={pool.id} value={pool.id}>{pool.name}</option>)}
         </select></label>
-        <label>每筆儲值加購上限（留空不限）<input className={field} type="number" min={1} max={100}
-          value={tier.perTransaction??""} onChange={e=>update(index,{perTransaction:e.target.value?Number(e.target.value):null})}/></label>
-        <label>活動期間每位會員上限（留空不限）<input className={field} type="number" min={1} max={100}
+        <p>每筆符合級距的儲值交易限購一袋。</p>
+        <label>本級距每位會員上限（留空不限）<input className={field} type="number" min={1} max={100}
           value={tier.perMember??""} onChange={e=>update(index,{perMember:e.target.value?Number(e.target.value):null})}/></label>
         <button type="button" className="justify-self-start underline" disabled={tiers.length===1}
           onClick={()=>onChange(tiers.filter((_,i)=>i!==index))}>刪除此級距</button>

@@ -24,6 +24,9 @@ export default function QualificationRules({ activity }: { activity: string }) {
   const [sampleTopUp, setSampleTopUp] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const bagKind = draft.oilBag ? "oil" : draft.courseBag ? "course" : "";
+  const bag = draft.oilBag ?? draft.courseBag;
+  const paidBag = Boolean(bag || draft.topUpTiers);
   const needsRules = draft.mode === "automatic" || draft.mode === "mixed";
   const kinds: Kind[] = legacy ? ["product", "line_member", "package", "single_spend", "member", "manual"] : [...consumption, "member"];
 
@@ -55,7 +58,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
     const conditions = mode === "all_members" ? [{kind:"line_member" as const,value:""}]
       : mode === "manual" ? [{kind:"manual" as const,value:""}]
       : draft.conditions.filter(condition => kinds.includes(condition.kind) && condition.kind !== "manual");
-    setDraft({ ...draft, mode, ...((mode==="manual"||mode==="all_members")?{topUpTiers:undefined}:{}), conditions: conditions.length ? conditions : [{kind:"product",value:""}] });
+    setDraft({ ...draft, mode, ...((mode!=="automatic")?{topUpTiers:undefined,oilBag:undefined,courseBag:undefined}:{}), conditions: conditions.length ? conditions : [{kind:"product",value:""}] });
   }
 
   function limit(name: keyof typeof titles) {
@@ -145,7 +148,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
     </div>;
   }
 
-  const valid = draft.conditions.every(condition=>condition.kind!=="top_up"||parseTopUpAmount(condition)!==null) && draft.perGrant >= 1 && draft.activityCap <= 100 && draft.perGrant <= draft.dailyCap &&
+  const valid = (!bag || Boolean(bag.productId)) && draft.conditions.every(condition=>condition.kind!=="top_up"||parseTopUpAmount(condition)!==null) && draft.perGrant >= 1 && draft.activityCap <= 100 && draft.perGrant <= draft.dailyCap &&
     draft.dailyCap <= draft.monthlyCap && draft.monthlyCap <= draft.activityCap;
   return <section className="space-y-4 text-sm text-[#472931]">
     {version === null ? <button type="button" className={field + " sm:w-auto"} disabled={busy}
@@ -183,9 +186,36 @@ export default function QualificationRules({ activity }: { activity: string }) {
             </select></label>}
           </div>
         </fieldset>}
-        {needsRules&&!legacy&&<TopUpTierDrafts activity={activity} tiers={draft.topUpTiers} products={options.product??[]}
+        {draft.mode==="automatic"&&!legacy&&!draft.topUpTiers&&<fieldset className={card}>
+          <legend className={heading}>精油／課程自由福袋草稿</legend>
+          <label className="block">福袋種類
+            <select className={field} value={bagKind} onChange={event=>{
+              const kind=event.target.value;
+              setDraft(previous=>({...previous,oilBag:kind==="oil"?{productId:"",eligibleProducts:[]}:undefined,
+                courseBag:kind==="course"?{productId:""}:undefined,
+                conditions:kind?[{kind:kind==="oil"?"product":"service",value:""}]:previous.conditions}));
+            }}><option value="">不使用</option><option value="oil">精油自由福袋</option><option value="course">課程自由福袋</option></select>
+          </label>
+          {bag&&<>
+            <label className="block">加購福袋商品（NT$500）
+              <select className={field} value={bag.productId} onChange={event=>{
+                const productId=event.target.value;
+                setDraft(previous=>({...previous,...(bagKind==="oil"?{oilBag:{productId,eligibleProducts:[]}}:{courseBag:{productId}})}));
+              }}><option value="">選擇在售福袋商品</option>
+                {(options.product??[]).filter(item=>item.active===true&&item.price===500&&item.id!=="5f915847-d724-44b9-b07e-06f94b1ef813")
+                  .map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            </label>
+            <p>上方只設定一項{bagKind==="oil"?"商品":"療程"}條件，可複選正式品項。草稿儲存不會開放販售或抽獎。</p>
+          </>}
+        </fieldset>}
+        {draft.mode==="automatic"&&!legacy&&!bag&&<TopUpTierDrafts activity={activity} tiers={draft.topUpTiers} products={options.product??[]}
           onChange={value=>setDraft({...draft,topUpTiers:value})}/>}
-        <fieldset className={card}>
+        {paidBag?<fieldset className={card}>
+          <legend className={heading}>抽獎資格期限</legend>
+          {limit("validDays")}
+          <p>每袋以付款後的逐袋資格為準；不走通用資格贈送。</p>
+        </fieldset>:<fieldset className={card}>
           <legend className={heading}>贈送次數與上限</legend>
           <div className="grid gap-3 sm:grid-cols-2">{limit("perGrant")}{limit("activityCap")}</div>
           {needsRules&&<details>
@@ -194,9 +224,9 @@ export default function QualificationRules({ activity }: { activity: string }) {
             {legacy&&<label><input type="checkbox" checked={draft.checkoutActive===true}
               onChange={e=>setDraft({...draft,checkoutActive:e.target.checked})}/>啟用結帳自動核發</label>}
           </details>}
-        </fieldset>
-        {!legacy&&<p>儲存後，到活動總覽初始化獎池並正式啟用，才會開始核發資格。</p>}
-        {!valid&&<p>次數須依序為每次 ≤ 每日 ≤ 每月 ≤ 活動期間。</p>}
+        </fieldset>}
+        {!legacy&&<p>{paidBag?"這是付費福袋草稿，不使用通用獎池啟用。":"儲存後，到活動總覽初始化獎池並正式啟用，才會開始核發資格。"}</p>}
+        {!valid&&<p>{paidBag?"請確認福袋商品及資格條件。":"次數須依序為每次 ≤ 每日 ≤ 每月 ≤ 活動期間。"}</p>}
         <button type="button" disabled={!valid} className="min-h-11 rounded-lg bg-[#81152f] px-4 py-2 font-semibold text-white disabled:opacity-50"
           onClick={()=>void run("save")}>儲存資格設定</button>
       </fieldset>}

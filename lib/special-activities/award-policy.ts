@@ -11,6 +11,7 @@ export type AwardCatalog = Catalog & {addon?: {id:string;name:string;active?:boo
 export type AwardPolicy = {
   type: AwardType; amount: number; image: string; items: AwardItem[]; notes: string;
   expiry: "never" | "days" | "activity_end" | "date"; expiryDays: number; expiryDate: string;
+  topUpOnly?: true; oilPurchaseLimit?: number | null;
   uses: number; minimum: number; stackable: boolean; addons: boolean; transferable: boolean;
 };
 export type PrizeDraft = { name: string; weight: number; stock: number; policy?: AwardPolicy };
@@ -44,7 +45,13 @@ export function parseAwardPolicy(value: unknown, catalog: AwardCatalog, endsAt: 
       !Number.isFinite(Date.parse(expiryDate + "+08:00"))))) return null;
 
   const awardType = type as AwardType;
-  const eligibleKinds = itemKinds(awardType,addons);
+  const topUpOnly=x.topUpOnly===true;
+  const hasOilLimit=Object.hasOwn(x,"oilPurchaseLimit");
+  if (Object.hasOwn(x,"topUpOnly") && (!topUpOnly || awardType!=="percent_coupon" || amount===100 ||
+      uses!==1 || minimum!==0 || stackable || addons || expiry!=="never" || hasOilLimit)) return null;
+  if (hasOilLimit && (awardType!=="percent_coupon" || amount===100 || addons ||
+      !(x.oilPurchaseLimit===null || whole(x.oilPurchaseLimit,1,999999)))) return null;
+  const eligibleKinds = topUpOnly ? [] : hasOilLimit ? ["product"] : itemKinds(awardType,addons);
   const spending = eligibleKinds.length > 0;
   if (!whole(amount, typesWithAmount.includes(awardType) ? 1 : 0, awardType === "percent_coupon" ? 100 : 100000) ||
     (!typesWithAmount.includes(awardType) && amount !== 0) ||
@@ -62,5 +69,6 @@ export function parseAwardPolicy(value: unknown, catalog: AwardCatalog, endsAt: 
     validatedItems.push({ kind, id: match.id, name: match.name });
   }
   return { type: awardType, amount, image, items: validatedItems, notes: notes.trim(), expiry, expiryDays,
-    expiryDate, uses, minimum, stackable, addons, transferable };
+    expiryDate, uses, minimum, stackable, addons, transferable,
+    ...(topUpOnly&&{topUpOnly:true}),...(hasOilLimit&&{oilPurchaseLimit:x.oilPurchaseLimit as number|null}) };
 }

@@ -6,6 +6,8 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { GET } from "./route";
+import { newPolicy, parseAwardPolicy } from "@/lib/special-activities/award-policy";
+import { GET as readRules, POST as saveRules } from "../../staff/special-activities/rules/route";
 import { POST as confirm } from "../../staff/special-activities/enable/route";
 import { POST as packageCheckout } from "../../staff/packages/checkout-transaction/route";
 import { POST as retail } from "../../staff/products/receipts/route";
@@ -56,6 +58,14 @@ function adapter(db: any) {
 }
 vi.mock("@/lib/staff-auth/server",()=>({getServerStaffAuthUser:async()=>({id:clients.actor}),getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{role:clients.role,isActive:true,id:"owner",userId:clients.actor?"staff-fixture":"owner",authUserId:clients.actor, locationIds:["test-branch"]}})}));
 vi.mock("@/lib/course-cms/access",()=>({courseBookingCatalog:()=>adapter(clients.booking)}));
+vi.mock("@/lib/special-activities/qualification-catalog",()=>({
+ readQualificationCatalog:async()=>({
+   product:(await clients.finance.query("select id,name,app_id reference,is_active active,price_minor::int price,tracks_inventory as \"tracksInventory\" from products")).rows,
+   service:(await clients.booking.query("select id,app_id name,app_id reference,true active from services")).rows,
+ }),
+ readTopUpPoolDrafts:async()=> (await clients.finance.query("select id,title name from special_activity_designs where status='draft' and jsonb_array_length(coalesce(draft->'prizePool','[]'))>0")).rows,
+ readAwardAddons:async()=>[],
+}));
 vi.mock("@/lib/supabase/beauty-os-finance",()=>({createBeautyOsFinanceClient:()=>adapter(clients.finance)}));
 
 it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation, authentic HTTP reconciliation and atomic activity draws on isolated databases",async()=>{
@@ -66,7 +76,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    const request=new Request("http://"+req.headers.host+req.url,{
     headers:req.headers as Record<string,string>,method:req.method,body:req.method==="POST"?Buffer.concat(chunks).toString():undefined,
    });
-   const handler=req.url?.startsWith("/enable")?confirm:req.url?.startsWith("/redeem")?redeem:req.url?.startsWith("/retail")?retail:req.url?.startsWith("/checkout-transaction")?packageCheckout:GET;
+   const handler=req.url?.startsWith("/rules")?(req.method==="GET"?readRules:saveRules):req.url?.startsWith("/enable")?confirm:req.url?.startsWith("/redeem")?redeem:req.url?.startsWith("/retail")?retail:req.url?.startsWith("/checkout-transaction")?packageCheckout:GET;
    const result=await handler(request);
    res.writeHead(result.status,{"content-type":"application/json"});res.end(await result.text());
   }catch(error){res.writeHead(500);res.end(String(error));}
@@ -380,6 +390,51 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
       from special_activity_oil_bag_awards a where draw_id=$1`,[id])).rows[0];
    expect(await checkOil(oilRights[0])).toEqual({units_used:2,uses:1});
    expect(await checkOil(oilRights[1])).toEqual({units_used:0,uses:0});
+   await finance.query(await readFile("supabase/migrations/20261208110000_special_activity_top_up_amount.sql","utf8"));
+   await finance.query(await readFile("supabase/migrations/20261208160000_special_activity_paid_bag_setup_guard.sql","utf8"));
+   const [newOil,newCourse,newTopup,poolId]=Array.from({length:4},randomUUID);
+   for(const id of [newOil,newCourse,newTopup,poolId]) {
+     await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft) values($1,$2,'setup fixture','draft',$3)",[id,org,{prizePool:[{name:"折扣",stock:2,weight:1}]}]);
+   }
+   const common={mode:"automatic",logic:"AND",perGrant:1,dailyCap:2,monthlyCap:2,activityCap:2,validDays:30};
+   const topUpRule={...common,conditions:[{kind:"top_up",value:"500",amountMode:"minimum",maximum:null}],
+     topUpTiers:[{name:"基本",minimum:"500",maximum:null,price:500,productId:oilBag,poolActivityId:poolId,perTransaction:1,perMember:1}]};
+   const paidDrafts=[
+     [newOil,{...common,conditions:[{kind:"product",value:oilProduct}],oilBag:{productId:oilBag}}],
+     [newCourse,{...common,conditions:[{kind:"service",value:course1}],courseBag:{productId:oilBag}}],
+     [newTopup,topUpRule],
+   ] as const;
+   clients.role="STAFF";
+   expect((await post("/rules",{action:"save",id:newOil,version:0,configuration:paidDrafts[0][1]})).status).toBe(403);
+   clients.role="MANAGER";
+   expect((await post("/rules",{action:"save",id:newTopup,version:0,configuration:{
+     ...topUpRule,topUpTiers:[{...topUpRule.topUpTiers[0],perTransaction:2}],
+   }})).status).toBe(400);
+   expect((await post("/rules",{action:"save",id:newOil,version:0,configuration:{
+     ...paidDrafts[0][1],oilBag:{productId:oilProduct},
+   }})).status).toBe(400);
+   for(const [id,configuration] of paidDrafts) {
+     const saved=await post("/rules",{action:"save",id,version:0,configuration});
+     expect(saved.status,await saved.clone().text()).toBe(200);
+     const loaded=await fetch(origin+"/rules?activity="+id);
+     expect(loaded.status,await loaded.clone().text()).toBe(200);
+     expect((await loaded.json()).configuration).toMatchObject({checkoutActive:false,runtimeVersion:2});
+     expect((await post("/rules",{action:"save",id,version:0,configuration})).status).toBe(409);
+     const stamp=await q(finance,"select updated_at::text value from special_activity_designs where id=$1",[id]);
+     expect((await post("/enable",{id,updated_at:stamp,ruleVersion:1})).status).toBe(409);
+     await expect(finance.query("update special_activity_designs set qualification_activated_at=now() where id=$1",[id]))
+       .rejects.toThrow("paid_bag_checkout_not_ready");
+   }
+   expect(await q(finance,"select configuration->'oilBag' value from special_activity_qualification_versions where activity_id=$1",[newOil]))
+     .toMatchObject({productId:oilBag,eligibleProducts:[oilProduct]});
+   expect(await q(finance,"select configuration->'conditions'->0->>'reference' value from special_activity_qualification_versions where activity_id=$1",[newCourse]))
+     .toBe("course-a");
+   const topUpPolicy={...newPolicy,type:"percent_coupon",topUpOnly:true,amount:20};
+   expect(parseAwardPolicy(topUpPolicy,{},"")).toMatchObject({topUpOnly:true,amount:20,items:[]});
+   expect(parseAwardPolicy({...topUpPolicy,amount:100},{},"")).toBeNull();
+   const parsedOil=parseAwardPolicy({...newPolicy,...oilPolicy},{product:[{id:oilProduct,name:"隔離精油",active:true}]},"");
+   expect(parsedOil).toMatchObject({oilPurchaseLimit:3,uses:2});
+
    expect((await post("/retail",{...firstOil,requestId:randomUUID()})).status).toBe(409);
    const concurrentOil=await Promise.allSettled([finance,second].map(db=>q(db,
      "select settle_standalone_product_award_checkout($1,$2,$3,'staff-fixture',$4,$5,800,$6) value",
@@ -389,6 +444,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    await finance.query("update transactions set status='VOIDED',voided_at=clock_timestamp(),voided_by='staff-fixture',void_reason='isolated oil refund' where id=$1",[sourceOil]);
    expect((await post("/retail",{...firstOil,requestId:randomUUID(),items:oilCart(2,oilRights[1])})).status).toBe(409);
    expect(await checkOil(oilRights[1])).toEqual({units_used:0,uses:0});
+
    const coursePromotion=randomUUID(), newBagSku=randomUUID(), sourceReceipt=randomUUID(), sourceTreatment=randomUUID();
    const coursePolicy={type:"fixed_price",amount:1299,items:[{kind:"service",id:course1}]};
    await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft) values($1,$2,'separate course promotion','draft',$3)",
