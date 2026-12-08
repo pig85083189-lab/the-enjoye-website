@@ -127,7 +127,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package"])("recovers a mix
         await finance.query("insert into customer_wallet_identities(organization_id,booking_customer_id,wallet_customer_id,reason,confirmed_by_staff_id) values($1,$2,$3,'isolated verified member','staff-fixture')",[fOrg,bookingTwin,member]);
         await finance.query("insert into booking_source_customer_links(organization_id,source_customer_key,finance_booking_customer_id,status,evidence_kind) values($1,'fixture-booking-source',$2,'ACTIVE','CUSTOMER_PRESENT')",[fOrg,bookingTwin]);
         const wallet=(await finance.query("insert into stored_value_accounts(organization_id,customer_id) values($1,$2) returning id",[fOrg,member])).rows[0].id;
-        await finance.query("insert into stored_value_ledger_entries(organization_id,account_id,customer_id,type,amount_delta_minor,effect_key,created_by_staff_id) values($1,$2,$3,'TOP_UP',2500,'fixture-wallet-credit','staff-fixture')",[fOrg,wallet,member]);
+        await finance.query("insert into stored_value_ledger_entries(organization_id,account_id,customer_id,type,amount_delta_minor,effect_key,created_by_staff_id) values($1,$2,$3,'TOP_UP',$4,'fixture-wallet-credit','staff-fixture')",[fOrg,wallet,member,mode==="package"?500:2500]);
         await finance.query("select set_config('request.jwt.claim.role','service_role',false)");
         await finance.query("insert into member_booking_finance_identity_links(organization_id,booking_organization_id,booking_customer_id,finance_customer_id) values($1,$2,$3,$4)",[fOrg,org,customer,member]);
         await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design,qualification_activated_at) values($1,$2,'fixture','published','{\"drawEnabled\":true}',now())",[activity,fOrg]);
@@ -176,6 +176,14 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package"])("recovers a mix
           const input={checkoutId,confirmed:true,total,selections:selected.map((line:any)=>({lineId:line.id,entitlementId:line.rights[0].entitlement_id})),
             payments:[{method:"STORED_VALUE",amount:1000},{method:"CASH",amount:total-1000}]};
           expect(total).toBeGreaterThan(1000);
+          const declinedId=randomUUID();
+          const declined=await send("settle",{...input,checkoutId:declinedId});
+          expect(declined.status,await declined.clone().text()).toBe(409);
+          expect((await declined.json()).state).toBe("rejected");
+          expect((await finance.query("select state from package_component_checkouts where id=$1",[declinedId])).rows[0].state).toBe("rejected");
+          expect((await finance.query("select count(*)::int n from stored_value_ledger_entries where effect_key='booking-checkout:course-draft' and type='PAYMENT'")).rows[0].n).toBe(0);
+          expect((await booking.query("select count(*)::int n from transactions")).rows[0].n).toBe(0);
+          await finance.query("insert into stored_value_ledger_entries(organization_id,account_id,customer_id,type,amount_delta_minor,effect_key,created_by_staff_id) values($1,$2,$3,'TOP_UP',2000,'fixture-wallet-reload','staff-fixture')",[fOrg,wallet,member]);
           await booking.query("create function fixture_block_package_payment() returns trigger language plpgsql as $$begin raise exception 'fixture_payment_failed';end;$$; create trigger fixture_block_package_payment before insert on transactions for each row execute function fixture_block_package_payment()");
           expect((await send("settle",input)).status).toBe(503);
           expect((await booking.query("select count(*)::int n from transactions")).rows[0].n).toBe(0);
