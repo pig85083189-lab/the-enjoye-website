@@ -617,14 +617,20 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
        conditions:[{kind:"service",value:course1,reference:"course-a"}]}]);
    await finance.query("insert into special_activity_free_bag_releases values($1,1,$2,'course',true)",[staffCourseEvent,org]);
    await booking.query("alter table services add column name text, add column is_active boolean default true, add column price_minor integer default 1800, add column currency text default 'TWD'");
-   await booking.query("update services set name='不同課程' where app_id='course-a'");
+   await booking.query("update services set name='正式更名後的課程',price_minor=2070 where app_id='course-a'");
    await booking.query("insert into transactions values($1,$2,$3,$4,'COMPLETED',clock_timestamp(),null,'TWD',1800)",[staffCourseReceipt,bookingOrg,bookingMember,sourceTreatment]);
    await booking.query("insert into transaction_items values($1,$2,'SERVICE','course-a')",[bookingOrg,staffCourseReceipt]);
    const staffCoursePayload={...paidBagPayload,requestId:randomUUID(),amountMinor:500,items:[{productId:staffCourseSku,quantity:1}],
      paidBag:{activityId:staffCourseEvent,bookingReceiptId:staffCourseReceipt}};
    expect((await post("/retail",staffCoursePayload)).status).toBe(409);
    expect(await q(finance,"select count(*)::int value from special_activity_qualified_course_bag_orders where request_id=$1",[staffCoursePayload.requestId])).toBe(0);
-   await booking.query("update services set name='A' where app_id='course-a'");
+   await booking.query("update services set price_minor=1800 where app_id='course-a'");
+   await finance.query("update services set is_active=false where app_id='course-a'");
+   expect((await post("/retail",staffCoursePayload)).status).toBe(409);
+   await finance.query("update services set is_active=true where app_id='course-a'");
+   await booking.query("update services set app_id='svc-muw54el4-7omtyn' where id=$1",[course1]);
+   expect((await post("/retail",staffCoursePayload)).status).toBe(409);
+   await booking.query("update services set app_id='course-a' where id=$1",[course1]);
    clients.bookingUnavailable=true;
    expect((await post("/retail",staffCoursePayload)).status).toBe(503);
    clients.bookingUnavailable=false;
@@ -643,6 +649,13 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    const uuidQuoted=await post("/checkout-transaction",{...newCourseScope,action:"AWARD_QUOTE"});
    expect(uuidQuoted.status,await uuidQuoted.clone().text()).toBe(200);
    expect((await uuidQuoted.json()).choices).toContainEqual(expect.objectContaining({award_id:courseUnit,amount:2598}));
+   const renamedCourseSale={...courseSale,requestId:randomUUID(),awardId:courseUnit};
+   const renamedCoursePaid=await post("/checkout-transaction",renamedCourseSale);
+   expect(renamedCoursePaid.status,await renamedCoursePaid.clone().text()).toBe(200);
+   const renamedCoursePackage=(await renamedCoursePaid.json()).bundle;
+   expect((await (await post("/checkout-transaction",renamedCourseSale)).json()).bundle).toEqual(renamedCoursePackage);
+   expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1 and transaction_id=$2",
+     [courseUnit,renamedCoursePackage.receiptId])).toBe(1);
    const refundPaid={action:"requestPaidBagRefundReview",organizationId:"org-the-enjoye",
      transactionId:originalPaid.transactionId,amountMinor:1500,reason:"隔離退款待審"};
    clients.role="STAFF";

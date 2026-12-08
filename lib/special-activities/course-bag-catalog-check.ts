@@ -2,8 +2,12 @@ import { COURSE_BOOKING_ORG, courseBookingCatalog } from "@/lib/course-cms/acces
 import type { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 
 type Finance = NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>;
-type Service = { id:string; app_id:string|null; name:string; price_minor:number; is_active:boolean; currency:string };
-const normalize = (value:string) => value.normalize("NFKC").trim().replace(/\s+/g," ");
+type Service = { id:string; app_id:string|null; price_minor:number; is_active:boolean; currency:string };
+
+// Booking and eight historical package receipts give this identity different
+// meanings today. Keep it out of new bag sales until a replacement is confirmed.
+const unresolvedLegacyCourse = "07bce7ab-10fb-4295-88f2-435fc06a99d2";
+const unresolvedLegacyAppId = "svc-muw54el4-7omtyn";
 
 export async function checkPaidCourseBagCatalog(db:Finance,org:string,activity:string) {
   const booking=courseBookingCatalog();
@@ -15,10 +19,11 @@ export async function checkPaidCourseBagCatalog(db:Finance,org:string,activity:s
   if (!config?.courseBag || selection?.kind!=="service" || config.conditions.length!==1) return "mismatch";
 
   const ids:string[]=[selection.value,...(selection.alternatives??[]).map((item:{value:string})=>item.value)];
-  const fields="id,app_id,name,price_minor,is_active,currency";
+  const fields="id,app_id,price_minor,is_active,currency";
   const courses=await booking.from("services").select(fields).eq("organization_id",COURSE_BOOKING_ORG).in("id",ids);
   if (courses.error || !courses.data) return "unavailable";
   if (courses.data.length!==ids.length || courses.data.some(row=>!row.app_id || !row.is_active ||
+      row.id===unresolvedLegacyCourse || row.app_id===unresolvedLegacyAppId ||
       row.currency!=="TWD" || !Number.isSafeInteger(row.price_minor) || row.price_minor<=0)) return "mismatch";
 
   const [finance,plans]=await Promise.all([
@@ -32,8 +37,10 @@ export async function checkPaidCourseBagCatalog(db:Finance,org:string,activity:s
     const matches=finance.data!.filter(row=>row.app_id===course.app_id);
     if (matches.length!==1) return false;
     const canonical=matches[0];
-    if (!canonical.is_active || canonical.currency!=="TWD" || canonical.price_minor!==course.price_minor ||
-        normalize(canonical.name)!==normalize(course.name)) return false;
+    // Booking supplies the live course label. Finance receipts keep their
+    // snapshots, and a rename must not change the identity used to redeem.
+    if (canonical.id!==course.id || !canonical.is_active || canonical.currency!=="TWD" ||
+        canonical.price_minor!==course.price_minor) return false;
     return plans.data!.some(plan=>{
       const included=plan.included_services;
       return plan.session_count>0 && plan.price_minor>0 && Array.isArray(included) && included.length===1 &&

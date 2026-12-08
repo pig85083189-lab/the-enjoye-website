@@ -90,7 +90,7 @@ export async function withFinancePackageFixture(run) {
     await finance.query("insert into customers(id,organization_id,full_name,app_id) values($1,$2,'fixture','fixture-member')", [member, financeOrg]);
     await finance.query("insert into member_line_customer_links values($1,$2,$3,now())", [financeOrg, member, lineHash]);
     await finance.query("insert into member_booking_finance_identity_links values($1,$2,$3,$4,null)", [financeOrg,bookingOrg,bookingMember,member]);
-    await finance.query("insert into services(organization_id,name,app_id,service_type,duration_minutes,price_minor) values($1,'A','course-a','FACIAL',60,1800),($1,'B','course-b','FACIAL',60,2000)", [financeOrg]);
+    await finance.query("insert into services(id,organization_id,name,app_id,service_type,duration_minutes,price_minor) values($2,$1,'A','course-a','FACIAL',60,1800),($3,$1,'B','course-b','FACIAL',60,2000)", [financeOrg,course1,course2]);
     await finance.query("insert into transactions(id,organization_id,location_id,customer_id,app_id,transaction_number,status,subtotal_minor,discount_total_minor,total_minor,currency,created_by_staff_id,completed_at) values($1,$2,$3,$4,'bag-receipt','BAG-01','COMPLETED',500,0,500,'TWD','staff-fixture',now())", [award,financeOrg,location,member]);
     await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'bag','published','{}')", [activity,financeOrg]);
     await finance.query("insert into special_activity_prize_inventory(id,activity_id,name,weight,initial_stock,remaining) values($1,$2,'1140',1,1,0)", [prize,activity]);
