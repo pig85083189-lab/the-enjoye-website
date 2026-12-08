@@ -352,6 +352,47 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
         expect((await finance.query(
           "select has_function_privilege('service_role','public.special_activity_current_top_up_settle(uuid,uuid,text,text,bigint)','execute') allowed"
         )).rows[0].allowed).toBe(false);
+        await finance.query(await migration("migrations/20261208140000_special_activity_oil_bag_settlement.sql"));
+        const oilActivity=randomUUID(), oilId=randomUUID(), oilBagId=randomUUID(), altProduct=randomUUID();
+        const oilPrize={name:"指定精油折扣",weight:1,stock:3,policy:{type:"percent_coupon",amount:20,
+          uses:2,items:[{kind:"product",id:oilId}]}};
+        await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft) values($1,$2,'oil bag','draft',$3)",
+          [oilActivity,fOrg,{prizePool:[oilPrize]}]);
+        await finance.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,1,'manager',$2)",
+          [oilActivity,{...topUpConfig,checkoutActive:false,oilBag:{productId:oilBagId,eligibleProducts:[oilId]}}]);
+        for(const [id,price] of [[oilId,1000],[oilBagId,500],[altProduct,1000]])
+          await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'isolated oil checkout',$3,'TWD',true,false)",[id,fOrg,price]);
+        const oilRequest=randomUUID();
+        const oilCart=(quantity:number,productId=oilId)=>[{productId,quantity:1},{productId:oilBagId,quantity}];
+        const oilCheckout=(db:any,key=oilRequest,cart=oilCart(2),amount=2000)=>db.query(
+          "select special_activity_stage_oil_bag_checkout($1,$2,1,$3,$4,'staff-fixture',$5,$6,'CARD',$7) id",
+          [fOrg,oilActivity,fLocation,member,key,JSON.stringify(cart),amount]);
+        const oilUnits=async()=> (await finance.query("select id,ordinal,drawn_at,revoked_at,review_required from special_activity_oil_bag_units where request_id=$1 order by ordinal",[oilRequest])).rows;
+        await expect(oilCheckout(finance,oilRequest,oilCart(2,altProduct))).rejects.toThrow("oil_bag_requires_eligible_product_and_bag");
+        await expect(oilCheckout(finance,oilRequest,[{productId:oilId,quantity:1},{productId:altProduct,quantity:1}])).rejects.toThrow("oil_bag_requires_eligible_product_and_bag");
+        await expect(oilCheckout(finance,oilRequest,oilCart(2),1000)).rejects.toThrow("Retail price or availability changed");
+        expect(await oilUnits()).toEqual([]);
+        const oilReplay=await Promise.all([finance,second].map(db=>oilCheckout(db)));
+        const oilReceipt=oilReplay[0].rows[0].id;
+        expect(oilReplay[1].rows[0].id).toBe(oilReceipt);
+        expect(await oilUnits()).toHaveLength(2);
+        await expect(oilCheckout(finance,oilRequest,oilCart(1),1500)).rejects.toThrow("oil_bag_request_changed");
+        const oilFinal=await Promise.allSettled([finance,second].map(db=>oilCheckout(db,randomUUID(),oilCart(1),1500)));
+        expect(oilFinal.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+        expect(oilFinal.filter(result=>result.status==="rejected").map(result=>String(result.reason))).toEqual([expect.stringMatching(/oil_bag_sold_out/)]);
+        const units=await oilUnits();
+        const oilDraw=(db:any,unit:string,who=member)=>db.query(
+          "select special_activity_stage_draw_oil_bag($1,$2,$3) award",[fOrg,who,unit]);
+        await expect(oilDraw(finance,units[0].id,foreignMember)).rejects.toThrow("oil_bag_draw_unavailable");
+        expect((await Promise.all([finance,second].map(db=>oilDraw(db,units[0].id)))).map(result=>result.rows[0].award)).toEqual([oilPrize,oilPrize]);
+        await finance.query("update transactions set status='VOIDED',voided_at=now(),voided_by='staff-fixture',void_reason='oil refund fixture' where id=$1",[oilReceipt]);
+        const oilRefund=async()=> (await finance.query("select special_activity_stage_reconcile_oil_bag($1,$2) n",[fOrg,oilReceipt])).rows[0].n;
+        expect(await oilRefund()).toBe(1);
+        expect(await oilRefund()).toBe(0);
+        const reconciled=await oilUnits();
+        expect(reconciled[0]).toMatchObject({review_required:true,revoked_at:null});
+        expect(reconciled[1].revoked_at).not.toBeNull();
+        await expect(oilDraw(finance,units[1].id)).rejects.toThrow("oil_bag_draw_unavailable");
         expect(await status()).toEqual(sale);
       }});
     });
