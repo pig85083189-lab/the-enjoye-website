@@ -237,6 +237,57 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
         await finance.query("insert into stored_value_ledger_entries(organization_id,account_id,customer_id,type,amount_delta_minor,effect_key,created_by_staff_id,reverses_entry_id) values($1,$2,$3,'REVERSAL',-12000,$4,'staff-fixture',$5)",[fOrg,source.account_id,member,"reversal:"+randomUUID(),source.entry_id]);
         await finance.query("select special_activity_checkout_batch($1)",[fOrg]);
         expect(await events()).toEqual([{transaction_id:source.entry_id,state:"revoked"}]);
+        await finance.query(await migration("migrations/20261208123000_special_activity_top_up_bag_settlement.sql"));
+        await finance.query("update products set tracks_inventory=false where id=$1",[sku]);
+        const newRules={...topUpConfig,checkoutActive:false,
+          topUpTiers:[tier("A","6600","11999",poolA),{...tier("B","12000",null,poolB),perTransaction:null}]};
+        expect((await finance.query("select special_activity_qualification_save($1,$2,1,'manager',$3) value",
+          [fOrg,draftOnly,newRules])).rows[0].value).toBe(2);
+        const tx=(db:any,requestId:string,quantity:number,received:number,principal=12000,memberId=member)=>
+          db.query("select special_activity_stage_top_up_bag_payment($1,$2,2,$3,$4,'staff-fixture',$5,$6,$7,$8,'CREDIT_CARD') receipt",
+            [fOrg,draftOnly,fLocation,memberId,requestId,principal,quantity,received]);
+        const countPaid=async()=> (await finance.query("select count(*)::int n from special_activity_top_up_bag_units where state='paid'")).rows[0].n;
+        const balance = async()=> Number((await finance.query("select sum(amount_delta_minor) balance from stored_value_ledger_entries where account_id=$1",[wallet])).rows[0].balance);
+        const before=await balance();
+        const orderId=randomUUID();
+        await expect(tx(finance,orderId,2,12000)).rejects.toThrow("top_up_bag_invalid_total_or_quantity");
+        await expect(tx(finance,orderId,2,6000,5000)).rejects.toThrow("top_up_bag_tier_mismatch");
+        await expect(tx(finance,orderId,2,7600,6600)).rejects.toThrow("top_up_bag_invalid_total_or_quantity");
+        await expect(tx(finance,orderId,2,13000,12000,randomUUID())).rejects.toThrow("Customer not found");
+        // Make the retail leg fail after the top-up leg has run.
+        await finance.query("update products set tracks_inventory=true where id=$1",[sku]);
+        await expect(tx(finance,orderId,2,13000)).rejects.toThrow("Insufficient product stock");
+        expect(await balance()).toBe(before);
+        expect(await countPaid()).toBe(0);
+        await finance.query("update products set tracks_inventory=false where id=$1",[sku]);
+        const same=await Promise.all([finance,second].map(db=>tx(db,orderId,2,13000)));
+        const receipt=same[0].rows[0].receipt;
+        expect(same[1].rows[0].receipt).toBe(receipt);
+        expect(await balance()).toBe(before+12000);
+        expect(await countPaid()).toBe(2);
+        await expect(tx(finance,orderId,1,12500)).rejects.toThrow("top_up_bag_request_changed");
+        const recorded=(await finance.query(`select o.pool_activity_id,o.tier_snapshot->>'name' tier,t.total_minor,
+            (select sum(p.amount_minor) from transaction_payments p where p.transaction_id=t.id) paid
+          from special_activity_top_up_bag_orders o join transactions t on t.id=o.receipt_id
+          where o.request_id=$1`,[orderId])).rows[0];
+        expect(recorded).toMatchObject({pool_activity_id:poolB,tier:"B",total_minor:"1000",paid:"1000"});
+        const finalSlots=await Promise.allSettled([finance,second].map(db=>tx(db,randomUUID(),2,13000)));
+        expect(finalSlots.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+        expect(finalSlots.filter(result=>result.status==="rejected").map(result=>String(result.reason))).toEqual([expect.stringMatching(/top_up_bag_allocation_limit/)]);
+        expect(await countPaid()).toBe(4);
+        await finance.query("update transactions set status='VOIDED',voided_at=now(),voided_by='staff-fixture',void_reason='fixture refund' where id=$1",[receipt]);
+        const reconcile=async()=> (await finance.query("select special_activity_stage_reconcile_top_up_bag($1,$2) n",[fOrg,orderId])).rows[0].n;
+        expect(await reconcile()).toBe(2);
+        expect(await reconcile()).toBe(0);
+        expect(await countPaid()).toBe(2);
+        await finance.query("update special_activity_designs set draft=$2 where id=$1",[
+          poolB,{prizePool:[{name:"changed prize",weight:1,stock:10}]},
+        ]);
+        await expect(tx(finance,randomUUID(),1,12500)).rejects.toThrow("top_up_bag_pool_unavailable");
+        expect((await finance.query("select pool_snapshot from special_activity_top_up_bag_orders where request_id=$1",[orderId])).rows[0].pool_snapshot)
+          .toEqual(onePrize.prizePool);
+        expect((await finance.query(`select has_function_privilege('service_role',
+         'public.special_activity_stage_top_up_bag_payment(uuid,uuid,integer,uuid,uuid,text,uuid,bigint,integer,bigint,text)','execute') allowed`)).rows[0].allowed).toBe(false);
         expect(await status()).toEqual(sale);
       }});
     });
