@@ -22,7 +22,16 @@ begin
   select w.wallet_customer_id into wallet_member from public.customer_wallet_identities w
     where w.organization_id=c.organization_id and w.booking_customer_id=booking_member and w.status='ACTIVE' for update;
   if wallet_member is distinct from c.customer_id then raise exception 'package_component_wallet_scope'; end if;
-  result:=public.settle_booking_source_checkout('org-the-enjoye',p_source,p_app,p_location,amount,p_staff);
+  begin
+    result:=public.settle_booking_source_checkout('org-the-enjoye',p_source,p_app,p_location,amount,p_staff);
+  exception when raise_exception then
+    -- Only the authoritative insufficient-balance exception proves that the
+    -- debit did not occur. All uncertain results keep the original hold.
+    if sqlerrm<>'儲值金餘額不足' or exists(select from public.stored_value_ledger_entries
+      where organization_id=c.organization_id and effect_key=effect and type='PAYMENT') then raise; end if;
+    update public.package_component_checkouts set state='rejected' where id=p_checkout;
+    return jsonb_build_object('state','rejected');
+  end;
   if result->>'effectKey' is distinct from effect or not exists(select from public.stored_value_ledger_entries
     where organization_id=c.organization_id and customer_id=wallet_member and effect_key=effect
       and type='PAYMENT' and amount_delta_minor=-amount) then raise exception 'package_component_wallet_pending'; end if;
