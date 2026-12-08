@@ -23,6 +23,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
   const [search, setSearch] = useState<Record<string,string>>({});
   const [sampleTopUp, setSampleTopUp] = useState("");
   const [busy, setBusy] = useState(false);
+  const [approvalVersion, setApprovalVersion] = useState<{version:number;updated_at:string} | null>(null);
   const [notice, setNotice] = useState("");
   const bagKind = draft.oilBag ? "oil" : draft.courseBag ? "course" : "";
   const bag = draft.oilBag ?? draft.courseBag;
@@ -33,6 +34,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
   async function run(action: "load" | "save") {
     if (busy) return;
     setBusy(true);
+    setApprovalVersion(null);
     setNotice("");
     try {
       const response = action === "load" ? await fetch(url + "?activity=" + encodeURIComponent(activity), { cache: "no-store" })
@@ -52,6 +54,30 @@ export default function QualificationRules({ activity }: { activity: string }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function reviewTopUp() {
+    setBusy(true);
+    setNotice("");
+    try {
+      const endpoint="/api/staff/special-activities/enable";
+      const response = approvalVersion
+        ? await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({action:"approveTopUp",id:activity,ruleVersion:approvalVersion.version,updated_at:approvalVersion.updated_at})})
+        : await fetch(endpoint+"?"+new URLSearchParams({activity,approval:"topUp"}),{cache:"no-store"});
+      const data=await response.json();
+      if (!response.ok) throw Error(data.error || "核准未完成");
+      if (approvalVersion) {
+        setApprovalVersion(null);
+        setNotice("儲值福袋版本 "+data.version+" 已核准，販售維持關閉。");
+      } else {
+        if(data.version!==version) throw Error("資格版本已更新，請重新開啟資格設定。");
+        setApprovalVersion(data);
+      }
+    } catch (error) {
+      setApprovalVersion(null);
+      setNotice(error instanceof Error ? error.message : "核准未完成");
+    } finally {setBusy(false);}
   }
 
   function selectMode(mode: Rule["mode"]) {
@@ -229,6 +255,14 @@ export default function QualificationRules({ activity }: { activity: string }) {
         {!valid&&<p>{paidBag?"請確認福袋商品及資格條件。":"次數須依序為每次 ≤ 每日 ≤ 每月 ≤ 活動期間。"}</p>}
         <button type="button" disabled={!valid} className="min-h-11 rounded-lg bg-[#81152f] px-4 py-2 font-semibold text-white disabled:opacity-50"
           onClick={()=>void run("save")}>儲存資格設定</button>
+        {draft.topUpTiers&&<section className={card}>
+          <h3 className={heading}>儲值福袋發布核准</h3>
+          <p>請先儲存級距並發布活動展示與條款。核准使用雲端已儲存版本。</p>
+          {approvalVersion&&<p>確認已複核版本 {approvalVersion.version} 的商品、級距、折扣、獎池庫存與上限。核准後販售仍關閉。</p>}
+          <button type="button" className={field+" sm:w-auto"} onClick={()=>void reviewTopUp()}>
+            {approvalVersion?"確認核准版本":"核對發布版本"}
+          </button>
+        </section>}
       </fieldset>}
     {notice&&<p role="status" className="break-words rounded-lg bg-[#f4e5e9] p-3">{notice}</p>}
   </section>;

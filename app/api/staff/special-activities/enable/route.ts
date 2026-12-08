@@ -13,13 +13,13 @@ function paidBag(config: unknown) {
   return Boolean(config && typeof config==="object" && ["topUpTiers","oilBag","courseBag"].some(key=>Object.hasOwn(config,key)));
 }
 
-async function isManager() {
+async function manager() {
   const auth = await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});
-  return auth.status === "ok" && auth.membership.isActive && ["OWNER", "MANAGER"].includes(auth.membership.role);
+  return auth.status === "ok" && auth.membership.isActive && ["OWNER", "MANAGER"].includes(auth.membership.role) ? auth.membership : null;
 }
 
 export async function GET(request: Request) {
-  if (!await isManager()) return reply({ error: "無操作權限" }, 403);
+  if (!await manager()) return reply({ error: "無操作權限" }, 403);
   const id = new URL(request.url).searchParams.get("activity");
   if (!id || !idPattern.test(id) || id === courseBag) return reply({ error: "請選擇活動" }, 400);
   const db = createBeautyOsFinanceClient();
@@ -32,6 +32,12 @@ export async function GET(request: Request) {
   if (activity.error || rule.error) return reply({ error: "無法確認活動設定" }, 503);
   if (!activity.data) return reply({ error: "找不到活動" }, 404);
   const { updated_at, status, published_design, qualification_activated_at } = activity.data;
+  if (new URL(request.url).searchParams.get("approval")==="topUp") {
+    if (!rule.data?.configuration?.topUpTiers || status!=="published" || qualification_activated_at) {
+      return reply({error:"請先儲存儲值級距，並發布活動展示及條款。"},409);
+    }
+    return reply({updated_at,version:rule.data.version});
+  }
   if (paidBag(rule.data?.configuration) || (Array.isArray(published_design?.prizePool) &&
       published_design.prizePool.some((prize:{policy?:object})=>prize?.policy &&
         ["topUpOnly","oilPurchaseLimit"].some(key=>Object.hasOwn(prize.policy!,key))))) {
@@ -42,7 +48,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (request.headers.get("origin") !== new URL(request.url).origin || !await isManager()) return reply({ error: "無操作權限" }, 403);
+  const staff=await manager();
+  if (request.headers.get("origin") !== new URL(request.url).origin || !staff) return reply({ error: "無操作權限" }, 403);
   try {
     const raw = await request.text();
     if (raw.length > 1024) return reply({ error: "格式錯誤" }, 400);
@@ -56,6 +63,22 @@ export async function POST(request: Request) {
     const saved=await db.rpc("special_activity_qualification_read",{p_org:org,p_activity:x.id});
     if (saved.error) return reply({error:"無法確認活動設定"},503);
     const config=saved.data?.configuration;
+    if (x.action==="approveTopUp") {
+      if (!config?.topUpTiers || saved.data?.version!==x.ruleVersion) return reply({error:"請重新讀取最新儲值福袋草稿"},409);
+      const result=await db.rpc("special_activity_approve_top_up_release",{
+        p_org:org,p_activity:x.id,p_version:x.ruleVersion,p_updated_at:x.updated_at,p_actor:staff.userId,
+      });
+      const errors:Record<string,string>={
+        top_up_approval_invalid_tiers:"級距重疊、超出限制或未對應獨立獎池。",
+        top_up_approval_invalid_product:"請選擇有效的 NT$500 福袋商品，儲值福袋商品不可追蹤庫存。",
+        top_up_approval_invalid_pool:"每個獎池須含有效的儲值福袋折扣、權重與正庫存。",
+        top_up_approval_missing_terms:"請先發布活動名稱與條款。",
+        top_up_approval_new_version_required:"已核准版本內容有異動，請儲存新的資格版本後再核准。",
+      };
+      if (result.error) return reply({error:errors[result.error.message]??"版本已變動或無法核准，請重新核對活動。"},409);
+      return reply(result.data);
+    }
+    if (x.action!==undefined) return reply({error:"操作無效"},400);
     if (paidBag(config)) {
       return reply({error:"付費福袋仍在開放前驗收，不能使用通用啟用流程。"},409);
     }

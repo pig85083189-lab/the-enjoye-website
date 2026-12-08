@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, useEffect, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { formatTwd } from "@/lib/commerce/money";
@@ -18,6 +18,7 @@ type Receipt = {
   packageRefundReason?: string | null;
   activityPackageReview?: "available" | "review";
   canRecordPackageRefund?: boolean;
+  paidBagReview?: "available" | "review";
   retailBagRefundStage?: "reserved" | "review" | null;
   transaction_items: { id: string; name_snapshot: string; quantity: number; line_total_minor: number }[];
 };
@@ -25,8 +26,11 @@ type Sale = {
   action: "settle"; requestId: string; customerId: string; locationId: string;
   paymentConfirmed: true; method: keyof typeof methods; amountMinor: number;
   items: { productId: string; quantity: number; awardId?: string }[];
+  paidBag?: {activityId:string;bookingReceiptId?:string};
   payments?: {method: keyof typeof methods; amount: number}[];
 };
+
+type PaidBagOption = {id:string;title:string;kind:"oil"|"course";productId:string;price:number};
 
 type AwardChoice = { awardId: string; productId: string; name: string; saving: number };
 
@@ -51,6 +55,18 @@ export function ProductSalesPanel({
   organizationId: string; locationId: string; products: readonly Product[];
   canRefund: boolean; onStockChanged: () => void;
 }) {
+  const [paidOptions,setPaidOptions]=useState<PaidBagOption[]>([]);
+  const [paidActivity,setPaidActivity]=useState("");
+  const [bookingReceipt,setBookingReceipt]=useState("");
+  useEffect(()=>{
+    const controller=new AbortController();
+    fetch(path+"?"+new URLSearchParams({organizationId,paidBagOptions:"1"}),{cache:"no-store",signal:controller.signal})
+      .then(r=>r.ok?r.json():null)
+      .then(r=>{if(!controller.signal.aborted)setPaidOptions(Array.isArray(r?.options)?r.options:[]);})
+      .catch(()=>{if(!controller.signal.aborted)setPaidOptions([]);});
+    return ()=>controller.abort();
+  },[organizationId]);
+  const paidChoice=paidOptions.find(row=>row.id===paidActivity);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Member[]>([]);
   const [member, setMember] = useState<Member | null>(null);
@@ -80,7 +96,8 @@ export function ProductSalesPanel({
     setConfirmed(false);
   }
 
-  const active = products.filter(product => product.isActive && product.currency === "TWD");
+  const active = products.filter(product => product.isActive && product.currency === "TWD"
+    && (!paidOptions.some(option=>option.productId===product.id)||paidChoice?.productId===product.id));
   const lines = Object.entries(cart).map(([id, quantity]) => ({
     id, quantity, product: active.find(product => product.id === id),
   }));
@@ -90,6 +107,8 @@ export function ProductSalesPanel({
     sum + (awards[choice.productId] === choice.awardId ? choice.saving : 0), 0);
   const total = subtotal - saving;
   const splitMethod = saving > 0 && total > 1 ? secondMethod : "";
+  const validPaid = !paidChoice || (lines.some(line=>line.id===paidChoice.productId)
+    && (paidChoice.kind==="course" ? lines.length===1 && /^[0-9a-f-]{36}$/i.test(bookingReceipt.trim()) : lines.length>1));
   const validSplit = !splitMethod || (method !== splitMethod && Number.isInteger(firstAmount) && firstAmount > 0 && firstAmount < total);
 
   async function run(task: () => Promise<void>) {
@@ -139,10 +158,11 @@ export function ProductSalesPanel({
     if (!member || !locationId || running.current) return;
     let attempt = pending;
     if (!attempt) {
-      if (!confirmed || !validSplit || !lines.length || lines.some(line => !line.product)) return;
+      if (!confirmed || !validSplit || !validPaid || !lines.length || lines.some(line => !line.product)) return;
       attempt = {
         action: "settle", requestId: crypto.randomUUID(), customerId: member.id, locationId,
         paymentConfirmed: true, method, amountMinor: total,
+        ...(paidChoice&&{paidBag:{activityId:paidChoice.id,...(paidChoice.kind==="course"&&{bookingReceiptId:bookingReceipt.trim()})}}),
         ...(splitMethod && {payments:[{method,amount:firstAmount},{method:splitMethod,amount:total-firstAmount}]}),
         items: lines.map(line => ({ productId: line.id, quantity: line.quantity, ...(awards[line.id] && { awardId: awards[line.id] }) })),
       };
@@ -161,6 +181,8 @@ export function ProductSalesPanel({
         throw cause;
       }
       setPending(null);
+      setPaidActivity("");
+      setBookingReceipt("");
       setCart({});
       clearQuote();
       setSelection("");
@@ -175,6 +197,15 @@ export function ProductSalesPanel({
     event.preventDefault();
     if (!refund || !member || !reason.trim()) return;
     void run(async () => {
+      if (refund.paidBagReview === "available") {
+        await request({organizationId},{action:"requestPaidBagRefundReview",amountMinor:refund.total_minor,
+          transactionId:refund.id,reason:reason.trim()});
+        setRefund(null);
+        setReason("");
+        setNotice("已暫停此筆福袋抽獎及優惠使用，等待主管審查。");
+        await readHistory(member.id,page);
+        return;
+      }
       if (refund.activityPackageReview === "available") {
         const response = await fetch("/api/staff/packages/checkout-transaction",{
           method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
@@ -232,6 +263,25 @@ export function ProductSalesPanel({
         <form onSubmit={pay} className="space-y-3 rounded-xl border border-border p-3">
           <h3 className="font-semibold">商品單獨結帳</h3>
           <fieldset disabled={busy || Boolean(pending)} className="space-y-2">
+            {member.lineStatus==="verified" && paidOptions.length>0 && <section className="space-y-2 rounded-lg border border-border p-2">
+              <label>付費福袋活動
+                <select className={field} value={paidActivity} onChange={event=>{
+                  setPaidActivity(event.target.value);
+                  setBookingReceipt("");
+                  clearQuote();
+                }}><option value="">一般商品結帳</option>
+                  {paidOptions.map(row=><option key={row.id} value={row.id}>{row.title} · {formatTwd(row.price)}</option>)}
+                </select>
+              </label>
+              {paidChoice && <Button type="button" onClick={()=>{
+                setCart(previous=>({... (paidChoice.kind==="course"?{}:previous),[paidChoice.productId]:1}));
+                clearQuote();
+              }}>加入此活動福袋</Button>}
+              {paidChoice?.kind==="course"&&<label>已付款療程收據 UUID
+                <input className={field} value={bookingReceipt} onChange={event=>{setBookingReceipt(event.target.value);setConfirmed(false);}}/>
+              </label>}
+            </section>}
+
             <div className="flex flex-wrap items-end gap-2">
               <label className="min-w-40 flex-1 text-sm">選擇商品
                 <select className={field} value={selection} onChange={event => setSelection(event.target.value)}>
@@ -257,7 +307,7 @@ export function ProductSalesPanel({
                 clearQuote();
               }}>移除</Button>
             </div>)}
-            {member.lineStatus === "verified" && lines.length > 0 && <section className="space-y-2 rounded-lg border border-[#ebdbb8] bg-[#faf5ed] p-3">
+            {!paidChoice && member.lineStatus === "verified" && lines.length > 0 && <section className="space-y-2 rounded-lg border border-[#ebdbb8] bg-[#faf5ed] p-3">
               <Button type="button" variant="secondary" onClick={() => void run(async () => {
                 clearQuote();
                 const result = await request<{ choices: AwardChoice[] }>({ organizationId }, {
@@ -310,7 +360,7 @@ export function ProductSalesPanel({
               已確認會員 {memberLabel(member)}，實收 {formatTwd(total)}
             </label>
           </fieldset>
-          <Button type="submit" disabled={busy || !locationId || (!pending && (!confirmed || !validSplit || !lines.length))}>
+          <Button type="submit" disabled={busy || !locationId || (!pending && (!confirmed || !validSplit || !validPaid || !lines.length))}>
             {pending && !busy ? "用原交易編號重試" : "完成商品結帳"}
           </Button>
         </form>
@@ -320,15 +370,15 @@ export function ProductSalesPanel({
           {receipts?.length === 0 && <p className="text-sm text-secondary-text">查無商品購買紀錄。</p>}
           {receipts?.map(receipt => <article key={receipt.id} className="space-y-1 rounded-xl border border-border p-3 text-sm">
             <p>{receipt.transaction_number} · {receipt.packageRefundStage === "refunded" ? "已退款" :
-              (receipt.activityPackageReview === "review" || receipt.packageRefundStage === "review" || receipt.retailBagRefundStage === "review") ? "退款審查中" :
+              (receipt.paidBagReview === "review" || receipt.activityPackageReview === "review" || receipt.packageRefundStage === "review" || receipt.retailBagRefundStage === "review") ? "退款審查中" :
               (receipt.packageRefundStage === "reserved" || receipt.retailBagRefundStage === "reserved") ? "待登錄退款" :
               receipt.status === "VOIDED" ? "已作廢" : "已結帳"}</p>
             <time dateTime={receipt.completed_at}>{new Date(receipt.completed_at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</time>
             {receipt.transaction_items.map(line => <p key={line.id}>{line.name_snapshot} × {line.quantity} · {formatTwd(line.line_total_minor)}</p>)}
-            {canRefund && (receipt.activityPackageReview === "available" || receipt.standalone || receipt.retailBagRefundStage === null || (receipt.retailBagRefundStage === "reserved" && receipt.canRecordPackageRefund) || receipt.packageRefundStage === null || (receipt.packageRefundStage === "reserved" && receipt.canRecordPackageRefund)) && receipt.status === "COMPLETED" &&
+            {canRefund && (receipt.paidBagReview === "available" || receipt.activityPackageReview === "available" || receipt.standalone || receipt.retailBagRefundStage === null || (receipt.retailBagRefundStage === "reserved" && receipt.canRecordPackageRefund) || receipt.packageRefundStage === null || (receipt.packageRefundStage === "reserved" && receipt.canRecordPackageRefund)) && receipt.status === "COMPLETED" &&
               <Button type="button" variant="secondary" disabled={busy || Boolean(pending)} onClick={() => {
                 setRefund(receipt); setReason(receipt.packageRefundReason ?? "");
-              }}>{receipt.activityPackageReview === "available" ? "提交權益退款審查" : receipt.retailBagRefundStage === null ? "檢查福袋退款資格" : receipt.packageRefundStage === null ? "檢查套票退款資格" : "登錄整筆退款"}</Button>}
+              }}>{receipt.paidBagReview === "available" || receipt.activityPackageReview === "available" ? "提交權益退款審查" : receipt.retailBagRefundStage === null ? "檢查福袋退款資格" : receipt.packageRefundStage === null ? "檢查套票退款資格" : "登錄整筆退款"}</Button>}
             {receipt.packageRefundStage === "reserved" && !receipt.canRecordPackageRefund && <p>由原登記主管處理。</p>}
             {(receipt.packageRefundStage === "review" || receipt.activityPackageReview === "review") && <p>主管個案審查 · {receipt.packageRefundReason}</p>}
           </article>)}
@@ -338,13 +388,13 @@ export function ProductSalesPanel({
           </div>}
         </section>
         {refund && <form onSubmit={reverse} className="space-y-2 rounded-xl border border-border p-3 text-sm">
-          {refund.activityPackageReview === "available" ? <p>提交後會暫停此套票扣堂，等待主管查核原交易及使用紀錄。</p> : refund.retailBagRefundStage === null ? <p>先檢查福袋使用狀態。符合全額退款資格時，系統會暫停此筆抽獎。</p> : refund.packageRefundStage === null
+          {refund.paidBagReview === "available" ? <p>提交後會暫停此筆福袋抽獎及優惠，等待主管核對原交易。</p> : refund.activityPackageReview === "available" ? <p>提交後會暫停此套票扣堂，等待主管查核原交易及使用紀錄。</p> : refund.retailBagRefundStage === null ? <p>先檢查福袋使用狀態。符合全額退款資格時，系統會暫停此筆抽獎。</p> : refund.packageRefundStage === null
             ? <p>先檢查 {refund.transaction_number} 的使用紀錄。符合全額退款資格時，系統會暫停扣堂。</p>
             : <p>請確認 {refund.transaction_number} 已依原收款方式退回 {formatTwd(refund.total_minor)}，再登錄{refund.packageRefundStage === "reserved" ? "撤銷套票" : "回補"}。</p>}
           <label className="block">退款原因<input required className={field} maxLength={500} value={reason}
             onChange={event => setReason(event.target.value)}/></label>
           <div className="flex gap-2">
-            <Button type="submit" disabled={busy || !reason.trim()}>{refund.activityPackageReview === "available" ? "確認進入退款審查" : refund.retailBagRefundStage === null || refund.packageRefundStage === null ? "檢查並保留退款" : refund.packageRefundStage === "reserved" ? "確認已退款並撤銷套票" : "確認已退款並回補"}</Button>
+            <Button type="submit" disabled={busy || !reason.trim()}>{refund.paidBagReview === "available" || refund.activityPackageReview === "available" ? "確認進入退款審查" : refund.retailBagRefundStage === null || refund.packageRefundStage === null ? "檢查並保留退款" : refund.packageRefundStage === "reserved" ? "確認已退款並撤銷套票" : "確認已退款並回補"}</Button>
             <Button type="button" variant="secondary" disabled={busy} onClick={() => setRefund(null)}>返回</Button>
           </div>
         </form>}

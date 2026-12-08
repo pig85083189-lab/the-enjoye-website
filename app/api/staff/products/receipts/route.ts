@@ -1,4 +1,6 @@
 import { decideVerifiedLineSubject, type VerifiedLineBinding } from "@/lib/commerce/line-verified-booking-source";
+import { checkPaidCourseBagCatalog } from "@/lib/special-activities/course-bag-catalog-check";
+import { courseBookingCatalog } from "@/lib/course-cms/access";
 import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { idPattern } from "@/lib/special-activities/qualification";
@@ -50,6 +52,16 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const scope = await authorize(params.get("organizationId"));
   if (scope instanceof Response) return scope;
+  if (params.get("paidBagOptions")==="1") {
+    if (process.env.SPECIAL_ACTIVITY_FREE_BAG_OPERATIONS_ENABLED!=="1") return reply({options:[]});
+    const result=await scope.db.rpc("special_activity_paid_bag_staff_options",{p_org:scope.organization});
+    if (result.error || !Array.isArray(result.data)) return reject("暫時無法讀取福袋商品",503);
+    const options=await Promise.all(result.data.map(async option=>{
+      if (option.kind!=="course") return option;
+      return await checkPaidCourseBagCatalog(scope.db,scope.organization,option.id)==="verified"?option:null;
+    }));
+    return reply({options:options.filter(Boolean)});
+  }
   if (params.has("memberQuery")) {
     const name = (params.get("memberQuery") ?? "").trim();
     if (!/^[\p{L}\p{N} .·・'+-]{2,60}$/u.test(name)) return reject("請輸入至少兩個姓名或電話字元", 400);
@@ -75,6 +87,14 @@ export async function GET(request: Request) {
   if (params.get("includeBagPackages") !== "1" || !["OWNER", "MANAGER"].includes(scope.staff.role)) {
     return reply({ receipts, hasMore: records.data.length === 26 });
   }
+  const liveBagReview=receipts.length?await scope.db.rpc("special_activity_paid_bag_refund_status",{
+    p_org:scope.organization,p_receipts:receipts.map(row=>row.id),
+  }):null;
+  if (liveBagReview?.error) return reject("福袋退款狀態待確認，請勿退款",503);
+  receipts=receipts.map(row=>{
+    const paid=Array.isArray(liveBagReview?.data)?liveBagReview.data.find(entry=>entry.receipt_id===row.id):null;
+    return paid?{...row,standalone:false,paidBagReview:paid.stage}:row;
+  });
   const bagReceipts = receipts.filter(row => row.transaction_items.some(
     line => line.reference_id === "5f915847-d724-44b9-b07e-06f94b1ef813"));
   if (bagReceipts.length) {
@@ -129,6 +149,16 @@ export async function POST(request: Request) {
     return reject("請核對交易金額", 400);
   }
 
+  if (body.action==="requestPaidBagRefundReview") {
+    if (!["OWNER","MANAGER"].includes(staff.role)) return reject("沒有福袋退款審查權限",403);
+    if (!isId(body.transactionId) || typeof body.reason!=="string" || !body.reason.trim() || body.reason.length>500) {
+      return reject("請核對福袋交易及退款原因",400);
+    }
+    const result=await db.rpc("special_activity_request_paid_bag_refund_review",{
+      p_org:organization,p_receipt:body.transactionId,p_locations:staff.locationIds,p_actor:staff.userId,p_reason:body.reason,
+    });
+    return result.error || result.data!==true?reject("無法提交此筆福袋退款審查",409):reply({stage:"review"});
+  }
   if (body.action === "preparePackageRefund" || body.action === "confirmPackageRefund") {
     if (!["OWNER", "MANAGER"].includes(staff.role)) return reject("沒有福袋套票退款權限", 403);
     const confirm = body.action === "confirmPackageRefund";
@@ -197,9 +227,52 @@ export async function POST(request: Request) {
     .eq("app_id", body.locationId).eq("is_active", true).maybeSingle();
   if (location.error || !location.data) return reject("無法確認正式分店", 409);
 
+  const locationId=location.data.id;
   if (includesCourseBag && (items.length !== 1 || includesAward)) return reject("課程自由福袋請單獨結帳", 400);
   const args = { p_org: organization, p_location: location.data.id, p_customer: body.customerId,
     p_actor: staff.userId, p_request: body.requestId, p_items: items, p_received_minor: amount };
+  if (body.paidBag !== undefined) {
+    if (process.env.SPECIAL_ACTIVITY_FREE_BAG_OPERATIONS_ENABLED!=="1") return reject("新福袋尚未開放販售",409);
+    const selection=body.paidBag;
+    if (!selection || typeof selection!=="object" || !("activityId" in selection) || !isId(selection.activityId)
+      || includesCourseBag || includesAward || body.payments!==undefined
+      || (staff.role!=="OWNER" && !staff.locationIds.includes(body.locationId as string))) {
+      return reject("請核對福袋商品、收款及分店權限",400);
+    }
+    const bookingReceipt="bookingReceiptId" in selection?selection.bookingReceiptId:null;
+    if (bookingReceipt!==null && !isId(bookingReceipt)) return reject("請核對預約收據編號",400);
+    if (bookingReceipt) {
+      const existing=await db.rpc("special_activity_paid_course_bag_has_receipt",{
+        p_org:organization,p_activity:selection.activityId,p_member:body.customerId,p_request:body.requestId,
+      });
+      if (existing.error) return reject("原福袋收據待確認",503);
+      if (existing.data!==true) {
+        const match=await checkPaidCourseBagCatalog(db,organization,selection.activityId);
+        if (match!=="verified") return reject("療程及套票的正式資料尚未核對一致，請勿收款",match==="mismatch"?409:503);
+      }
+    }
+    const settle=()=>db.rpc("special_activity_staff_paid_bag_checkout",{
+      p_org:organization,p_activity:selection.activityId,p_location:locationId,p_member:body.customerId,
+      p_actor:staff.userId,p_request:body.requestId,p_items:items,p_booking_receipt:bookingReceipt,
+      p_method:body.method,p_received:amount,
+    });
+    let result=await settle();
+    // A completed retry is answered directly by Finance. Only a new
+    // course checkout with missing evidence makes a call to Booking.
+    if (bookingReceipt && result.error?.message==="course_bag_treatment_payment_required") {
+      const booking=courseBookingCatalog();
+      const checkedAt=new Date().toISOString();
+      const evidence=booking && await booking.rpc("special_activity_booking_receipts",{p_since:null,p_ids:[bookingReceipt]});
+      if (!evidence || evidence.error || !Array.isArray(evidence.data) || evidence.data.length!==1) {
+        return reject("療程收據待確認，請保留原交易編號",503);
+      }
+      const saved=await db.rpc("special_activity_record_booking_evidence",{p_org:organization,p_receipts:evidence.data,p_checked_at:checkedAt});
+      if (saved.error || saved.data!==1) return reject("療程收據待確認，請保留原交易編號",503);
+      result=await settle();
+    }
+    if (result.error) return reject("福袋交易未確認，請查核原收據，勿再次收款",409);
+    return reply({transactionId:result.data});
+  }
   if (body.payments !== undefined && !includesAward) return reject("一般商品收款請使用原流程", 400);
   const payments = body.payments ?? (amount > 0 ? [{ method: body.method, amount }] : []);
   const settlement = includesAward

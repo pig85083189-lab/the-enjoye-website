@@ -42,7 +42,7 @@ function adapter(db: any) {
    async function query(){
      const clauses=filters.map(([key,_,op],i)=>identifier(key)+(op==="in"?"=any($":"=$")+(i+1)+(op==="in"?")":""));
      const rows=(await db.query("select "+columns+" from "+table+(clauses.length?" where "+clauses.join(" and "):"")+" limit "+limit,filters.map(([,value])=>value))).rows;
-     return rows.map((row:Record<string,unknown>)=>table==="package_definitions"&&row.price_minor!==undefined
+     return rows.map((row:Record<string,unknown>)=>["package_definitions","services"].includes(table)&&row.price_minor!==undefined
        ? {...row,price_minor:Number(row.price_minor)} : row);
    }
    const builder = {
@@ -57,7 +57,7 @@ function adapter(db: any) {
  }};
 }
 vi.mock("@/lib/staff-auth/server",()=>({getServerStaffAuthUser:async()=>({id:clients.actor}),getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{role:clients.role,isActive:true,id:"owner",userId:clients.actor?"staff-fixture":"owner",authUserId:clients.actor, locationIds:["test-branch"]}})}));
-vi.mock("@/lib/course-cms/access",()=>({courseBookingCatalog:()=>adapter(clients.booking)}));
+vi.mock("@/lib/course-cms/access",()=>({COURSE_BOOKING_ORG:"f59c48df-68d1-4718-822c-f03e21aa5d9d",courseBookingCatalog:()=>adapter(clients.booking)}));
 vi.mock("@/lib/special-activities/qualification-catalog",()=>({
  readQualificationCatalog:async()=>({
    product:(await clients.finance.query("select id,name,app_id reference,is_active active,price_minor::int price,tracks_inventory as \"tracksInventory\" from products")).rows,
@@ -555,6 +555,93 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    expect(await evidence()).toBe("review");
    expect((await post("/checkout-transaction",{...courseSale,requestId:randomUUID(),awardId:courseRights[1]})).status).toBe(409);
    expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1",[courseRights[1]])).toBe(0);
+   for(const path of ["20261208133000_special_activity_current_top_up_checkout.sql","20261208150000_special_activity_top_up_operations.sql"]) await finance.query(await readFile("supabase/migrations/"+path,"utf8"));
+   await finance.query(await readFile("supabase/migrations/20261208163000_special_activity_top_up_release_approval.sql","utf8"));
+   const approvePayload={action:"approveTopUp",id:newTopup,ruleVersion:1,
+     updated_at:await q(finance,"select updated_at::text value from special_activity_designs where id=$1",[newTopup])};
+   expect((await post("/enable",approvePayload)).status).toBe(409);
+   await finance.query("update special_activity_designs set status='published',published_design=$2 where id=$1",[
+     newTopup,{title:"儲值隔離活動",rules:"隔離條款"},
+   ]);
+   await finance.query("update special_activity_designs set draft=$2 where id=$1",[
+     poolId,{prizePool:[{name:"8折",stock:3,weight:1,policy:topUpPolicy}]},
+   ]);
+   clients.role="STAFF";
+   expect((await post("/enable",approvePayload)).status).toBe(403);
+   clients.role="MANAGER";
+   const approved=await post("/enable",approvePayload);
+   expect(approved.status,await approved.clone().text()).toBe(200);
+   expect(await approved.json()).toEqual({version:1,salesEnabled:false});
+   expect(await q(finance,"select enabled value from special_activity_current_top_up_releases where activity_id=$1",[newTopup])).toBe(false);
+   await finance.query("update special_activity_designs set draft=jsonb_set(draft,'{prizePool,0,stock}','5') where id=$1",[poolId]);
+   await expect(finance.query("update special_activity_current_top_up_releases set enabled=true where activity_id=$1",[newTopup]))
+     .rejects.toThrow("top_up_release_approval_stale");
+
+   await finance.query(await readFile("supabase/migrations/20261208164000_special_activity_paid_bag_staff_checkout.sql","utf8"));
+   const paidOilEvent=randomUUID(), staffBag=randomUUID();
+   await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'隔離福袋',500,'TWD',true,false)",[staffBag,org]);
+   await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft,published_design) values($1,$2,'隔離新精油活動','published',$3,'{}')",
+     [paidOilEvent,org,{prizePool:[{...single(oilPolicy)[0],stock:2}]}]);
+   await finance.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,1,'manager',$2)",
+     [paidOilEvent,{runtimeVersion:2,validDays:30,checkoutActive:false,oilBag:{productId:staffBag,eligibleProducts:[oilProduct]}}]);
+   const paidBagPayload={action:"settle",organizationId:"org-the-enjoye",locationId:"test-branch",customerId:member,method:"CASH",
+     requestId:randomUUID(),paymentConfirmed:true,amountMinor:1500,items:[{productId:oilProduct,quantity:1},{productId:staffBag,quantity:1}],
+     paidBag:{activityId:paidOilEvent}};
+   await finance.query("insert into special_activity_free_bag_releases values($1,1,$2,'oil',false)",[paidOilEvent,org]);
+   expect((await post("/retail",paidBagPayload)).status).toBe(409);
+   expect((await post("/retail",{...paidBagPayload,paidBag:undefined})).status).toBe(409);
+   await finance.query("update special_activity_free_bag_releases set enabled=true where activity_id=$1",[paidOilEvent]);
+   const paidStaff=await post("/retail",paidBagPayload);
+   expect(paidStaff.status,await paidStaff.clone().text()).toBe(200);
+   const originalPaid=await paidStaff.json();
+   expect(await (await post("/retail",paidBagPayload)).json()).toEqual(originalPaid);
+   expect(await q(finance,`select count(*)::int value from special_activity_oil_bag_units u
+     join special_activity_oil_bag_sales s using(organization_id,request_id) where s.receipt_id=$1`,[originalPaid.transactionId])).toBe(1);
+   const [staffCourseEvent,staffCourseSku,staffCourseReceipt]=Array.from({length:3},randomUUID);
+   await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'隔離課程福袋',500,'TWD',true,false)",[staffCourseSku,org]);
+   await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft,published_design) values($1,$2,'隔離新課程活動','published',$3,'{}')",
+     [staffCourseEvent,org,{prizePool:[{...single(coursePolicy)[0],stock:2}]}]);
+   await finance.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,1,'manager',$2)",
+     [staffCourseEvent,{...common,runtimeVersion:2,checkoutActive:false,courseBag:{productId:staffCourseSku},
+       conditions:[{kind:"service",value:course1,reference:"course-a"}]}]);
+   await finance.query("insert into special_activity_free_bag_releases values($1,1,$2,'course',true)",[staffCourseEvent,org]);
+   await booking.query("alter table services add column name text, add column is_active boolean default true, add column price_minor integer default 1800, add column currency text default 'TWD'");
+   await booking.query("update services set name='不同課程' where app_id='course-a'");
+   await booking.query("insert into transactions values($1,$2,$3,$4,'COMPLETED',clock_timestamp(),null,'TWD',1800)",[staffCourseReceipt,bookingOrg,bookingMember,sourceTreatment]);
+   await booking.query("insert into transaction_items values($1,$2,'SERVICE','course-a')",[bookingOrg,staffCourseReceipt]);
+   const staffCoursePayload={...paidBagPayload,requestId:randomUUID(),amountMinor:500,items:[{productId:staffCourseSku,quantity:1}],
+     paidBag:{activityId:staffCourseEvent,bookingReceiptId:staffCourseReceipt}};
+   expect((await post("/retail",staffCoursePayload)).status).toBe(409);
+   expect(await q(finance,"select count(*)::int value from special_activity_qualified_course_bag_orders where request_id=$1",[staffCoursePayload.requestId])).toBe(0);
+   await booking.query("update services set name='A' where app_id='course-a'");
+   clients.bookingUnavailable=true;
+   expect((await post("/retail",staffCoursePayload)).status).toBe(503);
+   clients.bookingUnavailable=false;
+   const staffCoursePaid=await post("/retail",staffCoursePayload);
+   expect(staffCoursePaid.status,await staffCoursePaid.clone().text()).toBe(200);
+   const courseRetailReceipt=await staffCoursePaid.json();
+   clients.bookingUnavailable=true;
+   expect(await (await post("/retail",staffCoursePayload)).json()).toEqual(courseRetailReceipt);
+   clients.bookingUnavailable=false;
+   const courseUnit=await q(finance,"select id value from special_activity_qualified_course_bag_units where request_id=$1",[staffCoursePayload.requestId]);
+   await drawCourse(finance,courseUnit);
+   const financeCourseId=await q(finance,"select id value from services where app_id='course-a'");
+   await finance.query("update package_definitions set included_services=$2 where app_id=$1",[
+     newCourseScope.packageDefinitionId,JSON.stringify([{serviceId:financeCourseId,sessionsPerRedemption:1}]),
+   ]);
+   const uuidQuoted=await post("/checkout-transaction",{...newCourseScope,action:"AWARD_QUOTE"});
+   expect(uuidQuoted.status,await uuidQuoted.clone().text()).toBe(200);
+   expect((await uuidQuoted.json()).choices).toContainEqual(expect.objectContaining({award_id:courseUnit,amount:2598}));
+   const refundPaid={action:"requestPaidBagRefundReview",organizationId:"org-the-enjoye",
+     transactionId:originalPaid.transactionId,amountMinor:1500,reason:"隔離退款待審"};
+   clients.role="STAFF";
+   expect((await post("/retail",refundPaid)).status).toBe(403);
+   clients.role="MANAGER";
+   expect(await (await post("/retail",refundPaid)).json()).toEqual({stage:"review"});
+   expect(await (await post("/retail",refundPaid)).json()).toEqual({stage:"review"});
+   expect(await q(finance,"select stage value from special_activity_paid_bag_refund_status($1,array[$2::uuid])",[org,originalPaid.transactionId])).toBe("review");
+   expect((await post("/retail",{...refundPaid,action:"void",refundConfirmed:true})).status).toBe(409);
+   expect(await q(finance,"select status::text value from transactions where id=$1",[originalPaid.transactionId])).toBe("COMPLETED");
    expect(await status()).toEqual(saleState);
   });
  }finally{vi.unstubAllEnvs();server.close();}
