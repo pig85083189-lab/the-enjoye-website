@@ -9,6 +9,7 @@ import { GET } from "./route";
 import { newPolicy, parseAwardPolicy } from "@/lib/special-activities/award-policy";
 import { GET as readRules, POST as saveRules } from "../../staff/special-activities/rules/route";
 import { POST as confirm } from "../../staff/special-activities/enable/route";
+import { POST as createPackage } from "../../staff/packages/definitions/route";
 import { POST as packageCheckout } from "../../staff/packages/checkout-transaction/route";
 import { POST as retail } from "../../staff/products/receipts/route";
 import { POST as redeem } from "../../staff/special-activities/prize-records/route";
@@ -34,6 +35,7 @@ function adapter(db: any) {
        "transactions","package_definitions","member_line_customer_links","line_customer_bindings","services"].includes(table)) throw Error("Unexpected fixture table "+table);
    const filters: [string,unknown,string][] = [];
    let columns="";
+   let insertRow: Record<string,unknown> | undefined;
    let limit=1000;
    function identifier(value:string) {
      if(!/^[a-z_][a-z_0-9]*$/.test(value))throw Error("Unexpected fixture identifier");
@@ -41,6 +43,12 @@ function adapter(db: any) {
    }
    async function query(){
      const clauses=filters.map(([key,_,op],i)=>identifier(key)+(op==="in"?"=any($":"=$")+(i+1)+(op==="in"?")":""));
+     if(insertRow) {
+       const keys=Object.keys(insertRow).map(identifier);
+       const params=Object.values(insertRow).map(value=>Array.isArray(value)?JSON.stringify(value):value);
+       return (await db.query("insert into "+table+" ("+keys.join(",")+") values ("+
+         keys.map((_,i)=>"$"+(i+1)).join(",")+") returning "+columns,params)).rows;
+     }
      const rows=(await db.query("select "+columns+" from "+table+(clauses.length?" where "+clauses.join(" and "):"")+" limit "+limit,filters.map(([,value])=>value))).rows;
      return rows.map((row:Record<string,unknown>)=>["package_definitions","services"].includes(table)&&row.price_minor!==undefined
        ? {...row,price_minor:Number(row.price_minor)} : row);
@@ -50,6 +58,9 @@ function adapter(db: any) {
      eq(column:string,value:unknown) { filters.push([column,value,"eq"]); return builder; },
      in(column:string,values:unknown[]) { filters.push([column,values,"in"]); return builder; },
      limit(value:number) { limit=value; return builder; },
+     order() { return builder; },
+     insert(value:Record<string,unknown>) { insertRow=value; return builder; },
+     async single() { const rows=await query(); return {data:rows[0]??null}; },
      async maybeSingle() { return {data:(await query())[0]??null}; },
      then(resolve:(result:{data?: unknown;error?:unknown})=>void) { return query().then(data=>resolve({data}),error=>resolve({error})); },
    };
@@ -57,6 +68,7 @@ function adapter(db: any) {
  }};
 }
 vi.mock("@/lib/staff-auth/server",()=>({getServerStaffAuthUser:async()=>({id:clients.actor}),getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{role:clients.role,isActive:true,id:"owner",userId:clients.actor?"staff-fixture":"owner",authUserId:clients.actor, locationIds:["test-branch"]}})}));
+vi.mock("@/lib/supabase/server",()=>({createClient:async()=>adapter(clients.booking)}));
 vi.mock("@/lib/course-cms/access",()=>({COURSE_BOOKING_ORG:"f59c48df-68d1-4718-822c-f03e21aa5d9d",courseBookingCatalog:()=>adapter(clients.booking)}));
 vi.mock("@/lib/special-activities/qualification-catalog",()=>({
  readQualificationCatalog:async()=>({
@@ -76,7 +88,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    const request=new Request("http://"+req.headers.host+req.url,{
     headers:req.headers as Record<string,string>,method:req.method,body:req.method==="POST"?Buffer.concat(chunks).toString():undefined,
    });
-   const handler=req.url?.startsWith("/rules")?(req.method==="GET"?readRules:saveRules):req.url?.startsWith("/enable")?confirm:req.url?.startsWith("/redeem")?redeem:req.url?.startsWith("/retail")?retail:req.url?.startsWith("/checkout-transaction")?packageCheckout:GET;
+   const handler=req.url?.startsWith("/rules")?(req.method==="GET"?readRules:saveRules):req.url?.startsWith("/enable")?confirm:req.url?.startsWith("/redeem")?redeem:req.url?.startsWith("/retail")?retail:req.url?.startsWith("/checkout-transaction")?packageCheckout:req.url?.startsWith("/package-definition")?createPackage:GET;
    const result=await handler(request);
    res.writeHead(result.status,{"content-type":"application/json"});res.end(await result.text());
   }catch(error){res.writeHead(500);res.end(String(error));}
@@ -656,6 +668,22 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    expect((await (await post("/checkout-transaction",renamedCourseSale)).json()).bundle).toEqual(renamedCoursePackage);
    expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1 and transaction_id=$2",
      [courseUnit,renamedCoursePackage.receiptId])).toBe(1);
+   await booking.query("create table organizations(id uuid,app_id text)");
+   await booking.query("insert into organizations values($1,'org-the-enjoye')",[bookingOrg]);
+   await booking.query("alter table services add column service_type text default 'FACIAL', add column duration_minutes integer default 60, add column price integer default 1800, add column category text");
+   const newDefinition={organizationId:"org-the-enjoye",name:"正式更名課程的新套票",
+     serviceIds:[course1],sessionCount:2,priceMinor:3600};
+   clients.role="STAFF";
+   expect((await post("/package-definition",newDefinition)).status).toBe(403);
+   clients.role="MANAGER";
+   const createdDefinition=await post("/package-definition",newDefinition);
+   expect(createdDefinition.status,await createdDefinition.clone().text()).toBe(201);
+   const newDefinitionId=(await createdDefinition.json()).id;
+   expect(await q(finance,"select included_services value from package_definitions where id=$1",[newDefinitionId]))
+     .toEqual([{serviceId:course1,sessionsPerRedemption:1}]);
+   await booking.query("update services set price_minor=2070 where id=$1",[course1]);
+   expect((await post("/package-definition",newDefinition)).status).toBe(409);
+   await booking.query("update services set price_minor=1800 where id=$1",[course1]);
    const refundPaid={action:"requestPaidBagRefundReview",organizationId:"org-the-enjoye",
      transactionId:originalPaid.transactionId,amountMinor:1500,reason:"隔離退款待審"};
    clients.role="STAFF";

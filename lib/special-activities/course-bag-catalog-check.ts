@@ -9,6 +9,10 @@ type Service = { id:string; app_id:string|null; price_minor:number; is_active:bo
 const unresolvedLegacyCourse = "07bce7ab-10fb-4295-88f2-435fc06a99d2";
 const unresolvedLegacyAppId = "svc-muw54el4-7omtyn";
 
+export function hasUnresolvedPackageCourseIdentity(course: { id: string; app_id: string | null }) {
+  return course.id === unresolvedLegacyCourse || course.app_id === unresolvedLegacyAppId;
+}
+
 export async function checkPaidCourseBagCatalog(db:Finance,org:string,activity:string) {
   const booking=courseBookingCatalog();
   if (!booking) return "unavailable";
@@ -23,7 +27,7 @@ export async function checkPaidCourseBagCatalog(db:Finance,org:string,activity:s
   const courses=await booking.from("services").select(fields).eq("organization_id",COURSE_BOOKING_ORG).in("id",ids);
   if (courses.error || !courses.data) return "unavailable";
   if (courses.data.length!==ids.length || courses.data.some(row=>!row.app_id || !row.is_active ||
-      row.id===unresolvedLegacyCourse || row.app_id===unresolvedLegacyAppId ||
+      hasUnresolvedPackageCourseIdentity(row) ||
       row.currency!=="TWD" || !Number.isSafeInteger(row.price_minor) || row.price_minor<=0)) return "mismatch";
 
   const [finance,plans]=await Promise.all([

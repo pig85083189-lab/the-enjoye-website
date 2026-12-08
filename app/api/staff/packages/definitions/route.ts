@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { randomUUID } from "node:crypto";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
+import { hasUnresolvedPackageCourseIdentity } from "@/lib/special-activities/course-bag-catalog-check";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 
 async function bookingCatalog(organizationId: string) {
@@ -61,12 +62,19 @@ export async function POST(request: Request) {
   try { catalog = await bookingCatalog(organizationId); } catch { return fail(503,"無法讀取正式服務項目"); }
   const chosen = catalog.filter(row => row.is_active && row.app_id && (serviceIds as string[]).includes(row.id));
   if (chosen.length !== serviceIds.length) return fail(409,"指定療程不存在或未啟用");
+  if (chosen.some(row => hasUnresolvedPackageCourseIdentity(row))) {
+    return fail(409, "選取的療程有歷史課程識別衝突，請選擇其他正式療程");
+  }
   const financeIds: string[] = [];
   for (const row of chosen) {
-    const existing = await db.from("services").select("id,is_active").eq("organization_id",org[0]!.id).eq("app_id",row.app_id).limit(2);
+    const existing = await db.from("services").select("id,is_active,currency,price_minor").eq("organization_id",org[0]!.id).eq("app_id",row.app_id).limit(2);
     if (existing.error || (existing.data?.length ?? 0)>1) return fail(409,"療程對應異常");
     if (existing.data?.length === 1) {
-      if (!existing.data[0]!.is_active) return fail(409,"財務療程未啟用");
+      const mirrored = existing.data[0]!;
+      if (mirrored.id !== row.id || mirrored.currency !== row.currency || mirrored.price_minor !== row.price_minor) {
+        return fail(409, "預約與財務療程的識別碼或價格不一致");
+      }
+      if (!mirrored.is_active) return fail(409,"財務療程未啟用");
       financeIds.push(existing.data[0]!.id);
     } else {
       const inserted = await db.from("services").insert({id:row.id,organization_id:org[0]!.id,app_id:row.app_id,name:row.name,is_active:true,service_type:row.service_type,duration_minutes:row.duration_minutes,price:row.price,price_minor:row.price_minor,category:row.category,currency:row.currency}).select("id").single();
@@ -112,7 +120,7 @@ export async function GET(request: Request) {
   let catalog;
   try { catalog = await bookingCatalog(organizationId); } catch { return fail(503,"無法讀取正式服務項目"); }
   const historical = (services.data ?? []).map(row => ({...row,is_active:false}));
-  const current = catalog.map(row => ({id:row.id,name:row.name,is_active:row.is_active && Boolean(row.app_id)}));
+  const current = catalog.map(row => ({id:row.id,name:row.name,is_active:row.is_active && Boolean(row.app_id) && !hasUnresolvedPackageCourseIdentity(row)}));
   const displayDefinitions = (definitions.data ?? []).map(def => ({...def,included_services:(Array.isArray(def.included_services)?def.included_services:[]).map(item => {
     const finance = (services.data ?? []).find(row=>row.id===item.serviceId);
     const booking = catalog.find(row=>row.app_id && row.app_id===finance?.app_id);
