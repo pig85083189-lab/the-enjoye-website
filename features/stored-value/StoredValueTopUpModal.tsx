@@ -17,6 +17,7 @@ import {
 } from "@/lib/stored-value/stored-value-workspace-derived";
 import { cn } from "@/lib/utils";
 import type { Customer } from "@/types";
+import { TopUpBagOperations } from "./TopUpBagOperations";
 
 interface StoredValueTopUpModalProps {
   open: boolean;
@@ -42,6 +43,7 @@ export function StoredValueTopUpModal({
   const [amountRaw, setAmountRaw] = useState("");
   const [method, setMethod] = useState<PaymentMethod>("CASH");
   const [error, setError] = useState("");
+  const [bagHold, setBagHold] = useState(false);
   const [received, setReceived] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [effectKey, setEffectKey] = useState<string | null>(null);
@@ -146,7 +148,7 @@ export function StoredValueTopUpModal({
   }
 
   async function confirm() {
-    if (submitting) return;
+    if (submitting || bagHold) return;
     if (!selected || !eligibleIds?.has(selected.id)) {
       setError("正式顧客資料尚未確認，禁止本機入帳。");
       return;
@@ -226,6 +228,7 @@ export function StoredValueTopUpModal({
                 </div>
                 <button
                   type="button"
+                  disabled={bagHold}
                   className="text-[12px] text-primary"
                   onClick={() => {
                     setCustomerId(null);
@@ -301,6 +304,7 @@ export function StoredValueTopUpModal({
                   NT$
                 </span>
                 <input
+                  disabled={bagHold}
                   value={amountRaw}
                   onChange={(event) => { setAmountRaw(event.target.value); setReceived(false); setEffectKey(null); }}
                   inputMode="numeric"
@@ -347,6 +351,11 @@ export function StoredValueTopUpModal({
             />
           </section> : null}
 
+          {selected && locationId && !effectKey && !submitting && <TopUpBagOperations
+            key={organizationId + ":" + locationId + ":" + selected.id}
+            organizationId={organizationId} locationId={locationId} customerId={selected.id}
+            method={method} planned={amountMinor} onHoldChange={setBagHold} />}
+
           {error ? (
             <p className="mt-3 text-sm text-[#B07A4A]" role="alert">
               {error}
@@ -354,7 +363,7 @@ export function StoredValueTopUpModal({
           ) : null}
 
           <label className="mt-4 flex items-start gap-2 text-[13px] text-text">
-            <input type="checkbox" checked={received} disabled={submitting}
+            <input type="checkbox" checked={received} disabled={submitting || bagHold}
               onChange={(event) => setReceived(event.target.checked)}
               className="mt-0.5" />
             我已實際收到本筆款項，確認由本人負責此筆手動收款紀錄
@@ -362,7 +371,7 @@ export function StoredValueTopUpModal({
           <Button
             data-stored-value-topup-confirm
             className="mt-4 h-[50px] min-h-[50px] w-full rounded-2xl text-[15px]"
-            disabled={!canConfirm || !received || submitting || balanceState.status === "loading" || balanceState.status === "error"}
+            disabled={bagHold || !canConfirm || !received || submitting || balanceState.status === "loading" || balanceState.status === "error"}
             onClick={() => { void confirm(); }}
           >
             {submitting ? "正在確認入帳…" : amountMinor && amountMinor > 0

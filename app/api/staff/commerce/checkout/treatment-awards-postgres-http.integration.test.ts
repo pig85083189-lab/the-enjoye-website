@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { expect,it,vi } from "vitest";
 import { POST } from "./route";
+import { GET as readTopUpBag, POST as updateTopUpBag } from "../../stored-value/top-up-bag/route";
 
 const ctx=vi.hoisted(()=>({current:null as any, failFinalize:false}));
 function scalar(db:any,name:string,args:Record<string,unknown>){
@@ -22,7 +23,7 @@ vi.mock("@/lib/commerce/booking-source-checkout-server",()=>({readBookingCheckou
 vi.mock("@/lib/commerce/line-verified-booking-source-server",()=>({linkVerifiedLineBookingSource:async()=>({outcome:"already_linked"})}));
 vi.mock("@/lib/commerce/commerce-remote-write-flag",()=>({isCommerceRemoteWritePilotEnabled:()=>true}));
 vi.mock("@/lib/staff-auth/server",()=>({
-  getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{isActive:true,role:"MANAGER",authUserId:ctx.current.actor,userId:"staff-fixture"}}),
+  getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{isActive:true,role:"MANAGER",authUserId:ctx.current.actor,userId:"staff-fixture",locationIds:["test-branch"]}}),
   getServerStaffAuthUser:async()=>({id:ctx.current.actor}),
 }));
 vi.mock("@/lib/supabase/admin",()=>({createServiceRoleClient:()=>({
@@ -46,6 +47,18 @@ vi.mock("@/lib/supabase/server",()=>({createClient:async()=>({
   },
 })}));
 vi.mock("@/lib/supabase/beauty-os-finance",()=>({createBeautyOsFinanceClient:()=>({
+  from:(table:string)=>{
+    if(!["organizations","locations","customers"].includes(table))throw Error("Unexpected table");
+    const filters:Record<string,unknown>={};
+    const chain={select:()=>chain,eq:(key:string,value:unknown)=>{filters[key]=value;return chain;},
+      maybeSingle:async()=>{
+        const pairs=Object.entries(filters);
+        if(pairs.some(([key])=>!["app_id","organization_id","is_active","status"].includes(key)))throw Error("Unexpected filter");
+        const query="select id from public."+table+" where "+pairs.map(([key],i)=>key+"=$"+(i+1)).join(" and ");
+        return {data:(await ctx.current.finance.query(query,pairs.map(([,value])=>value))).rows[0]??null,error:null};
+      }};
+    return chain;
+  },
   rpc:(name:string,args:Record<string,unknown>)=>{
     if(name==="special_activity_finalize_treatment_awards"&&ctx.failFinalize)return Promise.resolve({data:null,error:{code:"TEST_OUTAGE"}});
     return scalar(ctx.current.finance,name,args);
@@ -66,8 +79,10 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
   const server=createServer(async(req,res)=>{
     try{
       const body:Buffer[]=[];for await(const chunk of req)body.push(chunk);
-      const response=await POST(new Request("http://"+req.headers.host+req.url,{
-        method:"POST",headers:{origin:req.headers.origin??"","content-type":"application/json"},body:Buffer.concat(body).toString(),
+      const route=req.url?.startsWith("/top-up-bag") ? (req.method==="GET" ? readTopUpBag : updateTopUpBag) : POST;
+      const response=await route(new Request("http://"+req.headers.host+req.url,{
+        method:req.method,headers:{origin:req.headers.origin??"","content-type":"application/json"},
+        body:req.method==="GET" ? undefined : Buffer.concat(body).toString(),
       }));
       res.writeHead(response.status,{"content-type":"application/json"});res.end(await response.text());
     }catch(error){res.writeHead(500);res.end(String(error));}
@@ -352,6 +367,47 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
         expect((await finance.query(
           "select has_function_privilege('service_role','public.special_activity_current_top_up_settle(uuid,uuid,text,text,bigint)','execute') allowed"
         )).rows[0].allowed).toBe(false);
+        await finance.query(await migration("migrations/20261208150000_special_activity_top_up_operations.sql"));
+        await finance.query("update customers set app_id='top-up-http-fixture' where id=$1",[foreignMember]);
+        const httpInput={organizationId:"org-the-enjoye",locationId:"test-branch",customerId:"top-up-http-fixture",planned:11000};
+        const httpOrder=randomUUID();
+        const httpAction=(action:string,fields={})=>fetch(origin+"/top-up-bag",{
+          method:"POST",headers:{origin,"content-type":"application/json"},
+          body:JSON.stringify({...httpInput,action,orderId:httpOrder,...fields}),
+        });
+        const httpOffer=()=>fetch(origin+"/top-up-bag?"+new URLSearchParams({...httpInput,planned:String(httpInput.planned)}));
+        expect((await httpAction("open",{activityId:discountedActivity,version:1})).status).toBe(404);
+        vi.stubEnv("SPECIAL_ACTIVITY_CURRENT_TOP_UP_OPERATIONS_ENABLED","1");
+        expect(await (await httpOffer()).json()).toBeNull();
+        await finance.query("update special_activity_designs set status='published',published_design='{}'::jsonb where id=$1",[discountedActivity]);
+        await finance.query("insert into special_activity_current_top_up_releases values($1,1,$2,true)",[discountedActivity,fOrg]);
+        expect(await (await httpOffer()).json()).toMatchObject({offer:{activityId:discountedActivity,version:1,tier:"A"}});
+        expect((await httpAction("open",{activityId:discountedActivity,version:1,locationId:"other-branch"})).status).toBe(403);
+        expect(await (await httpAction("open",{activityId:discountedActivity,version:1})).json()).toMatchObject({id:httpOrder,state:"pending_bag"});
+        const bagAttestation={method:"CREDIT_CARD",amount:500,manualPaymentConfirmed:true};
+        expect((await httpAction("bag",bagAttestation)).status).toBe(409);
+        expect(await (await httpAction("unknown-bag")).json()).toMatchObject({unknown:"bag"});
+        const bagResult=await (await httpAction("bag",bagAttestation)).json();
+        expect(bagResult).toMatchObject({state:"bag_paid"});
+        expect((await (await httpAction("bag",bagAttestation)).json()).bagReceipt).toBe(bagResult.bagReceipt);
+        const memberRpc=(who:string,order:string|null)=>finance.query(
+          "select special_activity_top_up_member_order($1,$2,$3,$4) as value",[fOrg,who,discountedActivity,order]
+        ).then((result:any)=>result.rows[0].value);
+        expect(await memberRpc(member,httpOrder)).toBeNull();
+        expect(await memberRpc(foreignMember,randomUUID())).toBeNull();
+        expect(await memberRpc(foreignMember,httpOrder)).toMatchObject({id:httpOrder,state:"drawn",principal:8800});
+        expect(await (await httpOffer()).json()).toMatchObject({order:{id:httpOrder,principal:8800}});
+        expect(await (await httpAction("unknown-principal")).json()).toMatchObject({unknown:"principal"});
+        const principalAttestation={method:"CREDIT_CARD",amount:8800,manualPaymentConfirmed:true};
+        const paid=await (await httpAction("principal",principalAttestation)).json();
+        expect(paid).toMatchObject({state:"settled"});
+        expect((await (await httpAction("principal",principalAttestation)).json()).principalReceipt).toBe(paid.principalReceipt);
+        expect(await memberRpc(foreignMember,null)).toMatchObject({id:httpOrder,state:"settled",principalReceipt:paid.principalReceipt});
+        expect((await finance.query(`select
+          has_function_privilege('authenticated','public.special_activity_top_up_member_order(uuid,uuid,uuid,uuid)','execute') as member,
+          has_function_privilege('anon','public.special_activity_top_up_staff_offer(uuid,uuid,uuid,bigint)','execute') as guest`)).rows[0])
+          .toEqual({member:false,guest:false});
+        vi.unstubAllEnvs();
         await finance.query(await migration("migrations/20261208140000_special_activity_oil_bag_settlement.sql"));
         const oilActivity=randomUUID(), oilId=randomUUID(), oilBagId=randomUUID(), altProduct=randomUUID();
         const oilPrize={name:"指定精油折扣",weight:1,stock:3,policy:{type:"percent_coupon",amount:20,
