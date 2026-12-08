@@ -14,8 +14,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { OrgLocationSwitcher } from "@/components/navigation/OrgLocationSwitcher";
 import { StaffOnboardingDialog } from "@/features/staff/StaffOnboardingDialog";
-import { StaffServiceQualifications } from "@/features/staff/StaffServiceQualifications";
-import { StaffQuickView } from "@/features/staff/StaffQuickView";
+import { StaffQuickView, type StaffQuickViewTab } from "@/features/staff/StaffQuickView";
 import { listStaffLoginInvitesAction } from "@/lib/staff-auth/actions";
 import type { StaffInviteRecord } from "@/lib/staff-auth/staff-invite-command";
 import { pendingInviteMembershipIds } from "@/lib/staff-auth/staff-invite-state";
@@ -139,7 +138,7 @@ export function StaffWorkspacePage({
   const [scheduleSyncBusy, setScheduleSyncBusy] = useState(false);
   const [cloudScheduleBusy, setCloudScheduleBusy] = useState(false);
   const [scheduleSyncMessage, setScheduleSyncMessage] = useState("");
-  const [qvTab, setQvTab] = useState<"today" | "hours" | "leave" | "profile">("today");
+  const [qvTab, setQvTab] = useState<StaffQuickViewTab>("today");
   const [quickOpen, setQuickOpen] = useState(false);
   const [breakDate, setBreakDate] = useState(() => formatYmd(new Date()));
   const [breakStart, setBreakStart] = useState("13:00");
@@ -786,7 +785,6 @@ export function StaffWorkspacePage({
               pendingInvite={selectedInvite}
               onInviteChanged={refreshStaffInvites}
             />
-            {canAddStaff && selectedRow.isActive && qvTab === "profile" ? <StaffServiceQualifications key={locationId+":"+selectedRow.staffId} staffId={selectedRow.staffId} locationId={locationId}/> : null}
           </div>
         ) : null}
       </div>
@@ -868,7 +866,6 @@ export function StaffWorkspacePage({
             pendingInvite={selectedInvite}
             onInviteChanged={refreshStaffInvites}
           />
-            {canAddStaff && selectedRow.isActive && qvTab === "profile" ? <StaffServiceQualifications key={locationId+":"+selectedRow.staffId} staffId={selectedRow.staffId} locationId={locationId}/> : null}
         </div>
       ) : null}
 

@@ -25,6 +25,7 @@ import {
 } from "@/lib/staff/staff-workspace-derived";
 import type { StaffBreak, StaffTimeOff, StaffWorkingHours } from "@/lib/staff-schedule/domain";
 import type { Location, StaffRole } from "@/types/saas";
+import { StaffServiceQualifications } from "@/features/staff/StaffServiceQualifications";
 import { StaffInvitePanel } from "@/features/staff/StaffInvitePanel";
 import { SupervisorPasswordPanel } from "@/features/staff/SupervisorPasswordPanel";
 import type { StaffInviteRecord } from "@/lib/staff-auth/staff-invite-command";
@@ -37,7 +38,8 @@ export type StaffQuickViewTab =
   | "today"
   | "hours"
   | "leave"
-  | "profile";
+  | "profile"
+  | "services";
 
 const TABS: Array<{ id: StaffQuickViewTab; label: string }> = [
   { id: "today", label: "今日概況" },
@@ -276,6 +278,20 @@ export function StaffQuickView({
                 </button>
               ))}
             </div>
+
+            {canManage && row.isActive ? (
+              <button
+                type="button"
+                aria-expanded={tab === "services"}
+                onClick={() => onTabChange(tab === "services" ? "profile" : "services")}
+                className="mb-3 min-h-10 w-full rounded-xl border border-[#C9AA70] bg-[#FAF5ED] px-4 text-sm font-semibold text-[#81152F] focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                服務課程設定
+              </button>
+            ) : null}
+            {canManage && row.isActive && tab === "services" ? (
+              <StaffServiceQualifications key={locationId + ":" + row.staffId} staffId={row.staffId} locationId={locationId} />
+            ) : null}
 
             {tab === "today" ? (
               <div className="space-y-3">

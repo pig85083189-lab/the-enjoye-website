@@ -29,7 +29,7 @@ async function handle(request:Request,write:boolean){
   if(saved.error)return reply({error:"SAVE_FAILED"},409);
   return reply({ok:true});
  }
- const [services,selected]=await Promise.all([db.from("services").select("id,name").eq("organization_id",org.data.id).eq("is_active",true).order("name").limit(501),db.from("booking_staff_service_qualifications").select("service_id").eq("organization_id",org.data.id).eq("location_id",locationId).eq("staff_id",staffId).limit(501)]);
+ const [services,selected]=await Promise.all([db.from("services").select("id,name,category").eq("organization_id",org.data.id).eq("is_active",true).order("name").limit(501),db.from("booking_staff_service_qualifications").select("service_id").eq("organization_id",org.data.id).eq("location_id",locationId).eq("staff_id",staffId).limit(501)]);
  if(services.error||selected.error||!services.data||!selected.data||services.data.length>500||selected.data.length>500)return reply({error:"READ_FAILED"},503);
  return reply({services:services.data,serviceIds:selected.data.map(x=>x.service_id)});
 }
