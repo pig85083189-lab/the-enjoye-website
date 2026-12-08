@@ -1,9 +1,11 @@
+import { parseTopUpAmount, type TopUpAmount, type TopUpTierDraft } from "./top-up-amount";
+
 export const ruleKinds = {
   line_member: "有效 LINE 會員",
   product: "購買指定商品",
   service: "完成指定療程",
   package: "購買指定套票",
-  top_up: "購買指定儲值方案",
+  top_up: "指定儲值金額",
   single_spend: "單筆消費滿額（元）",
   total_spend: "累積消費滿額（元）",
   treatment_count: "完成療程次數",
@@ -14,7 +16,7 @@ export const ruleKinds = {
   manual: "人工核發",
 } as const;
 export type Kind = keyof typeof ruleKinds;
-export type Condition = {kind: Kind; value: string; reference?: string; alternatives?: {value: string; reference?: string}[]};
+export type Condition = {kind: Kind; value: string; reference?: string; alternatives?: {value: string; reference?: string}[]} & Partial<Omit<TopUpAmount,"value">>;
 export type Rule = {
   mode: "manual" | "automatic" | "mixed" | "all_members";
   runtimeVersion?: 2;
@@ -26,10 +28,11 @@ export type Rule = {
   monthlyCap: number;
   activityCap: number;
   validDays: number;
+  topUpTiers?: TopUpTierDraft[];
 };
 export const catalogKinds = ["product", "service", "package", "member"] as const;
 export type CatalogKind = typeof catalogKinds[number];
-export type Catalog = Partial<Record<CatalogKind, { id: string; name: string; reference?: string; active?: boolean }[]>>;
+export type Catalog = Partial<Record<CatalogKind, { id: string; name: string; reference?: string; active?: boolean; price?: number }[]>>;
 export const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const draftRule: Rule = {
   mode: "manual", logic: "AND", conditions: [{kind:"manual",value:""}],
@@ -70,7 +73,13 @@ export function parseRule(input: unknown, catalogs: Catalog, currentRuntime = fa
       if (!/^\d{1,8}(\.\d{1,2})?$/.test(value) || !(Number(value) > 0)) return null;
     } else if (kind === "treatment_count") {
       if (!/^\d{1,5}$/.test(value) || !(Number(value) > 0)) return null;
-    } else if (kind === "top_up" || kind === "check_in" || kind === "group") {
+    } else if (kind === "top_up") {
+      if (!currentRuntime || (mode !== "automatic" && mode !== "mixed")) return null;
+      const amountRule = parseTopUpAmount({amountMode:input.amountMode,value,maximum:input.maximum});
+      if (!amountRule || Object.hasOwn(input,"alternatives")) return null;
+      conditions.push({kind,...amountRule});
+      continue;
+    } else if (kind === "check_in" || kind === "group") {
       // Waiting for a verified catalog and event contract for these conditions.
       return null;
     } else if (value) return null;
@@ -80,7 +89,7 @@ export function parseRule(input: unknown, catalogs: Catalog, currentRuntime = fa
   if (currentRuntime && mode === "all_members" && (conditions.length !== 1 || conditions[0].kind !== "line_member")) return null;
   if (checkoutActive && (mode === "manual" || conditions.some(c => ![
     "line_member","product","package","single_spend","member","manual",
-    ...(currentRuntime ? ["service"] : []),
+    ...(currentRuntime ? ["service","top_up"] : []),
   ].includes(c.kind)))) return null;
   return {mode,logic,conditions,perGrant,dailyCap,monthlyCap,activityCap,validDays,checkoutActive,...(currentRuntime ? {runtimeVersion:2} : {})};
 }

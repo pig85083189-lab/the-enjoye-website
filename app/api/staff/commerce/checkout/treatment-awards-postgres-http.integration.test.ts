@@ -98,6 +98,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
       }
       const sale=await status();
       await finance.query(await migration("migrations/20261207223000_special_activity_treatment_awards.sql"));
+      await finance.query(await migration("migrations/20261208110000_special_activity_top_up_amount.sql"));
       await runFirstSettlement({isolatedCheckout:async(bookingFixture:any)=>{
         const {booking,retry,actor,draft,customer,revision,lineA,lineB,org}=bookingFixture;
         await booking.query("alter table customers add column if not exists app_id text");
@@ -196,6 +197,46 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
         expect((await activate("special_activity_confirm_transaction_award_activation")).rows[0].value).toBe(8);
         await expect(activate("special_activity_confirm_transaction_award_activation")).rejects.toThrow("version_conflict");
         expect((await finance.query("select sum(amount_delta_minor)::int balance from stored_value_ledger_entries where account_id=$1",[wallet])).rows[0].balance).toBe(1500);
+        // The production top-up RPC is the source of paid principal. Replay
+        // the same receipt and reconcile with a second connection.
+        await finance.query(await migration("beauty-os/stored_value_top_up_line_gate_v2.sql"));
+        const eligible = randomUUID(), draftOnly = randomUUID();
+        const sku = randomUUID(), poolA = randomUUID(), poolB = randomUUID();
+        const topUpConfig={runtimeVersion:2,mode:"automatic",logic:"AND",checkoutActive:true,
+          conditions:[{kind:"top_up",amountMode:"range",value:"12000",maximum:"19999"}],
+          perGrant:1,dailyCap:5,monthlyCap:5,activityCap:5,validDays:30};
+        const onePrize={prizePool:[{name:"fixture prize",weight:1,stock:5}]};
+        for(const id of [eligible,draftOnly]){
+          await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'test','published',$3)",
+            [id,fOrg,onePrize]);
+        }
+        for(const id of [poolA,poolB]){
+          await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft) values($1,$2,'pool','draft',$3)",
+            [id,fOrg,onePrize]);
+        }
+        await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active) values($1,$2,'test',500,'TWD',true)",[sku,fOrg]);
+        const save=(id:string,data:object)=>finance.query("select special_activity_qualification_save($1,$2,0,'manager',$3) value",[fOrg,id,data]);
+        const tier=(name:string,minimum:string,maximum:string|null,poolActivityId:string)=>({name,minimum,maximum,poolActivityId,productId:sku,price:500,perTransaction:1,perMember:null});
+        const tierDraft=(a:unknown,b:unknown)=>({...topUpConfig,checkoutActive:false,topUpTiers:[a,b]});
+        expect((await save(draftOnly,tierDraft(tier("A","6600","12000",poolA),tier("B","12000",null,poolB)))).rows[0].value).toBeNull();
+        expect((await save(draftOnly,tierDraft(tier("A","6600","11999",poolA),tier("B","12000",null,poolB)))).rows[0].value).toBe(1);
+        await expect(finance.query("select special_activity_enable_qualification($1,$2,(select updated_at from special_activity_designs where id=$2))",[fOrg,draftOnly])).rejects.toThrow("paid_bag_checkout_not_ready");
+        await expect(finance.query("select special_activity_confirm_transaction_award_activation($1,$2,(select updated_at from special_activity_designs where id=$2),1)",[fOrg,draftOnly])).rejects.toThrow("paid_bag_checkout_not_ready");
+        expect((await save(eligible,topUpConfig)).rows[0].value).toBe(1);
+        await finance.query("select special_activity_enable_qualification($1,$2,(select updated_at from special_activity_designs where id=$2))",[fOrg,eligible]);
+        const fLocation=(await finance.query("select id from locations where app_id='test-branch'")).rows[0].id;
+        const addPrincipal=async(amount:number,key:string) => (await finance.query(
+          "select * from post_stored_value_top_up_v1($1,$2,$3,'staff-fixture',$4,$5,'CASH')",[fOrg,member,fLocation,amount,key])).rows[0];
+        const key="top-up:"+randomUUID(), source=await addPrincipal(12000,key);
+        expect((await addPrincipal(12000,key)).entry_id).toBe(source.entry_id);
+        await addPrincipal(11999,"top-up:"+randomUUID());
+        await finance.query("insert into stored_value_ledger_entries(organization_id,account_id,customer_id,type,amount_delta_minor,effect_key,created_by_staff_id,reason) values($1,$2,$3,'ADJUSTMENT',12000,$4,'staff-fixture','bonus fixture')",[fOrg,source.account_id,member,"bonus:"+randomUUID()]);
+        await Promise.all([finance,second].map((db:any)=>db.query("select special_activity_checkout_batch($1)",[fOrg])));
+        const events=async()=> (await finance.query("select transaction_id,state from special_activity_checkout_events where activity_id=$1 and state<>'skipped'",[eligible])).rows;
+        expect(await events()).toEqual([{transaction_id:source.entry_id,state:"granted"}]);
+        await finance.query("insert into stored_value_ledger_entries(organization_id,account_id,customer_id,type,amount_delta_minor,effect_key,created_by_staff_id,reverses_entry_id) values($1,$2,$3,'REVERSAL',-12000,$4,'staff-fixture',$5)",[fOrg,source.account_id,member,"reversal:"+randomUUID(),source.entry_id]);
+        await finance.query("select special_activity_checkout_batch($1)",[fOrg]);
+        expect(await events()).toEqual([{transaction_id:source.entry_id,state:"revoked"}]);
         expect(await status()).toEqual(sale);
       }});
     });

@@ -1,7 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import { matchesTopUpAmount, parseTopUpAmount } from "@/lib/special-activities/top-up-amount";
 import { catalogKinds, draftRule, ruleKinds, type Catalog, type CatalogKind, type Kind, type Rule } from "@/lib/special-activities/qualification";
+
+import TopUpTierDrafts from "./TopUpTierDrafts";
 
 const url = "/api/staff/special-activities/rules";
 const field = "min-h-11 min-w-0 w-full rounded-lg border border-[#c9aa70] bg-white px-3 py-2 text-[#472931] disabled:opacity-50";
@@ -9,7 +12,7 @@ const card = "space-y-3 rounded-xl border border-[#ebdbb8] bg-[#faf5ed] p-4";
 const heading = "font-semibold text-[#81152f]";
 const modes = { manual: "員工手動授予", all_members: "所有有效 LINE 會員", automatic: "符合消費條件", mixed: "混合發放" };
 const titles = { perGrant: "每次贈送抽獎次數", activityCap: "活動期間每人上限", dailyCap: "每日每人上限", monthlyCap: "每月每人上限", validDays: "消費資格有效天數" };
-const consumption: Kind[] = ["product", "service", "package", "single_spend"];
+const consumption: Kind[] = ["product", "service", "package", "single_spend", "top_up"];
 const protectedActivity = "1f394965-143c-4c0d-a24c-74ba09ecd90b";
 
 export default function QualificationRules({ activity }: { activity: string }) {
@@ -18,6 +21,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
   const [version, setVersion] = useState<number | null>(null);
   const [options, setOptions] = useState<Catalog>({});
   const [search, setSearch] = useState<Record<string,string>>({});
+  const [sampleTopUp, setSampleTopUp] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const needsRules = draft.mode === "automatic" || draft.mode === "mixed";
@@ -51,7 +55,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
     const conditions = mode === "all_members" ? [{kind:"line_member" as const,value:""}]
       : mode === "manual" ? [{kind:"manual" as const,value:""}]
       : draft.conditions.filter(condition => kinds.includes(condition.kind) && condition.kind !== "manual");
-    setDraft({ ...draft, mode, conditions: conditions.length ? conditions : [{kind:"product",value:""}] });
+    setDraft({ ...draft, mode, ...((mode==="manual"||mode==="all_members")?{topUpTiers:undefined}:{}), conditions: conditions.length ? conditions : [{kind:"product",value:""}] });
   }
 
   function limit(name: keyof typeof titles) {
@@ -79,7 +83,11 @@ export default function QualificationRules({ activity }: { activity: string }) {
     }));
     const values = kinds.includes(condition.kind) ? kinds : [...kinds, condition.kind];
     const change = (kind: Kind, value: string) =>
-      setDraft(previous =>({...previous,conditions:previous.conditions.map((row,position)=>position===index?{kind,value}:row)}));
+      setDraft(previous =>({...previous,conditions:previous.conditions.map((row,position)=>position===index?{kind,value,...(kind==="top_up"?{amountMode:"exact" as const,maximum:null}:{})}:row)}));
+    const topUp = parseTopUpAmount(condition);
+    const patchTopUp = (patch: Partial<typeof condition>) => setDraft(previous => ({
+      ...previous, conditions: previous.conditions.map((row, position) => position === index ? {...row,...patch} : row),
+    }));
     return <div key={index} className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
       <select aria-label={"資格條件 " + (index + 1)} className={field} value={condition.kind}
         onChange={e => change(e.target.value as Kind, "")}>
@@ -108,6 +116,28 @@ export default function QualificationRules({ activity }: { activity: string }) {
         {catalog.filter(item => item.active !== false || item.id === condition.value).map(item =>
           <option key={item.id} value={item.id}>{item.name}{item.active === false ? "（已停售／停用）" : ""}</option>)}
       </select>}
+      {condition.kind==="top_up" && <div className="space-y-2">
+        <label>金額判定
+          <select className={field} value={condition.amountMode ?? "exact"} onChange={event =>
+            patchTopUp({amountMode: event.target.value as typeof condition.amountMode, maximum: null})}>
+            <option value="exact">完全符合指定金額</option>
+            <option value="minimum">最低金額以上</option>
+            <option value="range">金額區間（含上下限）</option>
+          </select>
+        </label>
+        <label>{condition.amountMode==="exact"?"指定金額（元）":"最低金額（元）"}
+          <input className={field} inputMode="numeric" value={condition.value} onChange={event=>patchTopUp({value:event.target.value})}/>
+        </label>
+        {condition.amountMode==="range" && <>
+          <label className="flex gap-2"><input type="checkbox" checked={condition.maximum===null} onChange={event=>
+            patchTopUp({maximum:event.target.checked?null:""})}/>最高金額無上限</label>
+          {condition.maximum!==null&&<label>最高金額（元）
+            <input className={field} inputMode="numeric" value={condition.maximum??""} onChange={event=>patchTopUp({maximum:event.target.value})}/>
+          </label>}
+        </>}
+        {!topUp&&<p>請輸入有效整元金額，最高金額須大於或等於最低金額。</p>}
+        {topUp&&sampleTopUp&&<p role="status">{matchesTopUpAmount(topUp,Number(sampleTopUp))?"符合此儲值條件":"不符合此儲值條件"}</p>}
+      </div>}
       {condition.kind==="single_spend" && <input aria-label="單筆消費金額（元）" placeholder="金額（新台幣）"
         className={field} inputMode="decimal" value={condition.value} onChange={e=>change(condition.kind,e.target.value)}/>}
       <button type="button" className={field + " sm:col-start-3"} disabled={draft.conditions.length===1}
@@ -115,7 +145,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
     </div>;
   }
 
-  const valid = draft.perGrant >= 1 && draft.activityCap <= 100 && draft.perGrant <= draft.dailyCap &&
+  const valid = draft.conditions.every(condition=>condition.kind!=="top_up"||parseTopUpAmount(condition)!==null) && draft.perGrant >= 1 && draft.activityCap <= 100 && draft.perGrant <= draft.dailyCap &&
     draft.dailyCap <= draft.monthlyCap && draft.monthlyCap <= draft.activityCap;
   return <section className="space-y-4 text-sm text-[#472931]">
     {version === null ? <button type="button" className={field + " sm:w-auto"} disabled={busy}
@@ -136,6 +166,14 @@ export default function QualificationRules({ activity }: { activity: string }) {
         {needsRules&&<fieldset className={card}>
           <legend className={heading}>消費條件</legend>
           {draft.conditions.map((_,index)=>conditionEditor(index))}
+          {draft.conditions.some(condition=>condition.kind==="top_up")&&<details>
+            <summary className="cursor-pointer">試算儲值金額</summary>
+            <label>假設單筆實收本金（元）
+              <input className={field} inputMode="numeric" value={sampleTopUp}
+                onChange={event=>setSampleTopUp(event.target.value.replace(/[^0-9]/g,""))}/>
+            </label>
+            <p>只判定單筆已入帳本金，贈送金額與既有餘額不列入。</p>
+          </details>}
           <div className="flex flex-wrap gap-2">
             <button type="button" className={field + " sm:w-auto"} disabled={draft.conditions.length>=12}
               onClick={()=>setDraft({...draft,conditions:[...draft.conditions,{kind:"product",value:""}]})}>＋ 新增條件</button>
@@ -145,6 +183,8 @@ export default function QualificationRules({ activity }: { activity: string }) {
             </select></label>}
           </div>
         </fieldset>}
+        {needsRules&&!legacy&&<TopUpTierDrafts activity={activity} tiers={draft.topUpTiers} products={options.product??[]}
+          onChange={value=>setDraft({...draft,topUpTiers:value})}/>}
         <fieldset className={card}>
           <legend className={heading}>贈送次數與上限</legend>
           <div className="grid gap-3 sm:grid-cols-2">{limit("perGrant")}{limit("activityCap")}</div>

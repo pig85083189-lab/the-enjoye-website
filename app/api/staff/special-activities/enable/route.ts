@@ -56,7 +56,9 @@ export async function POST(request: Request) {
     });
     if (result.error) return reply({ error: result.error.message === "award_policy_not_ready"
       ? "部分權益尚未連接正式付款或核銷，無法啟用。"
-      : "啟用失敗，請重新確認活動版本、獎池及參加資格。" }, 409);
+      : result.error.message === "paid_bag_checkout_not_ready"
+        ? "儲值福袋的加購及核銷尚未完成，級距僅可儲存為草稿。"
+        : "啟用失敗，請重新確認活動版本、獎池及參加資格。" }, 409);
     return reply({ initialized: result.data });
   } catch {
     return reply({ error: "啟用暫時無法完成" }, 503);

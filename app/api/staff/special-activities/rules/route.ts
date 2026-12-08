@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
-import { readAwardAddons, readQualificationCatalog } from "@/lib/special-activities/qualification-catalog";
+import { readAwardAddons, readQualificationCatalog, readTopUpPoolDrafts } from "@/lib/special-activities/qualification-catalog";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { evaluateRule, idPattern, parseRule, type Catalog } from "@/lib/special-activities/qualification";
+
+import { parseTopUpTiers } from "@/lib/special-activities/top-up-amount";
 
 export const dynamic = "force-dynamic";
 const courseBagId = "1f394965-143c-4c0d-a24c-74ba09ecd90b";
@@ -19,6 +21,10 @@ export async function GET(request: Request) {
   const db=createBeautyOsFinanceClient();
   if(!db)return reply({error:"資料庫無法使用"},503);
   try {
+    if(new URL(request.url).searchParams.get("topUpPools")==="1") {
+      if(id===courseBagId) return reply({error:"此活動沿用既有福袋設定。"},403);
+      return reply({pools:await readTopUpPoolDrafts(db,id)});
+    }
     const [current,options]=await Promise.all([db.rpc("special_activity_qualification_read",{p_org:org,p_activity:id}),readQualificationCatalog(db)]);
     if(current.error)throw current.error;
     if(!current.data)return reply({error:"找不到活動"},404);
@@ -44,7 +50,8 @@ export async function POST(request: Request) {
   const db=createBeautyOsFinanceClient();
   if(!db)return reply({error:"資料庫無法使用"},503);
   try {
-    const rule=parseRule(payload.configuration,await readQualificationCatalog(db),payload.id!==courseBagId);
+    const catalog=await readQualificationCatalog(db);
+    const rule=parseRule(payload.configuration,catalog,payload.id!==courseBagId);
     if(!rule)return reply({error:"請確認規則、限額及正式選項"},400);
     if(payload.action==="preview") {
       const matches=payload.matches;
@@ -83,6 +90,15 @@ export async function POST(request: Request) {
       return reply({matched:evaluateRule(rule,facts),eligibleTransaction:true});
     }
     if(payload.action!=="save")return reply({error:"操作無效"},400);
+    const input=payload.configuration as Record<string,unknown>;
+    if (Object.hasOwn(input,"topUpTiers")) {
+      if (payload.id===courseBagId || (rule.mode!=="automatic" && rule.mode!=="mixed"))
+        return reply({error:"儲值福袋級距僅可設定於新的自動或混合發放活動。"},400);
+      const checked=parseTopUpTiers(input.topUpTiers,{products:catalog.product??[],pools:await readTopUpPoolDrafts(db,payload.id)});
+      if("error" in checked)return reply({error:checked.error},400);
+      rule.topUpTiers=checked.tiers;
+      rule.checkoutActive=false;
+    }
     const result=await db.rpc("special_activity_qualification_save",{
       p_org:org,p_activity:payload.id,p_expected:payload.version,p_actor:staff.id,p_config:rule,
     });
