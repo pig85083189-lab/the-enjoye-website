@@ -16,7 +16,7 @@ const isId = (value: unknown): value is string => typeof value === "string" && i
 const reply = (data: object, status = 200) => Response.json(data, { status, headers: {"Cache-Control":"private, no-store"} });
 const pending = () => reply({ state:"pending", message:"交易待確認。請用原結帳單重試，勿再次收款。" },503);
 
-async function verifiedDraft(draftId: unknown) {
+export async function verifiedTreatmentCheckoutDraft(draftId: unknown) {
   const scope = await readCourseBagCheckoutScope(draftId);
   if (scope instanceof Response) return scope;
   const presentation=await scope.booking.from("checkout_items").select("id,app_id,name_snapshot")
@@ -47,7 +47,7 @@ async function verifiedDraft(draftId: unknown) {
 }
 
 export async function readTreatmentAwardQuote(draftId: unknown) {
-  const scope = await verifiedDraft(draftId);
+  const scope = await verifiedTreatmentCheckoutDraft(draftId);
   if (scope instanceof Response) return scope;
   const quote = await scope.finance.rpc("special_activity_treatment_award_options",{
     p_org:financeOrg,p_member:scope.customer,p_lines:scope.lines,
@@ -94,7 +94,7 @@ export async function runTreatmentAwardCheckout(draftId: string, revision: strin
       const allocated = walletPayments.length ? [...validated,{method:"STORED_VALUE",amount:walletAmount}] : validated;
       tenders=allocated.map((payment,index)=>({id:checkoutId+":"+index,method:payment.method,amount:payment.amount}));
     } catch { return reply({message:"請確認付款方式及應收金額"},400); }
-    const scope=await verifiedDraft(draftId);
+    const scope=await verifiedTreatmentCheckoutDraft(draftId);
     if(scope instanceof Response)return scope;
     if(scope.row.updated_at!==revision)return reply({message:"結帳已變更，請重新試算"},409);
     const current=await booking.from("checkout_payments").select("method").eq("checkout_draft_id",scope.row.id);
@@ -113,6 +113,8 @@ export async function runTreatmentAwardCheckout(draftId: string, revision: strin
     existing=await lookup();
     if(existing.error||!existing.data)return pending();
   }
+  if(existing.data.request?.purpose==="package-components")
+    return reply({state:"pending",message:"此結帳單已登記為套票加購，請沿用原交易。"},409);
   if(existing.data.actor!==actor.membership.authUserId)return reply({message:"請由原收款人核對交易"},403);
   const checkoutId=existing.data.id;
   const initialEvidence=await admin.rpc("special_activity_read_treatment_evidence",{p_checkout:checkoutId});

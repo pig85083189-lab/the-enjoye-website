@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { formatTwd } from "@/lib/commerce/money";
 
 type Tender = "CASH"|"CARD"|"TRANSFER"|"OTHER"|"STORED_VALUE";
-type Choice = {id:string;name:string;saving:number;stackable:boolean};
+type Choice = {id:string;name:string;saving:number;stackable:boolean;remaining?:number};
 type Line = {id:string;name:string;regular:number;awards:Choice[]};
 type Payment = {method:Tender;amount:number};
 type Attempt = { checkoutId:string;selections:{lineId:string;awardId:string}[];total:number;payments:Payment[];confirmed:true };
@@ -15,10 +15,11 @@ async function post(data:object) {
   const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
   return {response,data:await response.json()};
 }
-export default function TreatmentActivityAwards({draftId,revision,onActive,onCompleted}:{
-  draftId:string;revision:string;onActive:(active:boolean)=>void;onCompleted:(id:string)=>void;
+export default function TreatmentActivityAwards({draftId,revision,onActive,onCompleted,kind="award",locked=false}:{
+  kind?:"award"|"package";locked?:boolean;draftId:string;revision:string;onActive:(active:boolean)=>void;onCompleted:(id:string)=>void;
 }) {
-  const key="activity-treatment-checkout:"+draftId;
+  const packageMode=kind==="package";
+  const key=(packageMode?"package-component-checkout:":"activity-treatment-checkout:")+draftId;
   const [lines,setLines]=useState<Line[]>([]);
   const [selections,setSelections]=useState<Record<string,string>>({});
   const [tender,setTender]=useState<Tender>("CASH");
@@ -35,11 +36,15 @@ export default function TreatmentActivityAwards({draftId,revision,onActive,onCom
       const remembered=sessionStorage.getItem(key);
       if(remembered){setAttempt(JSON.parse(remembered));onActive(true);}
     }catch{setNotice("無法讀取原收款狀態，請先查核交易。");onActive(true);}
-    void post({action:"activity_award_quote",draftId}).then(({response,data})=>{
-      if(!cancelled&&response.ok&&data.available&&Array.isArray(data.lines))setLines(data.lines);
+    void post({action:packageMode?"package_component_quote":"activity_award_quote",draftId}).then(({response,data})=>{
+      if(!cancelled&&response.ok&&data.available&&Array.isArray(data.lines))
+        setLines(packageMode?data.lines.map((line:{id:string;name:string;regular:number;rights:{
+          entitlement_id:string;name:string;package_name:string;remaining:number}[]})=>({...line,
+          awards:line.rights.map(right=>({id:right.entitlement_id,name:right.package_name+" · "+right.name,
+            saving:line.regular,stackable:true,remaining:right.remaining}))})):data.lines);
     }).catch(()=>{});
     return ()=>{cancelled=true;};
-  },[draftId,key,onActive,revision]);
+  },[draftId,key,onActive,packageMode,revision]);
 
   const chosen=lines.flatMap(line=>{
     const award=line.awards.find(item=>item.id===selections[line.id]);
@@ -55,7 +60,7 @@ export default function TreatmentActivityAwards({draftId,revision,onActive,onCom
 
   async function submit(event:FormEvent) {
     event.preventDefault();
-    if(busy||(!attempt&&(!confirmed||!validPayment||!validAwards)))return;
+    if(locked||busy||(!attempt&&(!confirmed||!validPayment||!validAwards)))return;
     const pending: Attempt=attempt??{
       checkoutId:crypto.randomUUID(),selections:chosen.map(({lineId,awardId})=>({lineId,awardId})),total,confirmed:true,
       payments:total===0?[]:split?[{method:tender,amount:firstAmount},{method:split,amount:total-firstAmount}]:[{method:tender,amount:total}],
@@ -64,7 +69,9 @@ export default function TreatmentActivityAwards({draftId,revision,onActive,onCom
     try{
       sessionStorage.setItem(key,JSON.stringify(pending));
       setAttempt(pending);onActive(true);
-      const {response,data}=await post({action:"settle",draftId,expectedUpdatedAt:revision,activityAward:pending});
+      const {response,data}=await post({action:"settle",draftId,expectedUpdatedAt:revision,
+        ...(packageMode?{packageComponents:{...pending,selections:pending.selections.map(({lineId,awardId})=>({lineId,entitlementId:awardId}))}}
+          :{activityAward:pending})});
       if(response.ok&&data.bundle?.transaction?.id){
         sessionStorage.removeItem(key);setAttempt(null);onActive(false);onCompleted(data.bundle.transaction.id);
         return;
@@ -78,20 +85,20 @@ export default function TreatmentActivityAwards({draftId,revision,onActive,onCom
     }finally{setBusy(false);}
   }
 
-  if(!lines.length&&!attempt&&!notice)return null;
+  if((locked&&!attempt)||(!lines.length&&!attempt&&!notice))return null;
   return <form onSubmit={submit} className="space-y-3 rounded-2xl border border-[#ebdbb8] bg-[#faf5ed] p-3 text-sm text-[#472931]">
-    <h3 className="font-semibold text-[#81152f]">會員可用中獎權益</h3>
-    {!attempt&&<fieldset disabled={busy} className="space-y-2">
+    <h3 className="font-semibold text-[#81152f]">{packageMode?"會員可用套票及加購":"會員可用中獎權益"}</h3>
+    {!attempt&&<fieldset disabled={busy||locked} className="space-y-2">
       {lines.filter(line=>line.awards.length).map(line=><label key={line.id} className="block">
         {line.name} · 原價 {formatTwd(line.regular)}
         <select className="mt-1 block w-full rounded-lg border bg-white p-2" value={selections[line.id]??""} onChange={event=>{
           const next={...selections,[line.id]:event.target.value};
           setSelections(next);setConfirmed(false);onActive(Object.values(next).some(Boolean));
         }}>
-          <option value="">不使用優惠</option>
+          <option value="">{packageMode?"正常收費":"不使用優惠"}</option>
           {line.awards.map(award=><option key={award.id} value={award.id}
-            disabled={Object.entries(selections).some(([id,value])=>id!==line.id&&value===award.id)}>
-            {award.name} · 成交價 {formatTwd(line.regular-award.saving)}
+            disabled={!packageMode&&Object.entries(selections).some(([id,value])=>id!==line.id&&value===award.id)}>
+            {award.name} · {packageMode?`剩餘 ${award.remaining} 次`:`成交價 ${formatTwd(line.regular-award.saving)}`}
           </option>)}
         </select>
       </label>)}
@@ -120,8 +127,8 @@ export default function TreatmentActivityAwards({draftId,revision,onActive,onCom
     </fieldset>}
     {notice&&<p role="status">{notice}</p>}
     {(attempt||chosen.length>0)&&<button className="rounded-lg bg-[#81152f] px-4 py-2 font-semibold text-white disabled:opacity-50"
-      type="submit" disabled={busy||(!attempt&&(!confirmed||!validPayment||!validAwards))}>
-      {attempt?"以原交易核對付款與核銷":"確認收款並使用中獎權益"}
+      type="submit" disabled={locked||busy||(!attempt&&(!confirmed||!validPayment||!validAwards))}>
+      {attempt?"以原交易核對付款與核銷":packageMode?"確認收款並使用套票":"確認收款並使用中獎權益"}
     </button>}
   </form>;
 }

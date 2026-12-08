@@ -5,6 +5,23 @@ begin;
 alter table public.package_definitions add column component_plan jsonb
   check(component_plan is null or jsonb_typeof(component_plan)='array');
 
+-- Existing staff table grants still apply to ordinary definitions. Advanced
+-- plans must pass the scoped Manager/Booking catalogue server validation.
+create function public.package_component_fence_definition_writes()
+returns trigger language plpgsql set search_path='' as $$
+begin
+  if (new.component_plan is not null or (tg_op='UPDATE' and old.component_plan is not null))
+     and coalesce(nullif(current_setting('request.jwt.claim.role',true),''),
+       nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'role') is distinct from 'service_role' then
+    raise exception 'package_component_definition_requires_server';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.package_component_fence_definition_writes() from public,anon,authenticated,service_role;
+create trigger package_component_fence_definition_writes before insert or update on public.package_definitions
+  for each row execute function public.package_component_fence_definition_writes();
+
 create table public.package_component_purchase_quotes (
   draft_id uuid primary key references public.checkout_drafts(id) on delete cascade,
   definition_id uuid not null references public.package_definitions(id),

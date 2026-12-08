@@ -69,12 +69,13 @@ export function PackageSellModal({
   const [purchaseCheckout, setPurchaseCheckout] = useState<{ draft: CheckoutDraft; transaction: Transaction | null } | null>(null);
 
   const [remoteDefinitions, setRemoteDefinitions] = useState<PackageDefinition[]>([]);
+  const [remoteComponents,setRemoteComponents]=useState<Record<string,{kind:string;name:string;units:number}[]>>({});
   const [remoteServiceNames, setRemoteServiceNames] = useState<Record<string, string>>({});
   const [catalogError, setCatalogError] = useState(false);
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    setRemoteDefinitions([]);
+    setRemoteDefinitions([]);setRemoteComponents({});
     setRemoteServiceNames({});
     setCatalogError(false);
     void (async () => {
@@ -121,6 +122,9 @@ export function PackageSellModal({
         }));
         if (!controller.signal.aborted) {
           setRemoteDefinitions(mapped);
+          setRemoteComponents(Object.fromEntries(rows.flatMap(row=>typeof row.app_id==="string"&&Array.isArray(row.component_plan)
+            ?[[row.app_id,row.component_plan.filter(item=>item&&typeof item.name==="string"&&Number.isInteger(item.units))]]:[])));
+
           setRemoteServiceNames(names);
         }
       } catch {
@@ -314,7 +318,9 @@ export function PackageSellModal({
             <div className="flex justify-between"><span className="text-secondary-text">顧客</span><span>{selected.name}</span></div>
             <div className="flex justify-between"><span className="text-secondary-text">套票名稱</span><span>{definition.name}</span></div>
             <div className="flex justify-between"><span className="text-secondary-text">購買堂數</span><span>{definition.sessionCount} 堂</span></div>
-            <div><p className="text-secondary-text">指定療程</p><p className="mt-1">{definition.includedServices.map(row => remoteServiceNames[row.serviceId] ?? serviceNames[row.serviceId] ?? "療程名稱待確認").join("、")}</p></div>
+            {remoteComponents[definition.id]?.length?<ul className="space-y-1">{remoteComponents[definition.id].map((item,index)=>
+              <li key={index}>{item.kind==="SERVICE"?"主課程":"加購"} · {item.name} · {item.units} {item.kind==="SERVICE"?"堂":"次"}</li>)}</ul>
+              :<div><p className="text-secondary-text">指定療程</p><p className="mt-1">{definition.includedServices.map(row => remoteServiceNames[row.serviceId] ?? serviceNames[row.serviceId] ?? "療程名稱待確認").join("、")}</p></div>}
             <div className="flex justify-between"><span className="text-secondary-text">有效期限</span><span>{planValidityLabel(definition.validityDays)}</span></div>
             <div className="flex justify-between border-t border-border pt-3 font-semibold"><span>應付金額</span><span>{formatTwd(chosenAward?.amount??definition.priceMinor)}</span></div>
           </div>

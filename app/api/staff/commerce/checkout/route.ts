@@ -1,3 +1,4 @@
+import {packageComponentsEnabled,quotePackageComponents,settlePackageComponents} from "@/lib/commerce/package-component-checkout";
 import { readTreatmentAwardQuote, runTreatmentAwardCheckout } from "@/lib/commerce/special-activity-treatment-checkout";
 import { settleFirstCourseBagCheckout } from "@/lib/commerce/course-bag-first-settlement";
 import { recoverCourseBagCheckout } from "@/lib/commerce/course-bag-checkout-recovery";
@@ -66,6 +67,7 @@ export async function POST(request: Request) {
     const treatmentAwardsEnabled = process.env.SPECIAL_ACTIVITY_TREATMENT_CHECKOUT_ENABLED === "true";
     if (action === "activity_award_quote") return treatmentAwardsEnabled
       ? readTreatmentAwardQuote(body.draftId) : fail(404, "療程中獎權益尚未開放");
+    if (action === "package_component_quote") return quotePackageComponents(body.draftId);
     if (action === "course_bag_quote") return readCourseBagCheckoutQuote(body.draftId);
     if (action === "hydrate") {
       const appointmentId = typeof body.appointmentId === "string" ? body.appointmentId.trim() : "";
@@ -167,6 +169,13 @@ export async function POST(request: Request) {
     }
 
     if (action === "settle") {
+      if(body.packageComponents!==undefined&&(body.activityAward!==undefined||body.courseBag!==undefined))
+        return fail(400,"請選擇一種優惠流程");
+      if(body.packageComponents!==undefined||packageComponentsEnabled()){
+        if(request.headers.get("origin")!==new URL(request.url).origin)return fail(403,"來源驗證失敗");
+        const result=await settlePackageComponents(draftId,expectedUpdatedAt,body.packageComponents);
+        if(result)return result;
+      }
       if (body.activityAward !== undefined && (!treatmentAwardsEnabled || body.courseBag !== undefined))
         return fail(409, "療程中獎權益目前無法收款");
       if (treatmentAwardsEnabled) {
