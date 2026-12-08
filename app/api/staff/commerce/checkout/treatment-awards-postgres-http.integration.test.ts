@@ -288,6 +288,70 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("recovers a multi-course mixed-tender Boo
           .toEqual(onePrize.prizePool);
         expect((await finance.query(`select has_function_privilege('service_role',
          'public.special_activity_stage_top_up_bag_payment(uuid,uuid,integer,uuid,uuid,text,uuid,bigint,integer,bigint,text)','execute') allowed`)).rows[0].allowed).toBe(false);
+        await finance.query(await migration("migrations/20261208133000_special_activity_current_top_up_checkout.sql"));
+        const discountedActivity=randomUUID(), [lowPool,highPool]=[randomUUID(),randomUUID()];
+        const discountedPool={prizePool:[{name:"8 折",weight:1,stock:1,policy:{type:"percent_coupon",amount:20}}]};
+        for (const poolId of [lowPool,highPool])
+          await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft) values($1,$2,'pool','draft',$3)",
+            [poolId,fOrg,discountedPool]);
+        await finance.query("insert into special_activity_designs(id,organization_id,title,status) values($1,$2,'discounted top-up','draft')",[discountedActivity,fOrg]);
+        expect((await save(discountedActivity,tierDraft(tier("A","6600","11999",lowPool),tier("B","12000",null,highPool)))).rows[0].value).toBe(1);
+        const discountedOrder=randomUUID();
+        const newOrder=(order:string,who=member,planned=12000)=>finance.query(
+          "select special_activity_current_top_up_open($1,$2,$3,1,$4,$5,'staff-fixture',$6)",[order,fOrg,discountedActivity,who,fLocation,planned]);
+        const payBag=(db:any,order=discountedOrder)=>db.query("select special_activity_current_top_up_bag_paid($1,$2,'staff-fixture','CARD',500) id",[order,fOrg]);
+        const drawTopUp=(db:any,order=discountedOrder,who=member)=>db.query("select special_activity_current_top_up_draw($1,$2,$3) percent",[order,fOrg,who]);
+        const payPrincipal=(db:any,amount=9600,order=discountedOrder)=>db.query(
+          "select special_activity_current_top_up_settle($1,$2,'staff-fixture','CARD',$3) id",[order,fOrg,amount]);
+        const review=(order:string)=>finance.query(
+          "select special_activity_current_top_up_request_cancel($1,$2,'staff-fixture','isolated review fixture') state",[order,fOrg]);
+        const readTopUp=async(order=discountedOrder)=> (await finance.query(
+          "select state,tier->>'name' as tier,planned,percent_paid,principal_due,unknown_stage from special_activity_current_top_up_orders where id=$1",[order])).rows[0];
+        const unknown=(stage:string,order=discountedOrder)=>finance.query(
+          "select special_activity_current_top_up_mark_unknown($1,$2,'staff-fixture',$3) marked",[order,fOrg,stage]);
+        const balanceBeforeDiscount=await balance();
+        await newOrder(discountedOrder);
+        expect(await readTopUp()).toMatchObject({state:"pending_bag",tier:"B",planned:"12000",percent_paid:null});
+        await expect(drawTopUp(finance)).rejects.toThrow("top_up_draw_unavailable");
+        await expect(payPrincipal(finance)).rejects.toThrow("top_up_principal_payment_invalid");
+        expect((await unknown("bag")).rows[0].marked).toBe(true);
+        expect(await readTopUp()).toMatchObject({state:"pending_bag",unknown_stage:"bag"});
+        const bagReceipts=await Promise.all([finance,second].map(db=>payBag(db)));
+        expect(bagReceipts[0].rows[0].id).toBe(bagReceipts[1].rows[0].id);
+        const foreignMember=randomUUID();
+        await finance.query("insert into customers(id,organization_id,full_name) values($1,$2,'second fixture member')",[foreignMember,fOrg]);
+        await finance.query("insert into member_line_customer_links values($1,$2,$3,now())",[fOrg,foreignMember,"b1".repeat(32)]);
+        await expect(drawTopUp(finance,discountedOrder,foreignMember)).rejects.toThrow("top_up_draw_unavailable");
+        const otherOrder=randomUUID();
+        await newOrder(otherOrder,foreignMember);
+        await expect(payBag(second,otherOrder)).rejects.toThrow("top_up_pool_sold_out");
+        expect((await review(otherOrder)).rows[0].state).toBe("cancelled");
+        const drawReplay=await Promise.all([finance,second].map(db=>drawTopUp(db)));
+        expect(drawReplay.map(result=>result.rows[0].percent)).toEqual([80,80]);
+        expect(await readTopUp()).toMatchObject({state:"drawn",tier:"B",planned:"12000",percent_paid:80,principal_due:"9600"});
+        expect(await balance()).toBe(balanceBeforeDiscount);
+        await expect(newOrder(discountedOrder,member,13000)).rejects.toThrow("top_up_order_changed");
+        expect((await unknown("principal")).rows[0].marked).toBe(true);
+        await expect(payPrincipal(finance,9500)).rejects.toThrow("top_up_principal_payment_invalid");
+        expect(await readTopUp()).toMatchObject({state:"drawn",unknown_stage:"principal",percent_paid:80});
+        const receipts=await Promise.all([finance,second].map(db=>payPrincipal(db)));
+        expect(receipts[0].rows[0].id).toBe(receipts[1].rows[0].id);
+        expect(await readTopUp()).toMatchObject({state:"settled",unknown_stage:null});
+        expect(await balance()).toBe(balanceBeforeDiscount+12000);
+        const accounting=(await finance.query(`select core.total_minor::int principal,bag.total_minor::int bag,
+           (bag.total_minor+core.total_minor)::int collected,core.discount_total_minor::int saving,
+           (select sum(amount_delta_minor)::int from stored_value_ledger_entries where transaction_id=core.id) credited
+          from special_activity_current_top_up_orders o
+          join transactions core on core.id=o.principal_receipt join transactions bag on bag.id=o.bag_receipt where o.id=$1`,
+        [discountedOrder])).rows[0];
+        expect(accounting).toEqual({principal:9600,bag:500,collected:10100,saving:2400,credited:12000});
+        expect((await review(discountedOrder)).rows[0].state).toBe("review");
+        expect((await drawTopUp(finance)).rows[0].percent).toBe(80);
+        await expect(newOrder(randomUUID())).rejects.toThrow("top_up_review_required");
+        expect(await balance()).toBe(balanceBeforeDiscount+12000);
+        expect((await finance.query(
+          "select has_function_privilege('service_role','public.special_activity_current_top_up_settle(uuid,uuid,text,text,bigint)','execute') allowed"
+        )).rows[0].allowed).toBe(false);
         expect(await status()).toEqual(sale);
       }});
     });
