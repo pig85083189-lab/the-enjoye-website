@@ -557,7 +557,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1",[courseRights[1]])).toBe(0);
    for(const path of ["20261208133000_special_activity_current_top_up_checkout.sql","20261208150000_special_activity_top_up_operations.sql"]) await finance.query(await readFile("supabase/migrations/"+path,"utf8"));
    await finance.query(await readFile("supabase/migrations/20261208163000_special_activity_top_up_release_approval.sql","utf8"));
-   const approvePayload={action:"approveTopUp",id:newTopup,ruleVersion:1,
+   const approvePayload={action:"approveTopUp",id:newTopup,ruleVersion:1,fingerprint:"0".repeat(64),
      updated_at:await q(finance,"select updated_at::text value from special_activity_designs where id=$1",[newTopup])};
    expect((await post("/enable",approvePayload)).status).toBe(409);
    await finance.query("update special_activity_designs set status='published',published_design=$2 where id=$1",[
@@ -569,7 +569,12 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    clients.role="STAFF";
    expect((await post("/enable",approvePayload)).status).toBe(403);
    clients.role="MANAGER";
-   const approved=await post("/enable",approvePayload);
+   const previewApproval=await q(finance,"select special_activity_top_up_review_release($1,$2,1,$3) value",[org,newTopup,approvePayload.updated_at]);
+   expect(previewApproval.tiers[0].pool[0]).toMatchObject({stock:3,name:"8折"});
+   await finance.query("update special_activity_designs set draft=jsonb_set(draft,'{prizePool,0,stock}','4') where id=$1",[poolId]);
+   expect((await post("/enable",{...approvePayload,fingerprint:previewApproval.fingerprint})).status).toBe(409);
+   await finance.query("update special_activity_designs set draft=jsonb_set(draft,'{prizePool,0,stock}','3') where id=$1",[poolId]);
+   const approved=await post("/enable",{...approvePayload,fingerprint:previewApproval.fingerprint});
    expect(approved.status,await approved.clone().text()).toBe(200);
    expect(await approved.json()).toEqual({version:1,salesEnabled:false});
    expect(await q(finance,"select enabled value from special_activity_current_top_up_releases where activity_id=$1",[newTopup])).toBe(false);

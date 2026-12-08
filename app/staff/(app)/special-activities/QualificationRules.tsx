@@ -23,7 +23,10 @@ export default function QualificationRules({ activity }: { activity: string }) {
   const [search, setSearch] = useState<Record<string,string>>({});
   const [sampleTopUp, setSampleTopUp] = useState("");
   const [busy, setBusy] = useState(false);
-  const [approvalVersion, setApprovalVersion] = useState<{version:number;updated_at:string} | null>(null);
+  const [approvalVersion, setApprovalVersion] = useState<{version:number;updated_at:string;fingerprint:string;rules:string;tiers:{
+    name:string;productName:string;minimum:string;maximum:string|null;perMember:number|null;
+    pool:{name:string;stock:number;weight:number;policy:{amount:number}}[];
+  }[]} | null>(null);
   const [notice, setNotice] = useState("");
   const bagKind = draft.oilBag ? "oil" : draft.courseBag ? "course" : "";
   const bag = draft.oilBag ?? draft.courseBag;
@@ -63,7 +66,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
       const endpoint="/api/staff/special-activities/enable";
       const response = approvalVersion
         ? await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({action:"approveTopUp",id:activity,ruleVersion:approvalVersion.version,updated_at:approvalVersion.updated_at})})
+          body:JSON.stringify({action:"approveTopUp",id:activity,ruleVersion:approvalVersion.version,updated_at:approvalVersion.updated_at,fingerprint:approvalVersion.fingerprint})})
         : await fetch(endpoint+"?"+new URLSearchParams({activity,approval:"topUp"}),{cache:"no-store"});
       const data=await response.json();
       if (!response.ok) throw Error(data.error || "核准未完成");
@@ -258,7 +261,15 @@ export default function QualificationRules({ activity }: { activity: string }) {
         {draft.topUpTiers&&<section className={card}>
           <h3 className={heading}>儲值福袋發布核准</h3>
           <p>請先儲存級距並發布活動展示與條款。核准使用雲端已儲存版本。</p>
-          {approvalVersion&&<p>確認已複核版本 {approvalVersion.version} 的商品、級距、折扣、獎池庫存與上限。核准後販售仍關閉。</p>}
+          {approvalVersion&&<>
+            <p>資格版本 {approvalVersion.version} · 核准後販售仍關閉。</p>
+            <p className="whitespace-pre-wrap">{approvalVersion.rules}</p>
+            <ul className="space-y-2">{approvalVersion.tiers.map(tier=><li key={tier.name+":"+tier.minimum}>
+              <p>{tier.name} · {tier.productName} · NT$500 · 儲值 {tier.minimum}–{tier.maximum??"無上限"}</p>
+              <p>每筆一袋 · 每位會員 {tier.perMember===null?"不限":tier.perMember+" 袋"}</p>
+              <ul>{tier.pool.map((prize,index)=><li key={index}>{prize.name} · 減 {prize.policy.amount}% · 庫存 {prize.stock} · 權重 {prize.weight}</li>)}</ul>
+            </li>)}</ul>
+          </>}
           <button type="button" className={field+" sm:w-auto"} onClick={()=>void reviewTopUp()}>
             {approvalVersion?"確認核准版本":"核對發布版本"}
           </button>

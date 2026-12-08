@@ -255,4 +255,53 @@ $$;
 revoke all on function public.special_activity_paid_course_bag_has_receipt(uuid,uuid,uuid,uuid) from public,anon,authenticated,service_role;
 grant execute on function public.special_activity_paid_course_bag_has_receipt(uuid,uuid,uuid,uuid) to service_role;
 
+create or replace function public.special_activity_free_bag_member_rights(p_org uuid,p_activity uuid,p_member uuid)
+returns jsonb language sql stable security definer set search_path='' as $$
+  with release as (
+    select r.* from public.special_activity_free_bag_releases r
+    join public.special_activity_designs a on a.id=r.activity_id and a.organization_id=p_org and a.status='published'
+      and a.qualification_activated_at is null
+    where r.activity_id=p_activity and r.organization_id=p_org and r.enabled
+      and public.customer_line_membership_is_current(p_org,p_member)
+  ), units as (
+    select u.id,s.receipt_id,s.version,u.expires_at,case
+      when u.review_required or t.status='VOIDED' then 'review'
+      when u.revoked_at is not null then 'revoked'
+      when u.drawn_at is not null then 'drawn'
+      when u.expires_at<=now() then 'expired'
+      when t.status='COMPLETED' and t.voided_at is null then 'ready' else 'pending' end as state
+    from release r
+    join public.special_activity_oil_bag_sales s on r.kind='oil' and s.activity_id=r.activity_id and s.version=r.version
+      and s.customer_id=p_member and s.organization_id=r.organization_id
+    join public.special_activity_oil_bag_units u on u.organization_id=s.organization_id and u.request_id=s.request_id
+    join public.transactions t on t.id=s.receipt_id and t.organization_id=r.organization_id
+    union all
+    select u.id,o.bag_receipt_id,o.version,o.expires_at,case
+      when exists(select from public.special_activity_paid_bag_refund_reviews rvr where rvr.receipt_id=t.id and rvr.organization_id=o.organization_id) or b.status='VOIDED' or t.status='VOIDED' or t.voided_at is not null then 'review'
+      when u.drawn_at is not null then 'drawn'
+      when o.expires_at<=now() then 'expired'
+      when t.status='COMPLETED' and t.voided_at is null then 'ready' else 'pending' end
+    from release r
+    join public.special_activity_qualified_course_bag_orders o on r.kind='course' and o.activity_id=r.activity_id and o.version=r.version
+      and o.customer_id=p_member and o.organization_id=r.organization_id
+    join public.special_activity_qualified_course_bag_units u on u.organization_id=o.organization_id and u.request_id=o.request_id
+    join public.transactions t on t.id=o.bag_receipt_id and t.organization_id=r.organization_id
+    left join public.special_activity_booking_evidence b on b.transaction_id=o.booking_receipt_id and b.organization_id=r.organization_id
+  ), awards as (
+    select d.id,d.prize_name,d.created_at,d.redeemed_at,d.expires_at,d.review_required or u.state='review' as review_required,
+      d.award_snapshot as policy, (select count(*) from public.special_activity_award_uses x where x.draw_id=d.id) as used,
+      oil.unit_limit as "oilPurchaseLimit",oil.units_used as "oilPurchasedQuantity",
+      (select coalesce(jsonb_agg(to_jsonb(h)),'[]'::jsonb)
+        from public.special_activity_award_receipt_history(p_org,p_activity,p_member) h where h.draw_id=d.id) as redemptions
+    from units u join public.special_activity_draw_records d on d.id=u.id and d.activity_id=p_activity and d.member_id=p_member::text
+    left join public.special_activity_oil_bag_awards oil on oil.draw_id=d.id
+    order by d.created_at desc,d.id limit 100
+  )
+  select jsonb_build_object(
+    'remaining',(select count(*) from units where state='ready'),
+    'nextUnitId',(select id from units where state='ready' order by expires_at,id limit 1),
+    'records',(select coalesce(jsonb_agg(to_jsonb(a)),'[]'::jsonb) from awards a))
+  from release;
+$$;
+
 commit;

@@ -46,8 +46,35 @@ end;
 $$;
 revoke all on function public.special_activity_top_up_approval_pools(uuid,uuid,jsonb) from public,anon,authenticated,service_role;
 
+create function public.special_activity_top_up_review_release(p_org uuid,p_activity uuid,p_version integer,p_updated_at timestamptz)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare a public.special_activity_designs%rowtype; config jsonb; pools jsonb; tiers jsonb;
+begin
+  select * into a from public.special_activity_designs
+    where id=p_activity and organization_id=p_org and status='published' and qualification_activated_at is null
+      and p_activity<>'1f394965-143c-4c0d-a24c-74ba09ecd90b' and updated_at=p_updated_at;
+  if not found then raise exception 'top_up_approval_version_conflict' using errcode='23514'; end if;
+  select configuration into config from public.special_activity_qualification_versions where activity_id=p_activity
+    and version=p_version and version=(select max(version) from public.special_activity_qualification_versions where activity_id=p_activity);
+  if not found or config->>'checkoutActive' is distinct from 'false' or not (config ? 'topUpTiers') then
+    raise exception 'top_up_approval_version_conflict' using errcode='23514';
+  end if;
+  if coalesce(a.published_design->>'title','')='' or length(btrim(coalesce(a.published_design->>'rules','')))=0 then
+    raise exception 'top_up_approval_missing_terms' using errcode='23514';
+  end if;
+  pools:=public.special_activity_top_up_approval_pools(p_org,p_activity,config->'topUpTiers');
+  select jsonb_agg(t.item||jsonb_build_object('productName',p.name,'pool',pools->(t.item->>'poolActivityId')) order by t.position)
+    into tiers from jsonb_array_elements(config->'topUpTiers') with ordinality t(item,position)
+    join public.products p on p.id::text=t.item->>'productId' and p.organization_id=p_org;
+  return jsonb_build_object('version',p_version,'updated_at',a.updated_at,'rules',a.published_design->>'rules','tiers',tiers,
+    'fingerprint',encode(extensions.digest(jsonb_build_array(a.published_design,config,pools)::text,'sha256'),'hex'));
+end;
+$$;
+revoke all on function public.special_activity_top_up_review_release(uuid,uuid,integer,timestamptz) from public,anon,authenticated,service_role;
+grant execute on function public.special_activity_top_up_review_release(uuid,uuid,integer,timestamptz) to service_role;
+
 create function public.special_activity_approve_top_up_release(
- p_org uuid,p_activity uuid,p_version integer,p_updated_at timestamptz,p_actor text
+ p_org uuid,p_activity uuid,p_version integer,p_updated_at timestamptz,p_actor text,p_fingerprint text
 ) returns jsonb language plpgsql security definer set search_path='' as $$
 declare a public.special_activity_designs%rowtype; config jsonb; latest integer; pools jsonb; previous jsonb;
 begin
@@ -74,7 +101,14 @@ begin
   if exists(select from public.special_activity_current_top_up_releases r where r.activity_id=p_activity and r.enabled) then
     raise exception 'top_up_approval_already_enabled' using errcode='23514';
   end if;
+  perform p.id from public.special_activity_designs p
+    where exists(select from jsonb_array_elements(config->'topUpTiers') t where t->>'poolActivityId'=p.id::text)
+    order by p.id for share;
   pools:=public.special_activity_top_up_approval_pools(p_org,p_activity,config->'topUpTiers');
+  if p_fingerprint is distinct from
+    encode(extensions.digest(jsonb_build_array(a.published_design,config,pools)::text,'sha256'),'hex') then
+    raise exception 'top_up_approval_preview_stale' using errcode='23514';
+  end if;
   select jsonb_build_object('pools',r.pool_snapshots,'published',r.published_snapshot) into previous
     from public.special_activity_top_up_approvals r where r.activity_id=p_activity and r.version=p_version;
   if found and previous is distinct from jsonb_build_object('pools',pools,'published',a.published_design) then
@@ -88,9 +122,9 @@ begin
   return jsonb_build_object('version',p_version,'salesEnabled',false);
 end;
 $$;
-revoke all on function public.special_activity_approve_top_up_release(uuid,uuid,integer,timestamptz,text)
+revoke all on function public.special_activity_approve_top_up_release(uuid,uuid,integer,timestamptz,text,text)
 from public,anon,authenticated,service_role;
-grant execute on function public.special_activity_approve_top_up_release(uuid,uuid,integer,timestamptz,text) to service_role;
+grant execute on function public.special_activity_approve_top_up_release(uuid,uuid,integer,timestamptz,text,text) to service_role;
 
 -- Opening is deliberately separate. Any future enable also compares the
 -- saved version, displayed terms and pool terms with the reviewed snapshot.
