@@ -50,6 +50,27 @@ export async function GET(request: Request) {
   const result = await scope(input);
   if (result instanceof Response) return result;
   const { db, actor: _actor, role: _role, ...ids } = result;
+  if (input.view === "tiers" && !order) {
+    const releases = await db.from("special_activity_current_top_up_releases")
+      .select("activity_id,version").eq("organization_id", ids.p_org);
+    if (releases.error) return reply({ error: "目前無法載入活動級距" }, 503);
+    const versions = await Promise.all((releases.data ?? []).map(async release => {
+      const result = await db.from("special_activity_qualification_versions")
+        .select("configuration").eq("activity_id", release.activity_id)
+        .eq("version", release.version).maybeSingle();
+      return { release, ...result };
+    }));
+    if (versions.some(version => version.error)) return reply({ error: "目前無法載入活動級距" }, 503);
+    return reply({ tiers: versions.flatMap(({ release, data }) => {
+      const tiers: unknown = data?.configuration?.topUpTiers;
+      return Array.isArray(tiers) ? tiers.flatMap(tier => {
+        if (typeof tier?.name !== "string" || !validAmount(tier.minimum) || !validAmount(tier.price) ||
+            (tier.maximum != null && !validAmount(tier.maximum))) return [];
+        return [{ activityId: release.activity_id, name: tier.name, minimum: tier.minimum,
+          maximum: tier.maximum ?? null, price: tier.price }];
+      }) : [];
+    }) });
+  }
   const planned = Number(input.planned);
   const { data, error } = await db.rpc("special_activity_top_up_staff_offer", {
     ...ids, p_planned: validAmount(planned) ? planned : null, p_order: order || null,

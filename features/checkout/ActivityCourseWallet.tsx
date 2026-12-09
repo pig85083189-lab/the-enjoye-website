@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect,useState} from "react";
+import { createPortal } from "react-dom";
 import {formatTwd} from "@/lib/commerce/money";
 import type { ActivityWalletLot } from "@/lib/commerce/checkout-stored-value";
 
@@ -8,8 +9,9 @@ type Lot = ActivityWalletLot & {payable: number};
 type Quote={available:boolean;blocked:boolean;regular:number;lots:Lot[]};
 type Payment={checkoutId:string;lotId:string;total:number};
 
-export default function ActivityCourseWallet({draftId,revision,visible,readOnly,lots,locked,onGeneral,onActive,onCompleted}:{
+export default function ActivityCourseWallet({draftId,revision,visible,readOnly,actionSlot,balance,totalBalance,balanceStatus,generalSelected,lots,locked,onGeneral,onActive,onCompleted}:{
  draftId:string;revision:string;visible:boolean;readOnly:boolean;lots?:ActivityWalletLot[];
+ actionSlot:HTMLElement|null;balance:number|null;totalBalance?:number;balanceStatus:string;generalSelected:boolean;
  locked:boolean;onGeneral:()=>void;onActive:(active:boolean)=>void;onCompleted:(id:string)=>void;
 }){
  const endpoint="/api/staff/commerce/checkout";
@@ -34,9 +36,9 @@ export default function ActivityCourseWallet({draftId,revision,visible,readOnly,
    return ()=>cancel.abort();
  },[draftId,revision,key,visible,readOnly]);
  useEffect(()=>{
-   onActive(Boolean((choice&&quoteRevision===revision&&quote?.available&&!quote.blocked)||payment));
+   onActive(Boolean((choice&&quoteRevision===revision&&quote?.available&&!quote.blocked&&!locked&&!readOnly)||payment));
    return ()=>onActive(false);
- },[choice,quote,quoteRevision,revision,payment,onActive]);
+ },[choice,quote,quoteRevision,revision,payment,locked,readOnly,onActive]);
  const currentQuote=quoteRevision===revision?quote:null;
  const lot=currentQuote?.lots?.find(item=>item.id===choice);
  const canChoose=Boolean(currentQuote?.available&&!currentQuote.blocked&&!locked&&!readOnly);
@@ -61,43 +63,58 @@ export default function ActivityCourseWallet({draftId,revision,visible,readOnly,
    }catch(error){setMessage(error instanceof Error?error.message:"請使用原結帳單重試");}
    finally{setBusy(false);}
  }
- if ((!visible || !displayedLots.length) && !payment) return null;
- return <section className="space-y-2 rounded-2xl border border-border p-3 text-sm">
-   <h3 className="font-semibold">活動儲值批次</h3>
-   {!payment && <>
-     <ul className="space-y-1">
-       {displayedLots.map(item=><li key={item.id}>
-         {item.tier} · 主課程 {item.rate}% · 餘額 {formatTwd(item.remaining)} · {item.receipt}
-       </li>)}
-     </ul>
-     {currentQuote?.blocked ? <p>含加購、非主課程品項或混合付款時，暫不支援活動批次付款。</p>
-       : quoteRevision !== revision ? <p>正在核對此結帳單的活動批次。</p>
-       : !currentQuote?.available && !readOnly ? <p>此結帳單目前無法使用活動批次。請確認主課程及會員資格。</p>
-       : null}
-     {!readOnly && <label className="block">儲值金付款方式
-       <select className="mt-1 block w-full rounded-lg border p-2" value={choice}
-         disabled={locked||busy} onChange={event=>{
-           const id=event.target.value;
-           setSelection({revision,id:id==="general"?"":id});
-           if(id==="general")onGeneral();
-         }}>
-         <option value="">選擇儲值金付款方式</option>
-         <option value="general">使用一般儲值金</option>
-         {displayedLots.map(item=>{
-           const priced=currentQuote?.lots.find(entry=>entry.id===item.id);
-           return <option key={item.id} value={item.id} disabled={!canChoose||!priced||priced.remaining<priced.payable}>
-             {item.tier} · 主課程 {item.rate}% · {formatTwd(item.remaining)}{!item.remaining?"（已用完）":""}
-           </option>;
-         })}
-       </select>
-     </label>}
-     {lot&&currentQuote&&!currentQuote.blocked&&<p>主課程原價 {formatTwd(currentQuote.regular)}・優惠金額 {formatTwd(currentQuote.regular-lot.payable)}・實際扣款 {formatTwd(lot.payable)}・
-       {lot.remaining<lot.payable?"此批餘額不足":"扣款後餘額 "+formatTwd(lot.remaining-lot.payable)}</p>}
-   </>}
-   {(payment||lot)&&<button type="button" className="rounded-lg border px-3 py-2 disabled:opacity-50"
-     onClick={()=>void submit()} disabled={readOnly||busy||(!payment&&(!canChoose||!!lot&&lot.remaining<lot.payable))}>
-     {payment?"用原交易重試":"確認活動儲值扣款"}
-   </button>}
-   {message&&<p role="status">{message}</p>}
- </section>;
+ if (!visible && !payment && !lot) return null;
+
+ const action = (payment || (lot && canChoose)) && !readOnly && (
+   <button type="button" onClick={() => void submit()}
+     className="min-h-12 w-full rounded-2xl bg-[#81152F] px-4 font-semibold text-white disabled:opacity-50"
+     disabled={busy || (!payment && (!lot || lot.remaining < lot.payable))}>
+     {busy ? "正在確認扣款…" : payment ? `重試原交易 ${formatTwd(payment.total)}` : `確認扣款 ${formatTwd(lot!.payable)}`}
+   </button>
+ );
+
+ return <>
+   {visible && !payment && <section className="space-y-3 text-sm" aria-label="儲值帳戶">
+     <header className="rounded-2xl border border-[#e8d9cc] bg-[#faf5ed] px-4 py-3">
+       <p className="text-xs text-secondary-text">儲值金總餘額</p>
+       <p className="mt-1 text-2xl font-semibold tabular-nums text-[#81152F]">
+         {totalBalance === undefined ? "—" : formatTwd(totalBalance)}
+       </p>
+     </header>
+     <div className="grid gap-2" role="group" aria-label="選擇儲值帳戶">
+       <button type="button" aria-pressed={generalSelected && !choice}
+         disabled={readOnly || locked || busy || balance === null}
+         className={`flex min-h-16 items-center justify-between gap-3 rounded-xl border bg-white p-3 text-left disabled:opacity-70 ${generalSelected && !choice ? "border-[#81152F]" : "border-[#e8d9cc]"}`}
+         onClick={() => { setSelection({revision,id:""}); onGeneral(); }}>
+         <span><strong className="block">一般儲值金</strong><span className="text-xs text-secondary-text">{balance === null ? balanceStatus : generalSelected && !choice ? "已選擇" : "可用餘額"}</span></span>
+         <strong className="tabular-nums">{balance === null ? "—" : formatTwd(balance)}</strong>
+       </button>
+       {displayedLots.map(item => {
+         const priced = currentQuote?.lots.find(entry => entry.id === item.id);
+         const unavailable = !canChoose || !priced || priced.remaining < priced.payable;
+         return <button type="button" key={item.id} aria-pressed={choice === item.id} disabled={unavailable || busy}
+           onClick={() => setSelection({revision,id:item.id})}
+           className={`flex min-h-16 items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left disabled:opacity-65 ${choice === item.id
+             ? "border-[#c5a271] bg-[#81152F] text-[#fff7ed]" : "border-[#e8d9cc] bg-[#faf5ed] text-[#672333]"}`}>
+           <span className="min-w-0"><strong className="block break-words">{item.tier}</strong><span className="text-xs">主課程 {item.rate / 10} 折{priced && priced.remaining < priced.payable ? " · 餘額不足" : choice === item.id ? " · 已選擇" : ""}</span></span>
+           <strong className="tabular-nums">{formatTwd(item.remaining)}</strong>
+         </button>;
+       })}
+     </div>
+     {displayedLots.length > 0 && (currentQuote?.blocked ? <p>含加購、非主課程品項或混合付款時，暫不支援活動批次付款。</p>
+       : !readOnly && quoteRevision !== revision ? <p role="status">正在核對此結帳單的活動批次。</p>
+       : !readOnly && !currentQuote?.available ? <p>此結帳單目前無法使用活動批次。</p>
+       : null)}
+     {lot && currentQuote && !currentQuote.blocked && <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-2 rounded-xl border border-[#e8d9cc] bg-white p-3 tabular-nums">
+       <dt>主課程原價</dt><dd>{formatTwd(currentQuote.regular)}</dd>
+       <dt>優惠金額</dt><dd>{formatTwd(currentQuote.regular - lot.payable)}</dd>
+       <dt className="font-semibold text-[#81152F]">實際扣款</dt><dd className="font-semibold text-[#81152F]">{formatTwd(lot.payable)}</dd>
+       <dt>扣款後餘額</dt><dd>{lot.remaining < lot.payable ? "餘額不足" : formatTwd(lot.remaining - lot.payable)}</dd>
+     </dl>}
+   </section>}
+   {(payment || message) && <p role="status" className="rounded-xl bg-[#faf5ed] p-3 text-sm">
+     {message || "正在核對原活動儲值交易。"}
+   </p>}
+   {action && (actionSlot ? createPortal(action, actionSlot) : action)}
+ </>;
 }

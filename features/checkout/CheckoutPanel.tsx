@@ -195,6 +195,7 @@ export function CheckoutPanel({
     commerceRemoteRead,
   ]);
 
+  const [walletActionSlot, setWalletActionSlot] = useState<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<PanelTab>("consume");
   const [voucherSelection,setVoucherSelection]=useState<{key:string;ids:string[]}>({key:"",ids:[]});
   const voucherKey=JSON.stringify([organizationId,liveDraft?.id,item.customerId]);
@@ -1319,7 +1320,7 @@ export function CheckoutPanel({
               </div>
             ) : null}
 
-            {tab === "stored" ? (
+            {tab === "stored" && (!commerceRemoteWrite || !liveDraft) ? (
               <div className="space-y-3" data-checkout-stored-value-section>
                 <div className="rounded-xl border border-border px-3 py-2.5">
                   {remoteWallet.status === "active" && remoteWallet.totalMinor !== undefined && (
@@ -1352,7 +1353,11 @@ export function CheckoutPanel({
 
             {commerceRemoteWrite && liveDraft && (
               <ActivityCourseWallet key={"activity-wallet:"+liveDraft.id} draftId={liveDraft.id} revision={liveDraft.updatedAt}
-                visible={tab === "stored"} readOnly={readOnly}
+                visible={tab === "stored"} readOnly={readOnly} actionSlot={walletActionSlot}
+                balance={remoteWallet.status === "active" ? remoteWallet.balanceMinor : null}
+                totalBalance={remoteWallet.status === "active" ? remoteWallet.totalMinor : undefined}
+                balanceStatus={remoteStoredLabel}
+                generalSelected={payments.length === 1 && payments[0].method === "STORED_VALUE"}
                 lots={remoteWallet.status === "active" ? remoteWallet.activityLots : undefined}
                 locked={activityAwardActive || componentActive || hasFormalSelection || submitting ||
                   Boolean(pendingVoucher || selectedRemotePackageId || selectedVouchers.length || liveDraft.packageRedemption)}
@@ -1429,6 +1434,7 @@ export function CheckoutPanel({
         </div>
 
         <div className="shrink-0 border-t border-border bg-surface px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <div ref={setWalletActionSlot} />
           {pendingVoucher ? (
             <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-white" onClick={()=>{setSubmitting(true);void finishVoucherRedemption(pendingVoucher).catch(()=>setError("付款已完成，票券尚未核銷，請重試。")).finally(()=>setSubmitting(false));}}>重試票券核銷（不再付款）</button>
           ) : readOnly ? (
@@ -1451,7 +1457,7 @@ export function CheckoutPanel({
               onClick={() => { void redeemSelectedRemotePackage(); }}>
               {submitting ? "正在確認核銷…" : bookedAddonTotal>0 ? "確認扣 1 堂並收取加購費用" : "確認使用 1 堂套票"}
             </button></div>
-          ) : (
+          ) : courseWalletActive ? null : (
             <button
               type="button"
               data-checkout-confirm
