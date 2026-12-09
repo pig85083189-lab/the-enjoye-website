@@ -33,8 +33,11 @@ export async function GET(request: Request) {
   if (!activity.data) return reply({ error: "找不到活動" }, 404);
   const { updated_at, status, published_design, qualification_activated_at } = activity.data;
   if (new URL(request.url).searchParams.get("approval")==="topUp") {
-    if (!rule.data?.configuration?.topUpTiers || status!=="published" || qualification_activated_at) {
-      return reply({error:"請先儲存儲值級距，並發布活動展示及條款。"},409);
+    if (!rule.data?.configuration?.topUpTiers) return reply({error:"請先儲存儲值級距。"},409);
+    if (status!=="published" || qualification_activated_at) return reply({error:"請先發布活動展示及條款。"},409);
+    if (rule.data.configuration.topUpTiers.some((tier:{poolId?:string})=>tier.poolId)
+        && published_design?.topUpDisplayVersion!==rule.data.version) {
+      return reply({error:"已有新版雲端級距。請重新發布活動展示及條款後再核對。"},409);
     }
     const reviewed=await db.rpc("special_activity_top_up_review_release",{
       p_org:org,p_activity:id,p_version:rule.data.version,p_updated_at:updated_at,
@@ -68,6 +71,13 @@ export async function POST(request: Request) {
     const config=saved.data?.configuration;
     if (x.action==="approveTopUp") {
       if (typeof x.fingerprint!=="string" || !/^[0-9a-f]{64}$/.test(x.fingerprint) || !config?.topUpTiers || saved.data?.version!==x.ruleVersion) return reply({error:"請重新讀取最新儲值福袋草稿"},409);
+      if (config.topUpTiers.some((tier:{poolId?:string})=>tier.poolId)) {
+        const display=await db.from("special_activity_designs").select("published_design").eq("organization_id",org)
+          .eq("id",x.id).eq("updated_at",x.updated_at).maybeSingle();
+        if (display.error) return reply({error:"無法確認活動展示版本"},503);
+        if (display.data?.published_design?.topUpDisplayVersion!==x.ruleVersion)
+          return reply({error:"請先發布最新雲端級距的活動展示及條款。"},409);
+      }
       const result=await db.rpc("special_activity_approve_top_up_release",{
         p_org:org,p_activity:x.id,p_version:x.ruleVersion,p_updated_at:x.updated_at,p_actor:staff.userId,p_fingerprint:x.fingerprint,
       });

@@ -9,7 +9,7 @@ type Summary = {
   prizes: { id: string; name: string; remaining: number; drawn: number }[];
 };
 
-export default function ActivityOperations({ activities, mode = "all" }: { activities: { id: string; title: string }[]; mode?: "all" | "members" | "stats" | "rules" }) {
+export default function ActivityOperations({ activities, mode = "all", onRulesChanged }: { activities: { id: string; title: string }[]; mode?: "all" | "members" | "stats" | "rules"; onRulesChanged?: () => Promise<void> }) {
   const [activity, setActivity] = useState(activities.length === 1 ? activities[0].id : "");
   const [summary, setSummary] = useState<Summary | null>(null);
   const [history,setHistory]=useState<{request_id:string;created_at:string;quantity:number;member_name:string|null;
@@ -61,7 +61,7 @@ export default function ActivityOperations({ activities, mode = "all" }: { activ
         {row.transaction_id&&<div className="sm:col-span-2"><dt className="font-medium">交易編號</dt><dd className="break-all">{row.transaction_id}</dd></div>}
       </dl>)}
     </section>}
-    {(mode === "all" || mode === "rules") && activity && <QualificationRules key={activity} activity={activity}/>}
+    {(mode === "all" || mode === "rules") && activity && <QualificationRules key={activity} activity={activity} onChanged={onRulesChanged}/>}
     {(mode === "all" || mode === "members") && activity && <PrizeRecords key={activity} activity={activity} />}
   </section>;
 }

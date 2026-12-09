@@ -531,7 +531,8 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
           .toEqual({member:false,guest:false});
         // An inline pool uses the parent activity for locking without sharing another tier's stock.
         for (const file of ["20261208163000_special_activity_top_up_release_approval.sql",
-          "20261209150000_special_activity_inline_top_up_pools.sql"]) {
+          "20261209150000_special_activity_inline_top_up_pools.sql",
+          "20261209153000_special_activity_top_up_publication.sql"]) {
           await finance.query(await migration("migrations/"+file));
         }
         await finance.query("update special_activity_current_top_up_releases set enabled=false where activity_id=$1",[discountedActivity]);
@@ -543,12 +544,32 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
         ].map(({rate,...tier})=>({...tier,productId:tier.price===500?sku:inlineSku,poolId:randomUUID(),perTransaction:1,perMember:1,
           prizes:[{name:tier.name+" 獎",stock:1,weight:1,policy:{type:"percent_coupon",amount:100-rate,topUpOnly:true}}]}));
         await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'第二種費用',450,'TWD',true,false)",[inlineSku,fOrg]);
-        const published=(await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'inline pools','published',$3) returning updated_at::text",
-          [inlineActivity,fOrg,{title:"inline pools",rules:"test published rules"}])).rows[0].updated_at;
+        const cloudDraft={title:"inline pools",rules:"每袋售價 NT$500，課程費用另計",subtitle:"袋袋有獎・單堂最低 $1,140",
+          cover:"kept-cover",background:"kept-background",animation:"kept-animation",prizePool:[]};
+        const displayRevision=(await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft) values($1,$2,'inline pools','draft',$3) returning updated_at::text",
+          [inlineActivity,fOrg,cloudDraft])).rows[0].updated_at;
         const config={...topUpConfig,checkoutActive:false,topUpTiers:inlineTiers};
         const saveInline=(value:unknown)=>finance.query("select special_activity_qualification_save($1,$2,0,'manager',$3) value",[fOrg,inlineActivity,value]);
         expect((await saveInline({...config,topUpTiers:[inlineTiers[0],{...inlineTiers[1],minimum:"6600"},inlineTiers[2]]})).rows[0].value).toBeNull();
         expect((await saveInline(config)).rows[0].value).toBe(1);
+        const overview=(activity=inlineActivity)=>finance.query("select special_activity_top_up_admin_summary($1,array[$2]::uuid[]) value",[fOrg,activity]).then((result:any)=>result.rows[0].value);
+        expect((await overview())[inlineActivity]).toMatchObject({version:1,displayVersion:null,approved:false,salesEnabled:false,
+          tiers:[{name:"A",prizes:[{rate:85,stock:1,remaining:1}]},{name:"B",prizes:[{rate:70}]},{name:"C",prizes:[{rate:68}]}]});
+        const publishDisplay=(timestamp:string)=>finance.query("select special_activity_publish_top_up_display($1,$2,$3) value",
+          [fOrg,inlineActivity,timestamp]).then((result:any)=>result.rows[0].value);
+        await expect(publishDisplay("2026-01-01")).rejects.toThrow("top_up_display_stale");
+        const shown=await publishDisplay(displayRevision);
+        expect(shown).toMatchObject({status:"published",draft:cloudDraft,published_design:{
+          topUpDisplayVersion:1,topUpTierDisplay:inlineTiers.map(tier=>({id:tier.poolId,name:tier.name})),
+          drawEnabled:false,prizePool:[],cover:"kept-cover",background:"kept-background",animation:"kept-animation",
+          rules:expect.stringContaining("本次儲值本金"),
+        }});
+        expect(await publishDisplay(shown.updated_at)).toEqual(shown);
+        expect(await overview(discountedActivity)).toHaveProperty(discountedActivity);
+        expect((await finance.query("select count(*)::int n from special_activity_prize_inventory where activity_id=$1",[inlineActivity])).rows[0].n).toBe(0);
+        expect((await finance.query(`select has_function_privilege('authenticated','public.special_activity_publish_top_up_display(uuid,uuid,timestamptz)','execute') as publish,
+          has_function_privilege('anon','public.special_activity_top_up_admin_summary(uuid,uuid[])','execute') as summary`)).rows[0]).toEqual({publish:false,summary:false});
+        const published=shown.updated_at;
         const preview=() => finance.query("select special_activity_top_up_review_release($1,$2,1,$3) value",
           [fOrg,inlineActivity,published]).then((result:any)=>result.rows[0].value);
         const checked=await preview();
@@ -556,6 +577,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
         const approvedInline=await finance.query("select special_activity_approve_top_up_release($1,$2,1,$3,'manager',$4) value",
           [fOrg,inlineActivity,published,checked.fingerprint]);
         expect(approvedInline.rows[0].value.salesEnabled).toBe(false);
+        expect((await overview())[inlineActivity]).toMatchObject({displayVersion:1,approved:true,salesEnabled:false});
         for(const [index,who] of tierMembers.entries()) {
           await finance.query("insert into customers(id,organization_id,app_id,full_name) values($1,$2,$3,'tier fixture')",[who,fOrg,"tier-fixture-"+index]);
           await finance.query("insert into member_line_customer_links values($1,$2,$3,now())",[fOrg,who,String(index+3).repeat(64)]);

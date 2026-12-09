@@ -18,6 +18,12 @@ const mediaRoot = "https://bfzquejrtgqzzarhkiya.supabase.co/storage/v1/object/pu
 
 function dbAdapter() {
   return {
+    async rpc(name: string) {
+      if (name === "special_activity_top_up_admin_summary") return { data:{}, error:null };
+      if (name === "special_activity_publish_top_up_display" || name === "special_activity_qualification_read")
+        return { data:null, error:null };
+      throw Error("Unexpected RPC " + name);
+    },
     from(table: string) {
       const where: string[] = [];
       const params: unknown[] = [];

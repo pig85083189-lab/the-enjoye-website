@@ -15,7 +15,7 @@ const titles = { perGrant: "每次贈送抽獎次數", activityCap: "活動期�
 const consumption: Kind[] = ["product", "service", "package", "single_spend", "top_up"];
 const protectedActivity = "1f394965-143c-4c0d-a24c-74ba09ecd90b";
 
-export default function QualificationRules({ activity }: { activity: string }) {
+export default function QualificationRules({ activity, onChanged }: { activity: string; onChanged?: () => Promise<void> }) {
   const legacy = activity === protectedActivity;
   const [draft, setDraft] = useState<Rule>(draftRule);
   const [version, setVersion] = useState<number | null>(null);
@@ -50,6 +50,7 @@ export default function QualificationRules({ activity }: { activity: string }) {
         setOptions(data.options);
       } else {
         setNotice("資格設定已儲存，版本 " + data.version + "。");
+        await onChanged?.();
       }
       setVersion(data.version);
     } catch (error) {
@@ -73,8 +74,8 @@ export default function QualificationRules({ activity }: { activity: string }) {
       if (approvalVersion) {
         setApprovalVersion(null);
         setNotice("儲值福袋版本 "+data.version+" 已核准，販售維持關閉。");
+        await onChanged?.();
       } else {
-        if(data.version!==version) throw Error("資格版本已更新，請重新開啟資格設定。");
         setApprovalVersion(data);
       }
     } catch (error) {

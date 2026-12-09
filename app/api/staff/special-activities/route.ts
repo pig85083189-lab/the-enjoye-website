@@ -15,7 +15,16 @@ function editorActivity<T extends { published_design?: unknown }>(row: T) {
  return {...activity,publishedBasic};
 }
 async function authorized(){const a=await getAuthenticatedStaffMembership({organizationId:"org-the-enjoye"});return a.status==="ok"&&a.membership.isActive&&["OWNER","MANAGER"].includes(a.membership.role);}
-export async function GET(){if(!await authorized())return reply({error:"無操作權限"},403);const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);const r=await db.from("special_activity_designs").select(activityFields).eq("organization_id",org).order("updated_at",{ascending:false}).limit(100);return r.error?reply({error:"讀取失敗"},503):reply({activities:r.data.map(editorActivity)});}
+export async function GET(){
+ if(!await authorized())return reply({error:"無操作權限"},403);
+ const db=createBeautyOsFinanceClient();
+ if(!db)return reply({error:"資料庫無法使用"},503);
+ const r=await db.from("special_activity_designs").select(activityFields).eq("organization_id",org).order("updated_at",{ascending:false}).limit(100);
+ if(r.error)return reply({error:"讀取失敗"},503);
+ const summaries=await db.rpc("special_activity_top_up_admin_summary",{p_org:org,p_activities:r.data.map(a=>a.id)});
+ if(summaries.error)return reply({error:"無法讀取活動級距"},503);
+ return reply({activities:r.data.map(a=>({...editorActivity(a),topUp:summaries.data?.[a.id]??null}))});
+}
 export async function POST(req:Request){
 if(!await authorized()||req.headers.get("origin")!==new URL(req.url).origin)return reply({error:"無操作權限"},403);
 const raw=await req.text();if(raw.length>50000)return reply({error:"資料過大"},400);
@@ -36,9 +45,24 @@ if(!Number.isInteger(coverSeconds)||coverSeconds<1||coverSeconds>60)return reply
 const startsAt=d.startsAt??"",endsAt=d.endsAt??"",sortOrder=d.sortOrder??0;
 const validDate=(v:unknown)=>typeof v==="string"&&(v===""||(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"+08:00"))));
 if(!validDate(startsAt)||!validDate(endsAt)||(startsAt&&endsAt&&startsAt>=endsAt)||!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return reply({error:"活動時間或排序格式錯誤"},400);
-const eligibility=d.eligibility??"manual",maxEntries=d.maxEntries??1,prizePool=d.prizePool??[];
-if(!["manual","all_members","purchase_verified"].includes(eligibility)||!Number.isInteger(maxEntries)||maxEntries<1||maxEntries>100||!Array.isArray(prizePool)||prizePool.length>50)return reply({error:"參加資格或獎池格式錯誤"},400);
+const eligibility=d.eligibility??"manual",maxEntries=d.maxEntries??1;
 const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
+let topUp=false;
+let cloudPrizePool: unknown;
+if(x.id!=null){
+ if(typeof x.id!=="string"||!/^[0-9a-f-]{36}$/i.test(x.id)||typeof x.updated_at!=="string")return reply({error:"版本格式錯誤"},400);
+ const config=await db.rpc("special_activity_qualification_read",{p_org:org,p_activity:x.id});
+ if(config.error)return reply({error:"無法確認雲端資格設定"},503);
+ topUp=Array.isArray(config.data?.configuration?.topUpTiers);
+ if(topUp){
+  const saved=await db.from("special_activity_designs").select("draft").eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).maybeSingle();
+  if(saved.error)return reply({error:"雲端草稿讀取失敗"},503);
+  if(!saved.data)return reply({error:"版本已變更，請重新讀取"},409);
+  cloudPrizePool=saved.data.draft.prizePool??[];
+ }
+}
+const prizePool=topUp?[]:d.prizePool??[];
+if(!["manual","all_members","purchase_verified"].includes(eligibility)||!Number.isInteger(maxEntries)||maxEntries<1||maxEntries>100||!Array.isArray(prizePool)||prizePool.length>50)return reply({error:"參加資格或獎池格式錯誤"},400);
 const hasPolicies=prizePool.some(prize=>prize && Object.hasOwn(prize,"policy"));
 const courseBagId="1f394965-143c-4c0d-a24c-74ba09ecd90b";
 if(hasPolicies&&x.id===courseBagId)return reply({error:"課程自由福袋使用原有優惠設定"},400);
@@ -62,10 +86,9 @@ try {
   pool.push(prize);
  }
 } catch { return reply({error:"正式項目或素材暫時無法確認"},503); }
-Object.assign(draft,media,{coverSlides,coverSeconds,startsAt,endsAt,sortOrder,eligibility,maxEntries,prizePool:pool});
+Object.assign(draft,media,{coverSlides,coverSeconds,startsAt,endsAt,sortOrder,eligibility,maxEntries,prizePool:topUp?cloudPrizePool:pool});
 const values={title:draft.title,draft,updated_at:new Date().toISOString()};
 if(x.id==null){const r=await db.from("special_activity_designs").insert({...values,organization_id:org}).select(activityFields).single();return r.error?reply({error:"儲存失敗"},503):reply({activity:editorActivity(r.data)});}
-if(typeof x.id!=="string"||!/^[0-9a-f-]{36}$/i.test(x.id)||typeof x.updated_at!=="string")return reply({error:"版本格式錯誤"},400);
 const r=await db.from("special_activity_designs").update(values).eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).neq("status","archived").select(activityFields).maybeSingle();
 return r.error?reply({error:"儲存失敗"},503):!r.data?reply({error:"版本已變更，請重新讀取"},409):reply({activity:editorActivity(r.data)});
 }
@@ -75,6 +98,26 @@ if(!await authorized()||req.headers.get("origin")!==new URL(req.url).origin)retu
 let x;try{const raw=await req.text();if(raw.length>2000)return reply({error:"格式錯誤"},400);x=JSON.parse(raw)}catch{return reply({error:"格式錯誤"},400)}
 if(!x||typeof x.id!=="string"||!/^[0-9a-f-]{36}$/i.test(x.id)||typeof x.updated_at!=="string"||!["published","paused","archived"].includes(x.status))return reply({error:"狀態格式錯誤"},400);
 const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
+if(x.status==="published"){
+ const result=await db.rpc("special_activity_publish_top_up_display",{p_org:org,p_activity:x.id,p_updated_at:x.updated_at});
+ if(result.error){
+  const messages: Record<string,string>={
+   top_up_display_stale:"活動版本已變更，請重新載入後發布。",
+   top_up_display_invalid:"儲值福袋須使用已儲存的自動發放級距。",
+   top_up_display_legacy_inventory:"此活動已有舊版正式庫存，無法改用儲值級距發布。",
+   top_up_approval_missing_terms:"請先填寫活動名稱與條款。",
+   top_up_approval_invalid_tiers:"請確認雲端已儲存的儲值級距與商品價格。",
+   top_up_approval_invalid_product:"福袋商品必須在售、不追蹤庫存，且與級距售價一致。",
+   top_up_approval_invalid_pool:"請確認各級獎項的折數、庫存及權重。",
+   top_up_pool_changed:"此獎池已有有效交易，請保留原獎項設定。",
+   top_up_release_snapshot_locked:"活動正在販售，發布會改變已核准內容。",
+  };
+  const message=messages[result.error.message];
+  if(!message)console.error("[special-activity-publication]",result.error.code);
+  return reply({error:message??"無法發布活動展示與條款"},message?409:503);
+ }
+ if(result.data)return reply({activity:editorActivity(result.data)});
+}
 const current=await db.from("special_activity_designs").select("draft,status,published_design").eq("organization_id",org).eq("id",x.id).eq("updated_at",x.updated_at).maybeSingle();
 if(current.error)return reply({error:"讀取失敗"},503);
 if(!current.data||current.data.status==="archived")return reply({error:"活動版本已變更或封存"},409);

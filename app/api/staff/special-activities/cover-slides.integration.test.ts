@@ -7,6 +7,9 @@ const fixture = vi.hoisted(() => ({
   updates: [] as Record<string, unknown>[],
   current: null as Record<string, unknown> | null,
   frozen: true,
+  topUp: false,
+  publishedTopUp: null as Record<string, unknown> | null,
+  publishError: null as {message:string;code:string} | null,
 }));
 
 vi.mock("@/lib/staff-auth/server", () => ({
@@ -16,6 +19,14 @@ vi.mock("@/lib/staff-auth/server", () => ({
 }));
 vi.mock("@/lib/supabase/beauty-os-finance", () => ({
   createBeautyOsFinanceClient: () => ({
+    rpc: async (name:string) => {
+      if (name==="special_activity_qualification_read") {
+        return {data:fixture.topUp?{configuration:{topUpTiers:[{}]}}:null,error:null};
+      }
+      if(name==="special_activity_publish_top_up_display")
+        return {data:fixture.publishedTopUp,error:fixture.publishError};
+      throw Error("Unexpected RPC");
+    },
     from: () => {
       const query = {
         eq: () => query,
@@ -62,6 +73,9 @@ beforeEach(() => {
   fixture.frozen = true;
   fixture.updates.length = 0;
   fixture.current = null;
+  fixture.topUp = false;
+  fixture.publishedTopUp = null;
+  fixture.publishError = null;
 });
 
 it("keeps existing single-cover designs and uses five seconds by default", async () => {
@@ -102,4 +116,26 @@ it("rejects an unauthorized save and publish", async () => {
   expect((await POST(request("POST", { draft }))).status).toBe(403);
   expect((await PATCH(request("PATCH", { status: "published" }))).status).toBe(403);
   expect(fixture.updates).toHaveLength(0);
+});
+
+
+it("keeps the saved cloud pool when stale shared-pool inputs accompany a top-up display save", async () => {
+  fixture.topUp=true;
+  fixture.current={draft:{prizePool:[{name:"saved legacy display metadata"}]}};
+  expect((await POST(request("POST",{draft:{...draft,prizePool:[{name:"",stock:-1}]}}))).status).toBe(200);
+  expect(fixture.updates[0]).toMatchObject({draft:{prizePool:[{name:"saved legacy display metadata"}]}});
+});
+
+it("publishes a top-up display through the qualification-backed database operation", async () => {
+  fixture.publishedTopUp={id:activity,status:"published",published_design:{title:draft.title,topUpDisplayVersion:4}};
+  const response=await PATCH(request("PATCH",{status:"published"}));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({activity:{id:activity,status:"published",publishedBasic:{title:draft.title}}});
+  expect(fixture.updates).toEqual([]);
+});
+
+it("does not fall back to general publication if the top-up qualification is stale", async () => {
+  fixture.publishError={message:"top_up_display_stale",code:"23514"};
+  expect((await PATCH(request("PATCH",{status:"published"}))).status).toBe(409);
+  expect(fixture.updates).toEqual([]);
 });
