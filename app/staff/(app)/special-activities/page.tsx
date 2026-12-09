@@ -5,6 +5,7 @@ import CoverSlidesEditor from "./CoverSlidesEditor";
 import CourseBagAwardDraft from "./CourseBagAwardDraft";
 import ActivityIntroductionEditor from "@/features/course-cms/ActivityIntroductionEditor";
 import CourseBagSaleControl from "./CourseBagSaleControl";
+import TopUpSaleControl from "./TopUpSaleControl";
 import CourseBagTestCheckout from "./CourseBagTestCheckout";
 import ActivityOperations from "./ActivityOperations";
 import AwardPoolEditor from "./AwardPoolEditor";
@@ -144,8 +145,8 @@ export default function SpecialActivitiesPage(){
  </dl>}{topUp ? <section className="space-y-3" aria-label="儲值福袋營運狀態">
    <p>雲端級距版本 {topUp.version}・{topUp.displayVersion===topUp.version&&currentActivity?.status==="published"?"展示與條款已發布":"最新版本尚未發布"}</p>
    <p>版本核准：{topUp.approved?"已核准":"尚待核准"}</p>
-   <p>正式販售：{topUp.salesEnabled?"已開放":"關閉"}</p>
-   {!topUp.salesEnabled&&<p>{topUp.displayVersion!==topUp.version?"請先發布最新展示與條款。":!topUp.approved?"請至資格發放設定核對並核准版本。":"此版本已核准，正式收款與抽獎仍待另行開放。"}</p>}
+   <TopUpSaleControl key={selected+":"+topUp.version+":"+topUp.displayVersion+":"+topUp.approved}
+     activity={selected} onChanged={loadActivities}/>
    <ul className="grid gap-3 sm:grid-cols-3">{topUp.tiers.map(tier=><li key={tier.id} className="rounded-xl border border-[#ebdbb8] p-3">
     <strong>{tier.name}</strong>
     <p>儲值 NT$ {tier.minimum}{tier.maximum===tier.minimum?"":tier.maximum?` 至 ${tier.maximum}`:" 以上"}</p>

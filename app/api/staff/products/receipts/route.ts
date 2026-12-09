@@ -87,11 +87,17 @@ export async function GET(request: Request) {
   if (params.get("includeBagPackages") !== "1" || !["OWNER", "MANAGER"].includes(scope.staff.role)) {
     return reply({ receipts, hasMore: records.data.length === 26 });
   }
+  const topUpReceipts=receipts.length?await scope.db.rpc("special_activity_top_up_retail_receipts",{
+    p_org:scope.organization,p_receipts:receipts.map(row=>row.id),
+  }):null;
+  if(topUpReceipts?.error)return reject("儲值福袋退款狀態待確認，請勿退款",503);
+  const topUpIds=new Set<string>(topUpReceipts?.data??[]);
   const liveBagReview=receipts.length?await scope.db.rpc("special_activity_paid_bag_refund_status",{
     p_org:scope.organization,p_receipts:receipts.map(row=>row.id),
   }):null;
   if (liveBagReview?.error) return reject("福袋退款狀態待確認，請勿退款",503);
   receipts=receipts.map(row=>{
+    if(topUpIds.has(row.id)) return {...row,standalone:false,topUpBagReceipt:true};
     const paid=Array.isArray(liveBagReview?.data)?liveBagReview.data.find(entry=>entry.receipt_id===row.id):null;
     return paid?{...row,standalone:false,paidBagReview:paid.stage}:row;
   });

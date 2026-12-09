@@ -13,7 +13,7 @@ type Member = { id: string; name: string; phoneHint: string; lineStatus: string 
 const memberLabel = (m: Member) => `${m.name} · ${m.phoneHint ? "手機末碼 "+m.phoneHint : "未留電話"} · ${m.lineStatus === "verified" ? "LINE 已驗證" : m.lineStatus === "unverified" ? "LINE 未驗證" : "LINE 待確認"} · ${m.id.slice(-6)}`;
 type Receipt = {
   id: string; transaction_number: string; status: string; completed_at: string;
-  total_minor: number; standalone: boolean;
+  total_minor: number; standalone: boolean; topUpBagReceipt?: boolean;
   packageRefundStage?: "reserved" | "review" | "refunded" | null;
   packageRefundReason?: string | null;
   activityPackageReview?: "available" | "review";
@@ -375,7 +375,10 @@ export function ProductSalesPanel({
               receipt.status === "VOIDED" ? "已作廢" : "已結帳"}</p>
             <time dateTime={receipt.completed_at}>{new Date(receipt.completed_at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</time>
             {receipt.transaction_items.map(line => <p key={line.id}>{line.name_snapshot} × {line.quantity} · {formatTwd(line.line_total_minor)}</p>)}
-            {canRefund && (receipt.paidBagReview === "available" || receipt.activityPackageReview === "available" || receipt.standalone || receipt.retailBagRefundStage === null || (receipt.retailBagRefundStage === "reserved" && receipt.canRecordPackageRefund) || receipt.packageRefundStage === null || (receipt.packageRefundStage === "reserved" && receipt.canRecordPackageRefund)) && receipt.status === "COMPLETED" &&
+            {receipt.topUpBagReceipt && receipt.status==="COMPLETED" && <p className="break-all">
+              儲值福袋退款請在同分店的儲值視窗查詢原交易。收據 ID：{receipt.id}
+            </p>}
+            {canRefund && !receipt.topUpBagReceipt && (receipt.paidBagReview === "available" || receipt.activityPackageReview === "available" || receipt.standalone || receipt.retailBagRefundStage === null || (receipt.retailBagRefundStage === "reserved" && receipt.canRecordPackageRefund) || receipt.packageRefundStage === null || (receipt.packageRefundStage === "reserved" && receipt.canRecordPackageRefund)) && receipt.status === "COMPLETED" &&
               <Button type="button" variant="secondary" disabled={busy || Boolean(pending)} onClick={() => {
                 setRefund(receipt); setReason(receipt.packageRefundReason ?? "");
               }}>{receipt.paidBagReview === "available" || receipt.activityPackageReview === "available" ? "提交權益退款審查" : receipt.retailBagRefundStage === null ? "檢查福袋退款資格" : receipt.packageRefundStage === null ? "檢查套票退款資格" : "登錄整筆退款"}</Button>}

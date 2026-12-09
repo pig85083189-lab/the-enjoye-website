@@ -8,7 +8,8 @@ import { expect,it,vi } from "vitest";
 import { POST } from "./route";
 import { GET as readTopUpBag, POST as updateTopUpBag } from "../../stored-value/top-up-bag/route";
 
-const ctx=vi.hoisted(()=>({current:null as any, failFinalize:false}));
+import { GET as readTopUpSale, POST as updateTopUpSale } from "../../special-activities/top-up-sale/route";
+const ctx=vi.hoisted(()=>({current:null as any, failFinalize:false, role:"MANAGER", concurrentOrder:null as string|null, concurrentDb:null as any}));
 function scalar(db:any,name:string,args:Record<string,unknown>){
   if(!/^[a-z_0-9]+$/.test(name)||Object.keys(args).some(key=>!/^[a-z_0-9]+$/.test(key))) throw Error("Unknown test RPC");
   const params=Object.entries(args);
@@ -24,7 +25,7 @@ vi.mock("@/lib/commerce/booking-source-checkout-server",()=>({readBookingCheckou
 vi.mock("@/lib/commerce/line-verified-booking-source-server",()=>({linkVerifiedLineBookingSource:async()=>({outcome:"already_linked"})}));
 vi.mock("@/lib/commerce/commerce-remote-write-flag",()=>({isCommerceRemoteWritePilotEnabled:()=>true}));
 vi.mock("@/lib/staff-auth/server",()=>({
-  getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{isActive:true,role:"MANAGER",authUserId:ctx.current.actor,userId:"staff-fixture",locationIds:["test-branch"]}}),
+  getAuthenticatedStaffMembership:async()=>({status:"ok",membership:{isActive:true,role:ctx.role,authUserId:ctx.current.actor,userId:"staff-fixture",locationIds:["test-branch"]}}),
   getServerStaffAuthUser:async()=>({id:ctx.current.actor}),
 }));
 vi.mock("@/lib/supabase/admin",()=>({createServiceRoleClient:()=>({
@@ -62,7 +63,9 @@ vi.mock("@/lib/supabase/beauty-os-finance",()=>({createBeautyOsFinanceClient:()=
   },
   rpc:(name:string,args:Record<string,unknown>)=>{
     if(["special_activity_finalize_treatment_awards","package_component_finalize"].includes(name)&&ctx.failFinalize)return Promise.resolve({data:null,error:{code:"TEST_OUTAGE"}});
-    return scalar(ctx.current.finance,name,args);
+    const db=name==="special_activity_top_up_staff_action" && args.p_order===ctx.concurrentOrder
+      ? ctx.concurrentDb : ctx.current.finance;
+    return scalar(db,name,args);
   },
 })}));
 vi.mock("@/lib/commerce/course-bag-checkout-quote",async original=>{
@@ -80,7 +83,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
   const server=createServer(async(req,res)=>{
     try{
       const body:Buffer[]=[];for await(const chunk of req)body.push(chunk);
-      const route=req.url?.startsWith("/top-up-bag") ? (req.method==="GET" ? readTopUpBag : updateTopUpBag) : POST;
+      const route=req.url?.startsWith("/top-up-sale") ? (req.method==="GET"?readTopUpSale:updateTopUpSale) : req.url?.startsWith("/top-up-bag") ? (req.method==="GET" ? readTopUpBag : updateTopUpBag) : POST;
       const response=await route(new Request("http://"+req.headers.host+req.url,{
         method:req.method,headers:{origin:req.headers.origin??"","content-type":"application/json"},
         body:req.method==="GET" ? undefined : Buffer.concat(body).toString(),
@@ -467,8 +470,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
           body:JSON.stringify({...httpInput,action,orderId:httpOrder,...fields}),
         });
         const httpOffer=(orderId?:string)=>fetch(origin+"/top-up-bag?"+new URLSearchParams({...httpInput,planned:String(httpInput.planned),...(orderId?{orderId}:{})}));
-        expect((await httpAction("open",{activityId:discountedActivity,version:1})).status).toBe(404);
-        vi.stubEnv("SPECIAL_ACTIVITY_CURRENT_TOP_UP_OPERATIONS_ENABLED","1");
+        expect((await httpAction("open",{activityId:discountedActivity,version:1})).status).toBe(409);
         expect(await (await httpOffer()).json()).toBeNull();
         await finance.query("update special_activity_designs set status='published',published_design='{}'::jsonb where id=$1",[discountedActivity]);
         await finance.query("insert into special_activity_current_top_up_releases values($1,1,$2,true)",[discountedActivity,fOrg]);
@@ -532,11 +534,11 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
         // An inline pool uses the parent activity for locking without sharing another tier's stock.
         for (const file of ["20261208163000_special_activity_top_up_release_approval.sql",
           "20261209150000_special_activity_inline_top_up_pools.sql",
-          "20261209153000_special_activity_top_up_publication.sql"]) {
+          "20261209153000_special_activity_top_up_publication.sql","20261209154000_special_activity_top_up_sales.sql"]) {
           await finance.query(await migration("migrations/"+file));
         }
         await finance.query("update special_activity_current_top_up_releases set enabled=false where activity_id=$1",[discountedActivity]);
-        const inlineActivity=randomUUID(), inlineSku=randomUUID(), tierMembers=[randomUUID(),randomUUID(),randomUUID()];
+        const inlineActivity=randomUUID(), inlineSku=randomUUID(), tierMembers=[randomUUID(),randomUUID(),randomUUID(),randomUUID(),randomUUID()];
         const inlineTiers=[
           {name:"A",minimum:"6600",maximum:"6600",rate:85,price:500},
           {name:"B",minimum:"10000",maximum:"11999",rate:70,price:450},
@@ -590,12 +592,39 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
           .then((result:any)=>result.rows[0].value);
         expect(await tiersFor(tierMembers[0])).toEqual([]);
         expect((await act(0,"open",10000)).status).toBe(409);
-        await finance.query("update special_activity_current_top_up_releases set enabled=true where activity_id=$1",[inlineActivity]);
+        const readSale=()=>fetch(origin+"/top-up-sale?activity="+inlineActivity);
+        const switchSale=(revision:string,open:boolean,requestOrigin=origin)=>fetch(origin+"/top-up-sale",{
+          method:"POST",headers:{origin:requestOrigin,"content-type":"application/json"},
+          body:JSON.stringify({activity:inlineActivity,revision,open}),
+        });
+        const ready=await (await readSale()).json();
+        expect(ready).toMatchObject({enabled:false,blocker:null,version:1});
+        ctx.role="STAFF";
+        expect((await switchSale(ready.revision,true)).status).toBe(403);
+        ctx.role="MANAGER";
+        expect((await switchSale(ready.revision,true,"https://elsewhere.example")).status).toBe(403);
+        await finance.query("update products set is_active=false where id=$1",[inlineSku]);
+        expect((await (await readSale()).json()).blocker).toBe("payment");
+        expect((await switchSale(ready.revision,true)).status).toBe(409);
+        await finance.query("update products set is_active=true where id=$1",[inlineSku]);
+        expect((await finance.query("select public.special_activity_top_up_in_period($1,$2) value",[
+          {startsAt:"2026-12-10T09:00",endsAt:"2026-12-10T18:00"},"2026-12-10T00:59:59Z",
+        ])).rows[0].value).toBe(false);
+        expect((await finance.query("select public.special_activity_top_up_in_period($1,$2) value",[
+          {startsAt:"2026-12-10T09:00",endsAt:"2026-12-10T18:00"},"2026-12-10T01:00:00Z",
+        ])).rows[0].value).toBe(true);
+        const live=await (await switchSale(ready.revision,true)).json();
+        expect(live).toMatchObject({enabled:true,blocker:null});
+        expect((await switchSale(ready.revision,false)).status).toBe(409);
         expect((await act(0,"open",9999)).status).toBe(409);
         expect((await act(0,"open",10000)).status).toBe(200);
         expect((await act(1,"open",11000)).status).toBe(200);
         expect((await act(2,"open",6600)).status).toBe(200);
+        expect((await act(3,"open",20000)).status).toBe(200);
+        expect((await act(3,"unknown-bag",20000)).status).toBe(200);
+        ctx.concurrentOrder=inlineOrders[1];ctx.concurrentDb=second;
         const competed=await Promise.all([0,1].map(index=>act(index,"unknown-bag",10000)));
+        ctx.concurrentOrder=null;ctx.concurrentDb=null;
         expect(competed.map(reply=>reply.status).sort()).toEqual([200,409]);
         const winner=competed.findIndex(reply=>reply.ok);
         expect((await act(winner,"bag",10000,bagAttestation)).status).toBe(409);
@@ -605,11 +634,28 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
         expect(confirmedOrders).toEqual([expect.objectContaining({state:"bag_paid",tier:"B",bagPrice:450}),confirmedOrders[0]]);
         expect((await act(2,"unknown-bag",6600)).status).toBe(200);
         expect((await act(2,"bag",6600,bagAttestation)).status).toBe(200);
+        expect((await (await switchSale(live.revision,false)).json()).enabled).toBe(false);
+        expect((await act(4,"open",20000)).status).toBe(409);
+        expect((await act(1-winner,"unknown-bag",11000)).status).toBe(409);
+        const paidBeforeStop=await (await act(3,"bag",20000,bagAttestation)).json();
+        expect(paidBeforeStop).toMatchObject({state:"bag_paid",tier:"C"});
+        await expect(finance.query("update transactions set status='VOIDED' where id=$1",[paidBeforeStop.bagReceipt])).rejects.toThrow("top_up_refund_requires_review");
+        expect((await act(3,"review",20000,{reason:"refund fixture"})).status).toBe(200);
+        const refund={amount:500,refundConfirmed:true,reference:"test refund receipt",reason:"refund fixture"};
+        ctx.role="STAFF";
+        expect((await act(3,"refund-bag",20000,refund)).status).toBe(403);
+        ctx.role="MANAGER";
+        const refunded=await act(3,"refund-bag",20000,refund);
+        expect(refunded.status,await refunded.clone().text()).toBe(200);
+        expect(await (await act(3,"refund-bag",20000,refund)).json()).toMatchObject({refunded:true});
+        expect((await act(3,"refund-bag",20000,{...refund,reference:"other receipt"})).status).toBe(409);
+        expect((await finance.query("select status from transactions where id=$1",[paidBeforeStop.bagReceipt])).rows[0].status).toBe("VOIDED");
+        expect(await tiersFor(tierMembers[3])).toEqual([]);
         const drawInline=(db:any,who:string,order:string)=>db.query(
           "select special_activity_top_up_member_order($1,$2,$3,$4) value",[fOrg,who,inlineActivity,order]).then((result:any)=>result.rows[0].value);
         expect(await drawInline(finance,tierMembers[2],inlineOrders[winner])).toBeNull();
         const selected=await tiersFor(tierMembers[winner]);
-        expect(selected.map((tier:any)=>[tier.name,tier.order?.id??null])).toEqual([["A",null],["B",inlineOrders[winner]],["C",null]]);
+        expect(selected.map((tier:any)=>[tier.name,tier.order?.id??null])).toEqual([["B",inlineOrders[winner]]]);
         const drawn=await Promise.all([finance,second].map(db=>drawInline(db,tierMembers[winner],inlineOrders[winner])));
         expect(drawn[0]).toMatchObject({tier:"B",prize:"B 獎",rate:70,principal:7000});
         expect(drawn[1]).toEqual(drawn[0]);
@@ -631,6 +677,14 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
           } finally {memberHttp.close();}
         }
         expect(await drawInline(finance,tierMembers[2],inlineOrders[2])).toMatchObject({tier:"A",rate:85,principal:5610});
+        const heldPrincipal=await (await act(winner,"unknown-principal",10000)).json();
+        expect(heldPrincipal).toMatchObject({state:"drawn",unknown:"principal",unknownSince:expect.any(String)});
+        const noPayment={unknownSince:heldPrincipal.unknownSince,unpaidConfirmed:true,reference:"terminal audit",reason:"isolated interruption"};
+        const recovered=await act(winner,"confirm-unpaid",10000,noPayment);
+        expect(recovered.status,await recovered.clone().text()).toBe(200);
+        expect(await recovered.json()).toMatchObject({unknown:null,state:"drawn",principal:7000});
+        expect((await act(winner,"confirm-unpaid",10000,noPayment)).status).toBe(200);
+        expect((await act(winner,"principal",10000,{...bagAttestation,amount:7000})).status).toBe(409);
         expect((await act(winner,"unknown-principal",10000)).status).toBe(200);
         expect((await act(winner,"principal",10000,{...bagAttestation,amount:6999})).status).toBe(409);
         const tender={...bagAttestation,amount:7000};
@@ -642,7 +696,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
         expect((await preview()).statistics).toMatchObject({
           [inlineTiers[0].poolId]:{paid:1,drawn:1,settled:0,prizes:[{remaining:0}]},
           [inlineTiers[1].poolId]:{paid:1,drawn:1,settled:1,prizes:[{remaining:0}]},
-          [inlineTiers[2].poolId]:{paid:0,drawn:0,settled:0,prizes:[{remaining:1}]},
+          [inlineTiers[2].poolId]:{paid:1,drawn:0,settled:0,prizes:[{remaining:1}]},
         });
         expect((await finance.query("select has_function_privilege('authenticated','public.special_activity_top_up_member_tiers(uuid,uuid,uuid)','execute') allowed")).rows[0].allowed).toBe(false);
         vi.unstubAllEnvs();

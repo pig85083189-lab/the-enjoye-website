@@ -40,21 +40,16 @@ async function scope(input: Record<string, unknown>) {
   if (branch.error || member.error || !branch.data || !member.data) {
     return reply({ error: "無法確認會員或分店資料" }, 409);
   }
-  return { db, p_org: org.id, p_location: branch.data.id, p_member: member.data.id, actor: identity.membership.userId };
-}
-
-function enabled() {
-  return process.env.SPECIAL_ACTIVITY_CURRENT_TOP_UP_OPERATIONS_ENABLED === "1";
+  return { db, p_org: org.id, p_location: branch.data.id, p_member: member.data.id, actor: identity.membership.userId, role: identity.membership.role };
 }
 
 export async function GET(request: Request) {
-  if (!enabled()) return reply({ disabled: true });
   const input = Object.fromEntries(new URL(request.url).searchParams);
   const order = input.orderId;
   if (order && !uuid.test(order)) return reply({ error: "無效的福袋交易編號" }, 400);
   const result = await scope(input);
   if (result instanceof Response) return result;
-  const { db, actor: _actor, ...ids } = result;
+  const { db, actor: _actor, role: _role, ...ids } = result;
   const planned = Number(input.planned);
   const { data, error } = await db.rpc("special_activity_top_up_staff_offer", {
     ...ids, p_planned: validAmount(planned) ? planned : null, p_order: order || null,
@@ -64,7 +59,6 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!enabled()) return reply({ error: "儲值福袋交易尚未開放" }, 404);
   if (request.headers.get("origin") !== new URL(request.url).origin) return reply({ error: "無效的請求來源" }, 403);
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
     return reply({ error: "請使用 JSON 格式" }, 415);
@@ -77,8 +71,8 @@ export async function POST(request: Request) {
   } catch {
     return reply({ error: "無效的請求資料" }, 400);
   }
-  const { action, orderId, activityId, version, planned, amount, method, reason } = input;
-  if (typeof action !== "string" || !["open", "unknown-bag", "bag", "unknown-principal", "principal", "review"].includes(action) ||
+  const { action, orderId, activityId, version, planned, amount, method, reason, reference, unknownSince } = input;
+  if (typeof action !== "string" || !["open", "unknown-bag", "bag", "unknown-principal", "principal", "review", "refund-bag", "confirm-unpaid"].includes(action) ||
       typeof orderId !== "string" || !uuid.test(orderId)) return reply({ error: "無效的福袋交易操作" }, 400);
   if (action === "open" && (typeof activityId !== "string" || !uuid.test(activityId) ||
        typeof version !== "number" || !Number.isInteger(version) || version < 1 ||
@@ -89,13 +83,37 @@ export async function POST(request: Request) {
   if (collecting && (!paymentMethod || !validAmount(amount) || input.manualPaymentConfirmed !== true)) {
     return reply({ error: "請核對實收金額與付款方式，再確認已收款" }, 400);
   }
-  if (action === "review" && (typeof reason !== "string" || !reason.trim() || reason.trim().length > 500)) {
+  const reconcile = action === "refund-bag" || action === "confirm-unpaid";
+  if ((action === "review" || reconcile) && (typeof reason !== "string" || !reason.trim() || reason.trim().length > 500)) {
     return reply({ error: "請填寫送審原因" }, 400);
   }
 
   const result = await scope(input);
   if (result instanceof Response) return result;
-  const { db, actor, ...ids } = result;
+  const { db, actor, role, ...ids } = result;
+  if (reconcile) {
+    if (!["OWNER","MANAGER"].includes(role)) return reply({error:"僅主管可以核對退款或失敗收款"},403);
+    if (typeof reference !== "string" || !reference.trim() || reference.trim().length>200)
+      return reply({error:"請填寫核對憑證"},400);
+    if (action === "refund-bag" && (input.refundConfirmed !== true || !validAmount(amount)))
+      return reply({error:"請確認已原路退款"},400);
+    if (action === "confirm-unpaid" && (input.unpaidConfirmed !== true || typeof unknownSince !== "string" || !Number.isFinite(Date.parse(unknownSince))))
+      return reply({error:"請先核對原交易收款紀錄"},400);
+    // The existing scoped lookup also checks customer and branch.
+    const lookup=await db.rpc("special_activity_top_up_staff_offer",{...ids,p_planned:null,p_order:orderId});
+    if (lookup.error) return reply({error:"無法核對原退款交易"},503);
+    if (lookup.data?.order?.id!==orderId) return reply({error:"無法存取這筆福袋交易"},403);
+    if (action === "confirm-unpaid") {
+      const result=await db.rpc("special_activity_top_up_confirm_unpaid",{p_org:ids.p_org,p_order:orderId,
+        p_held_at:unknownSince,p_actor:actor,p_reference:reference.trim(),p_reason:reason});
+      if(result.error)return reply({error:"交易已變更或已有收款，請重新核對原始紀錄。"},409);
+      return reply(result.data);
+    }
+    const refund=await db.rpc("special_activity_top_up_refund_bag",{p_org:ids.p_org,p_order:orderId,
+      p_actor:actor,p_amount:amount,p_reference:reference.trim(),p_reason:reason});
+    if (refund.error) return reply({error:"退款未入帳。請先核對原退款憑證；已抽獎、已入帳或款項不明須由財務審查。"},409);
+    return reply({id:orderId,state:"cancelled",refunded:true});
+  }
   const { data, error } = await db.rpc("special_activity_top_up_staff_action", {
     ...ids, p_actor: actor, p_action: action, p_order: orderId,
     p_activity: action === "open" ? activityId : null,
@@ -105,6 +123,7 @@ export async function POST(request: Request) {
     p_reason: action === "review" ? reason : null,
   });
   if (error) {
+    if (error.message.includes("top_up_release_closed")) return reply({error:"目前已停售，不能開始新的福袋收款。"},409);
     if (error.code === "42501") return reply({ error: "無法存取這筆福袋交易" }, 403);
     if (error.message.includes("top_up_collection_unavailable") || error.message.includes("top_up_pool_sold_out")) {
       return reply({ error: "目前無法保留福袋收款名額，請勿收款" }, 409);

@@ -354,7 +354,7 @@ export function StoredValueTopUpModal({
           {selected && locationId && !effectKey && !submitting && <TopUpBagOperations
             key={organizationId + ":" + locationId + ":" + selected.id}
             organizationId={organizationId} locationId={locationId} customerId={selected.id}
-            method={method} planned={amountMinor} onHoldChange={setBagHold} />}
+            method={method} planned={amountMinor} onHoldChange={setBagHold} onDone={onClose} />}
 
           {error ? (
             <p className="mt-3 text-sm text-[#B07A4A]" role="alert">
