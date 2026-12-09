@@ -300,6 +300,7 @@ export function storedValueTenderMinor(transaction: Transaction): number {
 
 /** Package redemption is a SERVICE line discount, not a payment method. */
 export function packageRedemptionMinor(transaction: Transaction): number {
+  if (transaction.componentRedemption) return transaction.componentRedemption.valueMinor;
   if (!transaction.packageRedemption) return 0;
   return transaction.items
     .filter((item) => item.type === "SERVICE")
@@ -457,7 +458,10 @@ export function buildTransactionWorkspaceRows(input: {
             : null,
         status: {
           kind: transaction.status,
-          title: TRANSACTION_STATUS_LABEL[transaction.status],
+          title: transaction.financeRefundStage==="refunded" ? "已退款"
+            : transaction.financeRefundStage==="review" ? "退款審查中"
+            : transaction.financeRefundStage==="reserved" ? "退款待處理"
+            : TRANSACTION_STATUS_LABEL[transaction.status],
         },
         completedAt: transaction.completedAt,
         voidedAt: transaction.voidedAt,

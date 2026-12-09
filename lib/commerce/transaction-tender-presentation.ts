@@ -125,6 +125,7 @@ export function storedValueTenderAmountMinor(
 }
 
 export function packageRedeemedValueMinor(transaction: Transaction): number {
+  if (transaction.componentRedemption) return transaction.componentRedemption.valueMinor;
   if (!transaction.packageRedemption) return 0;
   return transaction.items
     .filter((item) => item.type === "SERVICE")
@@ -158,9 +159,10 @@ export function presentTransactionTender(
   const paymentMethods = uniquePaymentMethods(transaction.payments);
   const collected = collectedMinor(transaction);
   const stored = storedValueTenderAmountMinor(transaction.payments);
-  const redemption = transaction.packageRedemption
-    ? presentPackageRedemption(transaction, catalog)
-    : null;
+  const component = transaction.componentRedemption;
+  const redemption = component && component.sessions > 0
+    ? { customerPackageId:"",serviceId:"", sessions:component.sessions,packageName:null,redeemedValueMinor:component.valueMinor }
+    : transaction.packageRedemption ? presentPackageRedemption(transaction,catalog) : null;
 
   const tenderLines: TransactionTenderLine[] = [];
   if (redemption) {
@@ -200,7 +202,7 @@ export function presentTransactionTender(
     packageRedemption: redemption,
     tenderLines,
     tenderKind,
-    tenderBadge: tenderBadgeFor(tenderKind, redemption, moneyKinds),
+    tenderBadge: transaction.ledgerOnly && !paymentMethods.length ? "付款方式未記錄" : tenderBadgeFor(tenderKind, redemption, moneyKinds),
     paymentMethods,
   };
 }

@@ -171,6 +171,11 @@ export interface Transaction {
   items: TransactionItemSnapshot[];
   discounts: TransactionDiscountSnapshot[];
   payments: TransactionPaymentSnapshot[];
+  componentRedemption?: { sessions: number; valueMinor: number };
+  financePackageRefund?: boolean;
+  financeRefundStage?: string;
+  ledgerOnly?: boolean;
+  bookingCustomerAppId?: string;
   /** Copied from draft for history display */
   packageRedemption?: PackageRedemptionSelection;
   subtotal: number;

@@ -22,8 +22,8 @@ const statusText: Record<Refund["stage"], string> = {
 };
 const methods: Record<string,string> = { STORED_VALUE:"儲值金", CASH:"現金", TRANSFER:"轉帳", CARD:"刷卡", OTHER:"其他" };
 
-export function PackageRefundPanel({ organizationId }: { organizationId: string }) {
-  const [target,setTarget] = useState("");
+export function PackageRefundPanel({ organizationId, initialReceipt }: { organizationId: string; initialReceipt?: string }) {
+  const [target,setTarget] = useState(initialReceipt ?? "");
   const [reason,setReason] = useState("");
   const [record,setRecord] = useState<Refund | null>(null);
   const [evidence,setEvidence] = useState<Record<string,string>>({});
@@ -53,7 +53,7 @@ export function PackageRefundPanel({ organizationId }: { organizationId: string 
 
   const payments = record?.payments ?? [];
   const external = payments.filter(payment => payment.method !== "STORED_VALUE");
-  return <details className="mb-4 rounded-xl border border-border bg-surface p-4">
+  return <details open={initialReceipt ? true : undefined} className="mb-4 rounded-xl border border-border bg-surface p-4">
     <summary className="cursor-pointer font-medium">正式套票退款與作廢</summary>
     <fieldset disabled={busy} className="mt-3 space-y-3 text-sm">
       <label className="flex gap-2"><input type="checkbox" checked={cancel} onChange={e=>{

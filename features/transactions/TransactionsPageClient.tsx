@@ -111,10 +111,11 @@ function TransactionsInner({
     query: string;
   }>({
     status: "all",
-    date: inboundId ? "all" : "today",
+    date: inboundId || commerceRemoteReadPilot ? "all" : "today",
     payment: "all",
     query: "",
   });
+  const [branch, setBranch] = useState("");
   const statusFilter = filters.status;
   const dateFilter = filters.date;
   const paymentFilter = filters.payment;
@@ -142,8 +143,10 @@ function TransactionsInner({
     [commerceRemoteReadPilot, organization.id],
   );
   const locations = useMemo(
-    () => listLocations(organization.id).map((row) => ({ id: row.id, name: row.name })),
-    [organization.id],
+    () => commerceRemoteReadPilot && remoteTransactionState.status==="data"
+      ? remoteTransactionState.locations ?? []
+      : listLocations(organization.id).map(row=>({id:row.id,name:row.name})),
+    [commerceRemoteReadPilot,organization.id,remoteTransactionState],
   );
 
   const transactions = useMemo(() => {
@@ -231,22 +234,24 @@ function TransactionsInner({
     ],
   );
 
+  const branchRows = useMemo(() => branch ? rows.filter(row=>row.locationId===branch) : rows,[branch,rows]);
+
   const visible = useMemo(
     () =>
-      filterTransactionRows(rows, {
+      filterTransactionRows(branchRows, {
         status: statusFilter,
         query,
         date: dateFilter,
         payment: paymentFilter,
         now,
       }),
-    [dateFilter, now, paymentFilter, query, rows, statusFilter],
+    [branchRows,dateFilter, now, paymentFilter, query, statusFilter],
   );
 
-  const summary = useMemo(() => countTransactionSummary(rows, now), [now, rows]);
+  const summary = useMemo(() => countTransactionSummary(branchRows, now), [branchRows,now]);
   const breakdown = useMemo(
-    () => countTodayPaymentBreakdown(rows, now),
-    [now, rows],
+    () => countTodayPaymentBreakdown(branchRows, now),
+    [branchRows,now],
   );
 
   const selectedFromAll = resolveSelectedTransactionRow(rows, selectedTransactionId);
@@ -288,7 +293,7 @@ function TransactionsInner({
       query: next.query ?? filters.query,
     };
     setFilters(merged);
-    const nextVisible = filterTransactionRows(rows, {
+    const nextVisible = filterTransactionRows(branchRows, {
       status: merged.status,
       query: merged.query,
       date: merged.date,
@@ -331,6 +336,8 @@ function TransactionsInner({
     }
   }
 
+  const loaded = isClient && (!commerceRemoteReadPilot || ["data","empty"].includes(remoteTransactionState.status));
+  const canRefund = membership?.role === "OWNER" || membership?.role === "MANAGER";
   const emptyAll = isClient && rows.length === 0;
   const emptyFiltered = isClient && rows.length > 0 && visible.length === 0;
   const contextLabel = [organization.name, currentLocation?.name]
@@ -361,25 +368,25 @@ function TransactionsInner({
       <section className="mb-2.5 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <SummaryCard
           label="今日實收"
-          value={isClient ? formatTwd(summary.todayExternalInflowMinor) : "—"}
+          value={loaded ? formatTwd(summary.todayExternalInflowMinor) : "—"}
           accent="success"
           emphasis="amount"
         />
         <SummaryCard
           label="今日交易"
-          value={isClient ? `${summary.todayTransactionCount} 筆` : "—"}
+          value={loaded ? `${summary.todayTransactionCount} 筆` : "—"}
           emphasis="count"
         />
         <SummaryCard
           label="本月實收"
-          value={isClient ? formatTwd(summary.monthExternalInflowMinor) : "—"}
+          value={loaded ? formatTwd(summary.monthExternalInflowMinor) : "—"}
           hint="外部付款"
           accent="primary"
           emphasis="amount"
         />
         <SummaryCard
           label="已作廢"
-          value={isClient ? `${summary.voidedCount} 筆` : "—"}
+          value={loaded ? `${summary.voidedCount} 筆` : "—"}
           emphasis="count"
         />
       </section>
@@ -411,9 +418,9 @@ function TransactionsInner({
             },
             {
               key: "STORED_VALUE",
-              label: summary.storedValueWriteOpen ? "儲值" : "儲值 尚未開放",
-              amountMinor: 0,
-              count: 0,
+              label:"儲值金抵用",
+              amountMinor:breakdown.nonCash.find(row=>row.method==="STORED_VALUE")?.amountMinor ?? 0,
+              count:breakdown.nonCash.find(row=>row.method==="STORED_VALUE")?.count ?? 0,
               unit: "筆",
             },
           ]}
@@ -485,6 +492,14 @@ function TransactionsInner({
               </div>
             </div>
             <div className="mt-1.5 flex min-w-0 flex-wrap gap-1">
+              {locations.length>1 && (
+                <select aria-label="分店" value={branch}
+                  className="h-7 rounded-full border border-border bg-surface px-2 text-[11px]"
+                  onChange={event=>{setBranch(event.target.value);setSelectedTransactionId(null);}}>
+                  <option value="">全部分店</option>
+                  {locations.map(location=><option key={location.id} value={location.id}>{location.name}</option>)}
+                </select>
+              )}
               {TRANSACTION_PAYMENT_FILTER_OPTIONS.map((entry) => (
                 <button
                   key={entry.id}
@@ -504,7 +519,12 @@ function TransactionsInner({
             </div>
           </div>
 
-          {!isClient ? (
+          {commerceRemoteReadPilot && remoteTransactionState.status==="error" ? (
+            <Card padding="lg" className="text-center">
+              <p role="alert">{remoteTransactionState.message}</p>
+              <Button className="mt-3" onClick={()=>window.location.reload()}>重新載入</Button>
+            </Card>
+          ) : !loaded ? (
             <ListSkeleton />
           ) : emptyAll ? (
             <Card padding="lg" className="text-center">
@@ -578,6 +598,9 @@ function TransactionsInner({
             <TransactionQuickView
               key={selectedRow.transactionId}
               model={quickViewModel}
+              profileId={commerceRemoteReadPilot ? selectedRow.transaction.bookingCustomerAppId ?? null : undefined}
+              ledgerOnly={selectedRow.transaction.ledgerOnly}
+              refundReceipt={canRefund && selectedRow.transaction.financePackageRefund && selectedRow.status.kind==="COMPLETED" ? selectedRow.transactionNumber : undefined}
               canVoid={canVoid}
               voidBusy={voidBusy}
               voidError={voidError}
@@ -593,6 +616,9 @@ function TransactionsInner({
           <TransactionQuickView
             key={selectedRow.transactionId}
             model={quickViewModel}
+              profileId={commerceRemoteReadPilot ? selectedRow.transaction.bookingCustomerAppId ?? null : undefined}
+              ledgerOnly={selectedRow.transaction.ledgerOnly}
+              refundReceipt={canRefund && selectedRow.transaction.financePackageRefund && selectedRow.status.kind==="COMPLETED" ? selectedRow.transactionNumber : undefined}
             canVoid={canVoid}
             voidBusy={voidBusy}
             voidError={voidError}
@@ -775,6 +801,7 @@ function DesktopRow({
       </div>
       <div className="pointer-events-none relative z-0 min-w-0 pr-2">
         <p className="truncate text-[14px] font-medium text-text">{row.lineSummary}</p>
+        <p className="truncate text-[11px] text-secondary-text">{row.transactionNumber}</p>
       </div>
       <div className="pointer-events-none relative z-0 pr-2">
         <span className="inline-flex max-w-full truncate text-[12px] text-secondary-text">
@@ -852,8 +879,9 @@ function MobileCard({
       </div>
       <p className="mt-0.5 truncate text-[13px] text-text">{row.lineSummary}</p>
       <p className="mt-1 truncate text-[12px] text-[#6E6666]">
-        {[time.timeLabel, row.paymentBadge, handlerName].filter(Boolean).join(" · ")}
+        {[time.dateLabel, time.timeLabel, row.paymentBadge, handlerName].filter(Boolean).join(" · ")}
       </p>
+      <p className="mt-1 truncate text-[11px] text-secondary-text">{row.transactionNumber}</p>
       <div className="mt-1.5 flex items-center justify-between">
         <span
           className={cn(

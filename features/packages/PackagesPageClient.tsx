@@ -84,7 +84,7 @@ function selectFromPointer(event: SyntheticEvent<HTMLElement>) {
   event.preventDefault();
 }
 
-export function PackagesPageClient() {
+export function PackagesPageClient({initialRefundReceipt}: {initialRefundReceipt?: string} = {}) {
   const { organization, currentLocation, locations, membership } = useOrganization();
   const isClient = useIsClient();
   const commerceRev = useSyncExternalStore(
@@ -270,7 +270,7 @@ export function PackagesPageClient() {
           </div>
         </div>
       </header>
-      {canAdjust && <PackageRefundPanel organizationId={organization.id} />}
+      {canAdjust && <PackageRefundPanel key={initialRefundReceipt} organizationId={organization.id} initialReceipt={initialRefundReceipt} />}
 
       <section className="mb-4 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <SummaryCard

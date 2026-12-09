@@ -15,6 +15,9 @@ import { cn } from "@/lib/utils";
 interface TransactionQuickViewProps {
   model: TransactionQuickViewModel;
   canVoid: boolean;
+  refundReceipt?: string;
+  ledgerOnly?: boolean;
+  profileId?: string | null;
   voidBusy?: boolean;
   voidError?: string;
   onClose: () => void;
@@ -24,6 +27,9 @@ interface TransactionQuickViewProps {
 export function TransactionQuickView({
   model,
   canVoid,
+  refundReceipt,
+  ledgerOnly,
+  profileId,
   voidBusy = false,
   voidError = "",
   onClose,
@@ -32,7 +38,7 @@ export function TransactionQuickView({
   const [voidOpen, setVoidOpen] = useState(false);
   const [voidReason, setVoidReason] = useState("");
   const completed = formatTransactionTimestamp(model.completedAt);
-  const profileHref = `/staff/customers/${model.customerId}`;
+  const profileHref = profileId === null ? null : `/staff/customers/${encodeURIComponent(profileId ?? model.customerId)}`;
   const showVoidCta =
     model.status.kind === "COMPLETED" && canVoid && Boolean(onConfirmVoid);
 
@@ -108,13 +114,13 @@ export function TransactionQuickView({
                     {completed.dateLabel} {completed.timeLabel}
                   </p>
                 ) : null}
-                <Link
+                {profileHref && <Link
                   href={profileHref}
                   className="mt-2 inline-flex min-h-9 items-center gap-1 text-[13px] font-medium text-[#C56B70]"
                 >
                   查看客戶資料
                   <ChevronRight className="h-3.5 w-3.5" aria-hidden />
-                </Link>
+                </Link>}
               </div>
             </div>
 
@@ -243,7 +249,7 @@ export function TransactionQuickView({
             ) : null}
 
             <dl className="mt-5 space-y-1.5 text-[12px] text-secondary-text">
-              <MetaRow label="交易編號" value={model.transactionNumber} />
+              <MetaRow label={ledgerOnly ? "入帳編號" : "收據編號"} value={model.transactionNumber} />
               {completed.dateLabel ? (
                 <MetaRow
                   label="建立時間"
@@ -262,6 +268,10 @@ export function TransactionQuickView({
               <MetaRow label="狀態" value={model.status.title} />
             </dl>
 
+            {refundReceipt && (
+              <Link className="mt-5 inline-flex rounded-full border border-border px-4 py-2 text-sm text-primary"
+                href={`/staff/packages?${new URLSearchParams({refundReceipt})}`}>辦理退款</Link>
+            )}
             {showVoidCta ? (
               <div className="mt-6 pt-3">
                 {voidOpen ? (
