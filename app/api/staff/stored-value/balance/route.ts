@@ -293,7 +293,12 @@ export async function GET(request: Request) {
   if(params.get("scope")==="general"){
     const summary=await db.rpc("activity_course_wallet_summary",{p_org:org.id,p_customer:decision.walletCustomerId});
     if(summary.error||!Number.isSafeInteger(summary.data?.general))return fail(503,"BALANCE_UNAVAILABLE");
-    return NextResponse.json({status:"active",balanceMinor:summary.data.general},{headers});
+    if (params.get("activityLots") !== "1")
+      return NextResponse.json({status:"active",balanceMinor:summary.data.general},{headers});
+    const { general, total, lots } = summary.data;
+    if (!Number.isSafeInteger(total) || !Array.isArray(lots)) return fail(503,"BALANCE_UNAVAILABLE");
+    const activityLots = lots.map(({id, tier, receipt, rate, remaining}) => ({id, tier, receipt, rate, remaining}));
+    return NextResponse.json({status:"active",balanceMinor:general,totalMinor:total,activityLots},{headers});
   }
   return NextResponse.json({ status: "active", balanceMinor: Number(balance.ledger_balance_minor) }, { headers });
 }

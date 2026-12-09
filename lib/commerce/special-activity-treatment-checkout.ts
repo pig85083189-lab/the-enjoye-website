@@ -16,8 +16,8 @@ const isId = (value: unknown): value is string => typeof value === "string" && i
 const reply = (data: object, status = 200) => Response.json(data, { status, headers: {"Cache-Control":"private, no-store"} });
 const pending = () => reply({ state:"pending", message:"交易待確認。請用原結帳單重試，勿再次收款。" },503);
 
-export async function verifiedTreatmentCheckoutDraft(draftId: unknown) {
-  const scope = await readCourseBagCheckoutScope(draftId);
+export async function verifiedTreatmentCheckoutDraft(draftId: unknown, acceptVerifiedSource = false) {
+  const scope = await readCourseBagCheckoutScope(draftId, acceptVerifiedSource);
   if (scope instanceof Response) return scope;
   const presentation=await scope.booking.from("checkout_items").select("id,app_id,name_snapshot")
     .eq("organization_id",bookingOrg).eq("checkout_draft_id",scope.row.id).limit(101);

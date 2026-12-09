@@ -3,10 +3,18 @@
  * The balance route is the only client source. Settle still rechecks in Postgres.
  */
 
+export type ActivityWalletLot = {
+  id: string;
+  tier: string;
+  receipt: string;
+  rate: number;
+  remaining: number;
+};
+
 export type RemoteStoredValueWallet =
   | { status: "idle" }
   | { status: "loading" }
-  | { status: "active"; balanceMinor: number }
+  | { status: "active"; balanceMinor: number; totalMinor?: number; activityLots?: ActivityWalletLot[] }
   | { status: "not_created" }
   | { status: "unbound" }
   | { status: "unavailable" };
@@ -21,7 +29,7 @@ export function remoteStoredValueWalletFromBalanceResponse(
       : "";
   if (statusCode === 403 && code === "LINE_LINK_REQUIRED") return { status: "unbound" };
   if (statusCode !== 200 || !body || typeof body !== "object") return { status: "unavailable" };
-  const record = body as { status?: unknown; balanceMinor?: unknown };
+  const record = body as { status?: unknown; balanceMinor?: unknown; totalMinor?: unknown; activityLots?: unknown };
   if (record.status === "not_created") return { status: "not_created" };
   if (
     record.status === "active" &&
@@ -29,7 +37,17 @@ export function remoteStoredValueWalletFromBalanceResponse(
     Number.isSafeInteger(record.balanceMinor) &&
     record.balanceMinor >= 0
   ) {
-    return { status: "active", balanceMinor: record.balanceMinor };
+    const { balanceMinor, totalMinor, activityLots } = record;
+    if (typeof totalMinor === "number" && Number.isSafeInteger(totalMinor) && Array.isArray(activityLots)) {
+      const lots = activityLots.filter((lot): lot is ActivityWalletLot => lot &&
+        typeof lot.id === "string" && typeof lot.tier === "string" && typeof lot.receipt === "string" &&
+        Number.isInteger(lot.rate) && lot.rate > 0 && lot.rate <= 100 &&
+        Number.isSafeInteger(lot.remaining) && lot.remaining >= 0);
+      if (lots.length !== activityLots.length || lots.reduce((sum, lot) => sum + lot.remaining, balanceMinor) !== totalMinor)
+        return { status: "unavailable" };
+      return { status: "active", balanceMinor, totalMinor, activityLots: lots };
+    }
+    return { status: "active", balanceMinor };
   }
   return { status: "unavailable" };
 }

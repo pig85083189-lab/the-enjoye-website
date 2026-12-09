@@ -17,15 +17,23 @@ const pending=()=>reply({state:"pending",message:"活動儲值扣款待核對。
 const isId=(id:unknown): id is string=>typeof id==="string"&&idPattern.test(id);
 type Lot={id:string; remaining:number; rate:number; tier:string; receipt:string};
 
+async function readTenderCount(scope: Exclude<Awaited<ReturnType<typeof verifiedTreatmentCheckoutDraft>>, Response>) {
+ const tenders=await scope.booking.from("checkout_payments").select("method")
+   .eq("organization_id",bookingOrg).eq("checkout_draft_id",scope.row.id).limit(2);
+ return tenders.error||!tenders.data?null:tenders.data.length;
+}
+
 export async function quoteActivityCourseWallet(draft:unknown) {
- const scope=await verifiedTreatmentCheckoutDraft(draft);
+ const scope=await verifiedTreatmentCheckoutDraft(draft, true);
  if(scope instanceof Response)return scope;
  const summary=await scope.finance.rpc("activity_course_wallet_summary",{p_org:financeOrg,p_customer:scope.customer});
  if(summary.error)return reply({available:false},503);
  const lots=((summary.data?.lots??[]) as Lot[]).filter(lot=>lot.remaining>0);
  const courses=scope.lines.filter(line=>line.kind==="SERVICE");
  if(!lots.length||!courses.length)return reply({available:false});
- const blocked=scope.lines.some(line=>line.kind!=="SERVICE");
+ const tenderCount=await readTenderCount(scope);
+ if(tenderCount===null)return reply({available:false},503);
+ const blocked=tenderCount>1||scope.lines.some(line=>line.kind!=="SERVICE");
  const regular=courses.reduce((total,line)=>total+line.regular,0);
  return reply({available:true,blocked,regular,lots:lots.map(lot=>({...lot,
    payable:courses.reduce((total,line)=>total+Math.round(line.regular*lot.rate/100),0)
@@ -53,9 +61,11 @@ export async function settleActivityCourseWallet(draftId:string,revision:string,
    const {checkoutId,lotId,total}=input as Record<string,unknown>;
    if(!isId(checkoutId)||!isId(lotId)||typeof total!=="number"||!Number.isSafeInteger(total)||total<1||total>100000000)
      return reply({message:"請確認活動批次及應扣金額"},400);
-   const scope=await verifiedTreatmentCheckoutDraft(draftId);
+   const scope=await verifiedTreatmentCheckoutDraft(draftId, true);
    if(scope instanceof Response)return reply({message:"此結帳單無法核對課程或已包含其他優惠。"},409);
-   if(scope.row.updated_at!==revision||scope.lines.some(line=>line.kind!=="SERVICE"))
+   const tenderCount=await readTenderCount(scope);
+   if(tenderCount===null)return pending();
+   if(scope.row.updated_at!==revision||tenderCount>1||scope.lines.some(line=>line.kind!=="SERVICE"))
      return reply({message:"請重開結帳。活動批次目前僅支援純主課程的單批全額扣款。"},409);
    const summary=await scope.finance.rpc("activity_course_wallet_summary",{p_org:financeOrg,p_customer:scope.customer});
    if(summary.error)return pending();

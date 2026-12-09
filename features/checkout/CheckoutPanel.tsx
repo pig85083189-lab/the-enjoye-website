@@ -251,7 +251,7 @@ export function CheckoutPanel({
     const controller = new AbortController();
     setRemoteWallet({ status: "loading" });
     const params = new URLSearchParams({
-      organizationId, scope:"general",
+      organizationId, scope:"general", activityLots:"1",
       customerId: item.customerId,
     });
     void fetch(`/api/staff/stored-value/balance?${params.toString()}`, {
@@ -1322,7 +1322,10 @@ export function CheckoutPanel({
             {tab === "stored" ? (
               <div className="space-y-3" data-checkout-stored-value-section>
                 <div className="rounded-xl border border-border px-3 py-2.5">
-                  <p className="text-[12px] text-secondary-text">儲值金</p>
+                  {remoteWallet.status === "active" && remoteWallet.totalMinor !== undefined && (
+                    <p className="mb-2 text-sm font-semibold">儲值金總餘額 {formatTwd(remoteWallet.totalMinor)}</p>
+                  )}
+                  <p className="text-[12px] text-secondary-text">一般儲值金</p>
                   <p className="mt-1 text-[20px] font-semibold tabular-nums text-text">
                     {commerceRemoteWrite && remoteWallet.status !== "active"
                       ? "—"
@@ -1347,6 +1350,15 @@ export function CheckoutPanel({
               </div>
             ) : null}
 
+            {commerceRemoteWrite && liveDraft && (
+              <ActivityCourseWallet key={"activity-wallet:"+liveDraft.id} draftId={liveDraft.id} revision={liveDraft.updatedAt}
+                visible={tab === "stored"} readOnly={readOnly}
+                lots={remoteWallet.status === "active" ? remoteWallet.activityLots : undefined}
+                locked={activityAwardActive || componentActive || hasFormalSelection || submitting ||
+                  Boolean(pendingVoucher || selectedRemotePackageId || selectedVouchers.length || liveDraft.packageRedemption)}
+                onGeneral={() => applySinglePayment("STORED_VALUE")}
+                onActive={setCourseWalletActive} onCompleted={id=>onCompleted?.(id)}/>
+            )}
             {tab === "voucher" ? <CheckoutVoucherList organizationId={organizationId} draftId={liveDraft?.id ?? ""} selected={selectedVouchers} disabled={readOnly} onToggle={id=>setVoucherSelection(prev=>{const ids=prev.key===voucherKey?prev.ids:[];return {key:voucherKey,ids:ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]};})}/> : null}
             {tab === "notes" ? (
               notes.length === 0 ? (
@@ -1368,9 +1380,6 @@ export function CheckoutPanel({
             {!readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId &&
               !selectedVouchers.length && !limitedFormalDraft && (
               <>
-                <ActivityCourseWallet key={"activity-wallet:"+liveDraft.id} draftId={liveDraft.id} revision={liveDraft.updatedAt}
-                  locked={activityAwardActive||componentActive||hasFormalSelection||submitting}
-                  onActive={setCourseWalletActive} onCompleted={id=>onCompleted?.(id)}/>
                 <TreatmentActivityAwards key={liveDraft.id} draftId={liveDraft.id} revision={liveDraft.updatedAt}
                   locked={componentActive||courseWalletActive} onActive={setActivityAwardActive} onCompleted={id=>onCompleted?.(id)}/>
                 <TreatmentActivityAwards key={"components:"+liveDraft.id} kind="package" draftId={liveDraft.id} revision={liveDraft.updatedAt}

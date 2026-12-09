@@ -132,6 +132,16 @@ describe("checkout stored-value balance response", () => {
     });
   });
 
+  it("keeps activity funds separate from the general payment limit", () => {
+    const activityLots = [{ id: "lot", tier: "A級", receipt: "fixture", rate: 82, remaining: 6600 }];
+    const response = { status: "active", balanceMinor: 8600, totalMinor: 15200, activityLots };
+    const wallet = remoteStoredValueWalletFromBalanceResponse(200, response);
+    expect(wallet).toEqual(response);
+    expect(remoteStoredValueBlockReason(wallet, 8601)).toBe("儲值金餘額不足");
+    expect(remoteStoredValueWalletFromBalanceResponse(200, { ...response, totalMinor: 15201 }))
+      .toEqual({ status: "unavailable" });
+  });
+
   it("uses a confirmed wallet identity and refuses name-based matching", () => {
     expect(
       resolveStoredValueWalletCustomer({

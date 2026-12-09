@@ -54,7 +54,7 @@ export async function readCourseBagCheckoutScope(draftId: unknown, acceptVerifie
         .eq("organization_id",financeOrg).eq("source_customer_key",row.customer_id)
         .eq("status","ACTIVE").eq("evidence_kind","LINE_VERIFIED_SESSION").is("revoked_at",null).maybeSingle(),
       finance.from("member_booking_finance_identity_links").select("id")
-        .eq("organization_id",financeOrg).eq("booking_customer_id",row.customer_id).limit(1),
+        .eq("organization_id",financeOrg).eq("booking_organization_id",bookingOrg).eq("booking_customer_id",row.customer_id).limit(1),
     ]);
     if (sourceLink.error || previouslyPaired.error) return reply({ available: false },503);
     if (!previouslyPaired.data?.length) customer = sourceLink.data?.finance_booking_customer_id;

@@ -41,8 +41,10 @@ vi.mock("@/lib/supabase/server",()=>({createClient:async()=>({
   rpc:(name:string,args:Record<string,unknown>)=>scalar(ctx.current.booking,name,args),
   from:(table:string)=>{
     let reference:string;
-    const chain={select:()=>chain,limit:async()=>({data:(await ctx.current.booking.query("select id,app_id,name_snapshot from checkout_items where checkout_draft_id=$1",[ctx.current.draft])).rows,error:null}),eq:(key:string,value:string)=>{if(key==="app_id")reference=value;
-      if(table==="checkout_payments"&&key==="checkout_draft_id")return Promise.resolve({data:[{method:"CASH"}],error:null});
+    const chain={select:()=>chain,limit:async()=>({data:(await ctx.current.booking.query(table==="checkout_payments"
+        ?"select method from checkout_payments where checkout_draft_id=$1 limit 2"
+        :"select id,app_id,name_snapshot from checkout_items where checkout_draft_id=$1",[ctx.current.draft])).rows,error:null}),eq:(key:string,value:string)=>{if(key==="app_id")reference=value;
+      if(table==="checkout_payments"&&key==="checkout_draft_id"&&!ctx.current.activityWallet)return Promise.resolve({data:[{method:"CASH"}],error:null});
       return chain;},
       maybeSingle:async()=>({data:table==="services"?{id:ctx.current.courses[reference]}:{id:ctx.current.draft},error:null})};
     return chain;
@@ -148,12 +150,29 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet",
         ctx.current={...bookingFixture,finance,member,courses:{"course-a":courseA,"course-b":courseB}};
         const addonLine=(await booking.query("select id from checkout_items where app_id='addon'")).rows[0].id;
         if(mode==="activity-wallet"){
+          ctx.current.activityWallet=true;
           for(const file of [
             "20261208133000_special_activity_current_top_up_checkout.sql","20261208150000_special_activity_top_up_operations.sql",
             "20261208163000_special_activity_top_up_release_approval.sql","20261209150000_special_activity_inline_top_up_pools.sql",
             "20261209153000_special_activity_top_up_publication.sql","20261209154000_special_activity_top_up_sales.sql",
             "20261209155000_special_activity_top_up_old_payment_fence.sql","20261209156000_special_activity_course_wallet.sql",
+            "20261209161000_activity_course_wallet_verified_line_source.sql",
           ])await finance.query(await migration("migrations/"+file));
+          // Match production: this member pays from their own verified LINE wallet.
+          // No legacy wallet link or in-store confirmation record exists.
+          const lineSql=await migration("migrations/20261116120000_line_verified_booking_source_link.sql");
+          for(const name of ["line_binding_resolved_customer_id","line_binding_customer_in_org","current_line_subject_customers"]){
+            const start=lineSql.indexOf("create or replace function public."+name+"(");
+            if(start<0)throw Error("Missing LINE fixture SQL: "+name);
+            await finance.query(lineSql.slice(start,lineSql.indexOf("$$;",start)+3));
+          }
+          await finance.query(await migration("migrations/20261117210000_accept_verified_line_source_for_checkout.sql"));
+          await finance.query(await migration("beauty-os/verified_line_own_wallet_settlement.review.sql"));
+          await finance.query("delete from customer_wallet_identities where wallet_customer_id=$1",[member]);
+          await finance.query("delete from member_booking_finance_identity_links where finance_customer_id=$1",[member]);
+          await finance.query("delete from booking_source_customer_links where finance_booking_customer_id=$1 or source_customer_key='fixture-booking-source'",[member]);
+          await finance.query(`insert into booking_source_customer_links(organization_id,source_customer_key,finance_booking_customer_id,status,evidence_kind)
+            values($1,'fixture-booking-source',$2,'ACTIVE','LINE_VERIFIED_SESSION')`,[fOrg,member]);
           const promotion="d2d3351d-116b-4e9c-983e-6d6a9b1684be";
           const lot="37efcf25-231e-4816-aeb4-2bdf29d99064";
           const bag="00e0ebdf-2b4e-4967-ae11-97690437e421";
@@ -187,6 +206,11 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet",
           const checkoutId=randomUUID();
           expect((await send("settle",{checkoutId,lotId:lot,total:2952})).status).toBe(409);
           await booking.query("delete from checkout_items where app_id='addon'");
+          await booking.query(`insert into checkout_payments(organization_id,checkout_draft_id,method,amount_minor)
+            values($1,$2,'CARD',10)`,[org,draft]);
+          expect(await (await send("activity_wallet_quote")).json()).toMatchObject({available:true,blocked:true});
+          expect((await send("settle",{checkoutId,lotId:lot,total:2952})).status).toBe(409);
+          await booking.query("delete from checkout_payments where method='CARD'");
           const quote=await (await send("activity_wallet_quote")).json();
           expect(quote).toMatchObject({available:true,blocked:false,regular:3600,lots:[{id:lot,payable:2952}]});
           expect((await send("settle",{checkoutId,lotId:lot,total:2952},{courseBag:{}})).status).toBe(400);
