@@ -30,6 +30,12 @@ interface PackageSellModalProps {
   onClose: () => void;
 }
 
+type WalletPurchase = {
+  checkoutAppId: string;
+  expectedUpdatedAt: string;
+  payments: { method: string; amount: number }[];
+};
+
 export function PackageSellModal({
   open,
   organizationId,
@@ -58,12 +64,18 @@ export function PackageSellModal({
   const [checkoutId, setCheckoutId] = useState<string | null>(null);
   const [awardEnabled,setAwardEnabled]=useState(false);
   const [paymentEnabled, setPaymentEnabled] = useState(false);
+  const [walletEnabled, setWalletEnabled] = useState(false);
+  const [walletBalance, setWalletBalance] = useState<number | null>(null);
+  const [walletMode, setWalletMode] = useState("");
+  const [walletAmount, setWalletAmount] = useState(0);
+  const [walletPurchase, setWalletPurchase] = useState<WalletPurchase | null>(null);
+  const [walletRetry, setWalletRetry] = useState(false);
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     void fetch("/api/staff/packages/checkout-capability", {credentials:"same-origin",cache:"no-store",signal:controller.signal})
-      .then(r=>r.ok?r.json():null).then(v=>{if(!controller.signal.aborted){setPaymentEnabled(v?.enabled===true);setAwardEnabled(v?.awardEnabled===true);}})
-      .catch(()=>{if(!controller.signal.aborted){setPaymentEnabled(false);setAwardEnabled(false);}});
+      .then(r=>r.ok?r.json():null).then(v=>{if(!controller.signal.aborted){setPaymentEnabled(v?.enabled===true);setAwardEnabled(v?.awardEnabled===true);setWalletEnabled(v?.walletEnabled===true);}})
+      .catch(()=>{if(!controller.signal.aborted){setPaymentEnabled(false);setAwardEnabled(false);setWalletEnabled(false);}});
     return ()=>controller.abort();
   },[open]);
   const [purchaseCheckout, setPurchaseCheckout] = useState<{ draft: CheckoutDraft; transaction: Transaction | null } | null>(null);
@@ -173,6 +185,27 @@ export function PackageSellModal({
   const definition = remoteDefinitions.find((row) => row.id === definitionId) ?? null;
   const awardStorageKey = selected && definition && locationId
     ? ["special-activity-package",organizationId,locationId,selected.id,definition.id].join(":") : null;
+  const walletStorageKey = awardStorageKey ? `wallet:${awardStorageKey}` : null;
+  const selectedId = selected?.id;
+  useEffect(() => {
+    setWalletBalance(null);
+    if (!open || !previewOnly || !selectedId || !walletEnabled) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ organizationId, customerId: selectedId });
+    void fetch(`/api/staff/stored-value/balance?${query}`, { cache: "no-store", signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(balance => {
+        if (!controller.signal.aborted && balance?.status === "active" && Number.isSafeInteger(balance.balanceMinor)) {
+          setWalletBalance(balance.balanceMinor);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [open, organizationId, previewOnly, selectedId, walletEnabled]);
+  const walletPortion = walletMode === "full" ? definition?.priceMinor ?? 0 : walletAmount;
+  const walletSelectionValid = !walletMode || (walletBalance !== null && Number.isSafeInteger(walletPortion) &&
+    walletPortion > 0 && walletPortion <= walletBalance &&
+    (walletMode === "full" || walletPortion < (definition?.priceMinor ?? 0)));
   const canGo = Boolean(selected && eligibleIds?.has(selected.id)) && canStartPackageSale({ customerId, definitionId });
   const hits = useMemo(
     () => eligibleCustomers.filter(row => (row.name + " " + row.phone).toLowerCase().includes(query.trim().toLowerCase())).slice(0, 8),
@@ -186,6 +219,7 @@ export function PackageSellModal({
   if (!open) return null;
 
   function close() {
+    if (walletPurchase && paymentStatus === "busy") return;
     setQuery("");
     setDefQuery("");
     setError("");
@@ -194,6 +228,7 @@ export function PackageSellModal({
     setPreviewOnly(false);
     setActivityAwards(null);setActivityAward("");setAwardRequest(null);setAwardSecondMethod("");setAwardFirstAmount(0);
     setPaymentStatus("idle"); setFinanceDraft(null); setCheckoutId(null); setPaymentError("");
+    setWalletPurchase(null); setWalletMode(""); setWalletAmount(0); setWalletRetry(false);
     onClose();
   }
 
@@ -221,6 +256,20 @@ export function PackageSellModal({
         }
       }catch{setError("無法讀取上次套票權益收款資料，請先核對交易紀錄。");return;}
     }
+    if (walletStorageKey) {
+      try {
+        const pending = JSON.parse(localStorage.getItem(walletStorageKey) ?? "null") as WalletPurchase | null;
+        if (pending) {
+          setWalletPurchase(pending);
+          setWalletRetry(true);
+          setFinanceDraft({ id: pending.checkoutAppId, updatedAt: pending.expectedUpdatedAt });
+          setPaymentStatus("ready");
+        }
+      } catch {
+        setError("無法讀取上次儲值金收款資料，請先核對交易紀錄。");
+        return;
+      }
+    }
     setPreviewOnly(true);
   }
 
@@ -234,7 +283,7 @@ export function PackageSellModal({
     return result.bundle as {draft:{id:string;updatedAt:string};customerPackageDbId?:string};
   }
   async function savePayment() {
-    if (!selected || !definition || paymentStatus !== "idle") return;
+    if (!selected || !definition || paymentStatus !== "idle" || !walletSelectionValid) return;
     setPaymentStatus("busy"); setPaymentError("");
     try {
       const opened = financeDraft ?? (await financeAction({
@@ -242,6 +291,13 @@ export function PackageSellModal({
         organizationId,locationId,customerId:selected.id,packageDefinitionId:definition.id,
       })).draft;
       setFinanceDraft(opened);
+      if (walletMode) {
+        const payments = [{ method: "STORED_VALUE", amount: walletPortion }];
+        if (walletMode === "split") payments.push({ method: paymentMethod, amount: definition.priceMinor - walletPortion });
+        setWalletPurchase({ checkoutAppId: opened.id, expectedUpdatedAt: opened.updatedAt, payments });
+        setPaymentStatus("ready");
+        return;
+      }
       const saved = await financeAction({
         action:"SAVE",checkoutAppId:opened.id,expectedUpdatedAt:opened.updatedAt,
         payments:[{method:paymentMethod,amount:definition.priceMinor}],
@@ -253,12 +309,24 @@ export function PackageSellModal({
     if (!financeDraft || paymentStatus !== "ready") return;
     setPaymentStatus("busy");setPaymentError("");
     try {
-      const result=await financeAction({action:"SETTLE",checkoutAppId:financeDraft.id,expectedUpdatedAt:financeDraft.updatedAt});
+      if (walletPurchase) {
+        if (!walletStorageKey) throw new Error("無法保留原交易資料");
+        const pending = localStorage.getItem(walletStorageKey);
+        const purchase = JSON.stringify(walletPurchase);
+        if (pending && pending !== purchase) throw new Error("已有待確認的套票交易，請關閉後重新開啟查核原交易");
+        localStorage.setItem(walletStorageKey, purchase);
+        setWalletRetry(true);
+      }
+      const result = await financeAction(walletPurchase
+        ? { action: "WALLET_SETTLE", ...walletPurchase }
+        : { action: "SETTLE", checkoutAppId: financeDraft.id, expectedUpdatedAt: financeDraft.updatedAt });
       if (!result.customerPackageDbId) throw new Error("未收到套票入帳確認");
+      if (walletPurchase && walletStorageKey) localStorage.removeItem(walletStorageKey);
+      setWalletRetry(false);
       setPaymentStatus("done");
     } catch(e) {
       setPaymentError((e instanceof Error?e.message:"交易結果不明")+"，請先核對交易紀錄，勿重複收款。");
-      setPaymentStatus("busy");
+      setPaymentStatus(walletPurchase ? "ready" : "busy");
     }
   }
   const chosenAward=activityAwards?.find(award=>award.award_id===activityAward);
@@ -330,20 +398,41 @@ export function PackageSellModal({
               {activityAwards?.length===0 && <p>本套票沒有可用權益。</p>}
               {!!activityAwards?.length && <label className="block text-sm">套票中獎權益
                 <select className="w-full rounded-lg border border-border bg-surface p-2" value={activityAward} disabled={paymentStatus!=="idle"||Boolean(awardRequest)}
-                  onChange={event=>{setActivityAward(event.target.value);setAwardSecondMethod("");setAwardFirstAmount(0);}}>
+                  onChange={event=>{setActivityAward(event.target.value);setWalletMode("");setWalletAmount(0);setAwardSecondMethod("");setAwardFirstAmount(0);}}>
                   <option value="">不使用</option>
                   {activityAwards.map(award=><option key={award.award_id} value={award.award_id}>{award.name} · {formatTwd(award.amount)}</option>)}
                 </select>
               </label>}
               {chosenAward && <p>原價 {formatTwd(chosenAward.original_amount)} · 省下 {formatTwd(chosenAward.original_amount-chosenAward.amount)}</p>}
             </div>}
-            <label className="block text-sm" htmlFor="package-tender">付款方式</label>
+            {walletEnabled && !chosenAward && !walletPurchase && <div className="space-y-2">
+              <p>可用儲值金 {walletBalance === null ? "暫無法確認" : formatTwd(walletBalance)}</p>
+              {walletBalance !== null && walletBalance > 0 && <label className="block text-sm" htmlFor="package-wallet-mode">儲值金付款
+                <select id="package-wallet-mode" className="w-full rounded-xl border border-border bg-surface p-3" value={walletMode}
+                  disabled={paymentStatus !== "idle" || Boolean(financeDraft)} onChange={event => setWalletMode(event.target.value)}>
+                  <option value="">不使用儲值金</option>
+                  <option value="full" disabled={walletBalance < definition.priceMinor}>全額儲值金</option>
+                  <option value="split">混合付款</option>
+                </select>
+              </label>}
+              {walletMode === "split" && <label className="block text-sm">儲值金扣款金額
+                <input className="ml-2 w-24 rounded-lg border p-2" type="number" min={1}
+                  max={Math.min(walletBalance ?? 0, definition.priceMinor - 1)} value={walletAmount || ""}
+                  disabled={paymentStatus !== "idle" || Boolean(financeDraft)}
+                  onChange={event => setWalletAmount(Number(event.target.value))}/>
+                <span className="block">其餘應收 {formatTwd(Math.max(0, definition.priceMinor-walletAmount))}</span>
+              </label>}
+            </div>}
+            {walletPurchase ? <p>儲值金扣款 {formatTwd(walletPurchase.payments[0]!.amount)}
+              {walletPurchase.payments[1] ? ` · 其他方式應收 ${formatTwd(walletPurchase.payments[1].amount)}` : ""}
+            </p> : walletMode !== "full" && <>
+            <label className="block text-sm" htmlFor="package-tender">{walletMode === "split" ? "其餘付款方式" : "付款方式"}</label>
             <select id="package-tender" className="w-full rounded-xl border border-border bg-surface p-3"
               value={paymentMethod} disabled={paymentStatus!=="idle" || Boolean(financeDraft) || Boolean(awardRequest)}
               onChange={event=>setPaymentMethod(event.target.value)}>
               <option value="CASH">現金</option><option value="CARD">刷卡</option>
               <option value="TRANSFER">轉帳</option><option value="OTHER">其他</option>
-            </select>
+            </select></>}
             {chosenAward && chosenAward.amount>1 && <label className="block text-sm">第二種收款方式
               <select className="mt-1 block w-full rounded-xl border border-border bg-surface p-2" value={awardSecondMethod}
                 disabled={Boolean(awardRequest)||paymentStatus!=="idle"} onChange={event=>setAwardSecondMethod(event.target.value)}>
@@ -361,12 +450,19 @@ export function PackageSellModal({
             {paymentError ? <p role="alert" className="text-sm text-[#B07A4A]">{paymentError}</p> : null}
             {paymentStatus==="done" ? <p role="status">套票已完成付款入帳</p> :
               chosenAward ? <Button className="w-full" disabled={paymentStatus!=="idle"||!awardSplitValid} onClick={()=>void settleActivityAward()}>{awardRequest?"沿用原交易重試":"確認已收款並核銷套票權益"}</Button> :
-              paymentStatus==="ready" ? <Button className="w-full" onClick={()=>{void settlePayment();}}>確認已收款並入帳</Button> :
-              <Button className="w-full" disabled={!paymentEnabled || paymentStatus==="busy" || Boolean(financeDraft)}
+              paymentStatus==="ready" ? <Button className="w-full" onClick={()=>{void settlePayment();}}>{walletRetry ? "查核並重試原交易" : "確認已收款並入帳"}</Button> :
+              <Button className="w-full" disabled={!paymentEnabled || paymentStatus==="busy" || !walletSelectionValid || Boolean(financeDraft && !walletMode)}
                 onClick={()=>{void savePayment();}}>{paymentStatus==="busy"?"正在處理…":"建立付款明細"}</Button>}
           </div> : <Button className="mt-5 w-full" disabled>付款功能尚未開放</Button>}
           <button type="button" className="mt-3 w-full text-center text-[13px] text-secondary-text"
-            disabled={Boolean(awardRequest)&&paymentStatus!=="done"} onClick={() => setPreviewOnly(false)}>返回選擇套票</button>
+            disabled={(Boolean(awardRequest || walletPurchase) && paymentStatus !== "done") || paymentStatus === "busy"}
+            onClick={() => {
+              if (walletPurchase) {
+                setWalletPurchase(null); setWalletMode(""); setWalletAmount(0);
+                setFinanceDraft(null); setCheckoutId(null); setPaymentStatus("idle");
+              }
+              setPreviewOnly(false);
+            }}>返回選擇套票</button>
         </div>
       </div>
     );

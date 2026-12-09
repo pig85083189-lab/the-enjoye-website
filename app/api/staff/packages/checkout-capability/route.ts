@@ -10,5 +10,6 @@ export async function GET() {
   const enabled = process.env.BEAUTY_OS_PACKAGE_FINANCE_BRIDGE_ENABLED === "1" &&
     createBeautyOsFinanceClient() !== null;
   const awardEnabled = process.env.SPECIAL_ACTIVITY_TREATMENT_CHECKOUT_ENABLED === "true" && createBeautyOsFinanceClient() !== null;
-  return NextResponse.json({ enabled, awardEnabled }, { headers: { "Cache-Control": "private, no-store" } });
+  const walletEnabled = enabled && process.env.BEAUTY_OS_PACKAGE_WALLET_PURCHASE_ENABLED === "1";
+  return NextResponse.json({ enabled, awardEnabled, walletEnabled }, { headers: { "Cache-Control": "private, no-store" } });
 }

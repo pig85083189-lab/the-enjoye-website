@@ -4,7 +4,7 @@
  * This validation must run before the finance service-role RPC.
  */
 export type PackageSaleTender = {
-  method: "CASH" | "CARD" | "TRANSFER" | "OTHER";
+  method: "CASH" | "CARD" | "TRANSFER" | "OTHER" | "STORED_VALUE";
   amount: number;
   reference?: string;
 };
@@ -12,6 +12,7 @@ const ALLOWED = new Set(["CASH", "CARD", "TRANSFER", "OTHER"]);
 export function validatePackageSaleTenders(
   input: unknown,
   expectedTotalMinor: number,
+  storedValueRequired = false,
 ): PackageSaleTender[] {
   if (!Number.isSafeInteger(expectedTotalMinor) || expectedTotalMinor <= 0) {
     throw new Error("套票應收金額無效");
@@ -28,7 +29,7 @@ export function validatePackageSaleTenders(
     if (Object.keys(row).some(key => !["method", "amount", "reference"].includes(key))) {
       throw new Error("付款資料包含未允許欄位");
     }
-    if (typeof row.method !== "string" || !ALLOWED.has(row.method) || seen.has(row.method)) {
+    if (typeof row.method !== "string" || !(ALLOWED.has(row.method) || (storedValueRequired && row.method === "STORED_VALUE")) || seen.has(row.method)) {
       throw new Error("付款方式無效或重複");
     }
     if (typeof row.amount !== "number" || !Number.isSafeInteger(row.amount) || row.amount <= 0) {
@@ -47,5 +48,6 @@ export function validatePackageSaleTenders(
     });
   }
   if (total !== expectedTotalMinor) throw new Error("付款金額與應收金額不符");
+  if (storedValueRequired && !seen.has("STORED_VALUE")) throw new Error("請提供儲值金付款金額");
   return tenders;
 }

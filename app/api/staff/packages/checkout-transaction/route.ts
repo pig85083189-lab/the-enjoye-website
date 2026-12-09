@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { POST as runPackagePreflight } from "../checkout-preflight/route";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { getAuthenticatedStaffMembership, getServerStaffAuthUser } from "@/lib/staff-auth/server";
+import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
 import { idPattern } from "@/lib/special-activities/qualification";
 import { courseBookingCatalog } from "@/lib/course-cms/access";
 import { validatePackageSaleTenders } from "@/lib/commerce/package-sale-tender-validation";
@@ -35,10 +36,12 @@ export async function POST(request: Request) {
     return action==="AWARD_REFUND_REVIEW"?requestAwardRefundReview(body):awardCheckout(request,body,action);
   }
   if(!standardReady)return fail(503,"套票付款尚未通過正式交易驗證，暫停收款");
-  if (action !== "OPEN" && action !== "SAVE" && action !== "SETTLE") return fail(400, "不支援的交易操作");
+  const walletPurchase = action === "WALLET_SETTLE";
+  if (walletPurchase && process.env.BEAUTY_OS_PACKAGE_WALLET_PURCHASE_ENABLED !== "1") return fail(503, "套票儲值金付款尚未開放");
+  if (action !== "OPEN" && action !== "SAVE" && action !== "SETTLE" && !walletPurchase) return fail(400, "不支援的交易操作");
   const allowed = action === "OPEN"
     ? ["action","organizationId","locationId","customerId","packageDefinitionId","checkoutAppId"]
-    : ["action","checkoutAppId","expectedUpdatedAt",...(action === "SAVE" ? ["payments"] : [])];
+    : ["action","checkoutAppId","expectedUpdatedAt",...(action === "SAVE" || walletPurchase ? ["payments"] : [])];
   if (Object.keys(body).some(key => !allowed.includes(key))) return fail(400, "包含不允許的欄位");
   if (!validId(body.checkoutAppId)) return fail(400, "結帳識別碼無效");
   const db = createBeautyOsFinanceClient();
@@ -47,6 +50,7 @@ export async function POST(request: Request) {
   let definitionDbId: string | null = null;
   let draftTotalMinor: number | null = null;
   let draftOrganizationDbId: string | null = null;
+  let walletReplay = false;
   let expectedUpdatedAt: string | null = null;
   if (action === "OPEN") {
     if (![body.organizationId,body.locationId,body.customerId,body.packageDefinitionId].every(validId)) {
@@ -66,8 +70,9 @@ export async function POST(request: Request) {
       .eq("app_id", body.checkoutAppId).limit(2);
     if (draftError || drafts?.length !== 1) return fail(404, "找不到套票結帳單");
     const draft = drafts[0]!;
-    if (!["OPEN","READY"].includes(draft.status)) return fail(409, "結帳已完成或不可修改");
-    if (draft.updated_at !== expectedUpdatedAt) return fail(409, "結帳資料已更新，請重新整理");
+    walletReplay = walletPurchase && draft.status === "COMPLETED";
+    if (!walletReplay && !["OPEN","READY"].includes(draft.status)) return fail(409, "結帳已完成或不可修改");
+    if (!walletReplay && draft.updated_at !== expectedUpdatedAt) return fail(409, "結帳資料已更新，請重新整理");
     if (!Number.isSafeInteger(draft.total_minor) || draft.total_minor <= 0) return fail(409, "結帳金額無效");
     draftTotalMinor = draft.total_minor;
     draftOrganizationDbId = draft.organization_id;
@@ -87,19 +92,30 @@ export async function POST(request: Request) {
     packageDefinitionId = items[0]!.reference_id;
   }
   // Reuse the same authorization gate for every write, not just opening.
-  const preflightRequest = new Request(new URL("checkout-preflight",request.url), {
-    method: "POST",
-    headers: { "origin": new URL(request.url).origin, "content-type": "application/json" },
-    body: JSON.stringify({ organizationId,locationId,customerId,packageDefinitionId }),
-  });
-  const preflight = await runPackagePreflight(preflightRequest);
-  const check = await preflight.json() as { error?: string; amountMinor?: number; reason?: string };
-  if (!preflight.ok) return fail(preflight.status, check.error ?? "套票結帳授權失敗");
-  if (check.reason !== "FINANCE_AUTH_BRIDGE_REQUIRED" || !Number.isSafeInteger(check.amountMinor)) {
-    return fail(503, "套票交易資格無法確認");
-  }
-  if (action !== "OPEN" && draftTotalMinor !== check.amountMinor) {
-    return fail(409, "套票價格已變動，請重新建立結帳單");
+  let amountMinor = draftTotalMinor;
+  if (!walletReplay) {
+    const preflightRequest = new Request(new URL("checkout-preflight",request.url), {
+      method: "POST",
+      headers: { "origin": new URL(request.url).origin, "content-type": "application/json" },
+      body: JSON.stringify({ organizationId,locationId,customerId,packageDefinitionId }),
+    });
+    const preflight = await runPackagePreflight(preflightRequest);
+    const check = await preflight.json() as { error?: string; amountMinor?: number; reason?: string };
+    if (!preflight.ok) return fail(preflight.status, check.error ?? "套票結帳授權失敗");
+    if (check.reason !== "FINANCE_AUTH_BRIDGE_REQUIRED" || !Number.isSafeInteger(check.amountMinor)) {
+      return fail(503, "套票交易資格無法確認");
+    }
+    amountMinor = check.amountMinor!;
+    if (action !== "OPEN" && draftTotalMinor !== amountMinor) {
+      return fail(409, "套票價格已變動，請重新建立結帳單");
+    }
+  } else {
+    // A committed receipt remains recoverable even if its offer or LINE status later changes.
+    const identity = await getAuthenticatedStaffMembership({ organizationId });
+    if (identity.status !== "ok" || !canCheckout(identity.membership) ||
+        (identity.membership.locationIds.length > 0 && !identity.membership.locationIds.includes(locationId))) {
+      return fail(403, "沒有此分店的結帳權限");
+    }
   }
   const actor = await getServerStaffAuthUser();
   if (!actor) return fail(401, "請先登入");
@@ -110,26 +126,27 @@ export async function POST(request: Request) {
   if (draftOrganizationDbId && financeOrganizationId !== draftOrganizationDbId) {
     return fail(409, "結帳單與店家不一致");
   }
-  const { data: definitions, error: defError } = await db.from("package_definitions")
+  const definitionQuery = db.from("package_definitions")
     .select("id,organization_id,price_minor").eq("organization_id",financeOrganizationId)
-    .eq("app_id",packageDefinitionId).eq("is_active",true).limit(2);
+    .eq("app_id",packageDefinitionId);
+  const { data: definitions, error: defError } = await (walletReplay ? definitionQuery : definitionQuery.eq("is_active",true)).limit(2);
   if (defError || definitions?.length !== 1) return fail(409, "套票方案已失效");
-  if (definitions[0]!.price_minor !== check.amountMinor ||
+  if ((!walletReplay && definitions[0]!.price_minor !== amountMinor) ||
       (draftOrganizationDbId && definitions[0]!.organization_id !== draftOrganizationDbId)) {
     return fail(409, "套票方案與結帳店家或金額不一致");
   }
   definitionDbId = definitions[0]!.id;
   let payments: Array<{method:string;amount:number;id:string;reference?:string}> | null = null;
-  if (action === "SAVE") {
+  if (action === "SAVE" || walletPurchase) {
     try {
-      payments = validatePackageSaleTenders(body.payments,check.amountMinor!).map((payment,index) => ({
+      payments = validatePackageSaleTenders(body.payments,amountMinor!,walletPurchase).map((payment,index) => ({
         ...payment, id: `${body.checkoutAppId}:tender:${index}`,
       }));
     } catch (error) {
       return fail(400, error instanceof Error ? error.message : "付款金額無效");
     }
   }
-  const { data, error } = await db.rpc("finance_package_checkout_bridge", {
+  const { data, error } = await db.rpc(walletPurchase ? "finance_package_wallet_purchase_bridge" : "finance_package_checkout_bridge", {
     p_action: action,
     p_actor_auth_user_id: actor.id,
     p_checkout_app_id: body.checkoutAppId,
@@ -138,9 +155,10 @@ export async function POST(request: Request) {
     p_package_definition_app_id: action === "OPEN" ? packageDefinitionId : null,
     p_expected_updated_at: expectedUpdatedAt,
     p_payments: payments,
-    p_package_definition_id: action === "SETTLE" ? definitionDbId : null,
+    p_package_definition_id: action === "SETTLE" || walletPurchase ? definitionDbId : null,
   });
   if (error) {
+    if (walletPurchase && error.code === "P0001" && error.message === "儲值金餘額不足") return fail(409, "儲值金餘額不足，本次未扣款");
     console.error("[package-finance] bridge rejected", { code: error.code, action });
     return fail(error.code === "PGRST202" ? 503 : 409, "財務交易未完成，請重新整理後確認狀態");
   }
