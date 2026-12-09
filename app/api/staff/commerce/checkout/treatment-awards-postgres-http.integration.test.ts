@@ -52,6 +52,20 @@ vi.mock("@/lib/supabase/server",()=>({createClient:async()=>({
 })}));
 vi.mock("@/lib/supabase/beauty-os-finance",()=>({createBeautyOsFinanceClient:()=>({
   from:(table:string)=>{
+    if(table==="special_activity_current_top_up_releases"){
+      return {select:()=>({eq:async (_column:string,value:string)=>({
+        data:(await ctx.current.finance.query("select activity_id,version from special_activity_current_top_up_releases where organization_id=$1",[value])).rows,
+        error:null,
+      })})};
+    }
+    if(table==="special_activity_qualification_versions"){
+      return {select:()=>({eq:(_activity:string,activity:string)=>({eq:(_version:string,version:number)=>({
+        maybeSingle:async()=>({
+          data:(await ctx.current.finance.query("select configuration from special_activity_qualification_versions where activity_id=$1 and version=$2",[activity,version])).rows[0]??null,
+          error:null,
+        }),
+      })})})};
+    }
     if(!["organizations","locations","customers"].includes(table))throw Error("Unexpected table");
     const filters:Record<string,unknown>={};
     const chain={select:()=>chain,eq:(key:string,value:unknown)=>{filters[key]=value;return chain;},
@@ -686,6 +700,15 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet",
         });
         const tiersFor=(who:string)=>finance.query("select special_activity_top_up_member_tiers($1,$2,$3) value",[fOrg,who,inlineActivity])
           .then((result:any)=>result.rows[0].value);
+        const tierParams={organizationId:"org-the-enjoye",locationId:"test-branch",customerId:"tier-fixture-0",view:"tiers"};
+        const tierResponse=await fetch(origin+"/top-up-bag?"+new URLSearchParams(tierParams));
+        expect(tierResponse.status).toBe(200);
+        expect((await tierResponse.json()).tiers.filter((tier:{activityId:string})=>tier.activityId===inlineActivity)).toEqual([
+          {activityId:inlineActivity,name:"A",minimum:6600,maximum:6600,price:500},
+          {activityId:inlineActivity,name:"B",minimum:10000,maximum:11999,price:450},
+          {activityId:inlineActivity,name:"C",minimum:20000,maximum:20000,price:500},
+        ]);
+        expect((await fetch(origin+"/top-up-bag?"+new URLSearchParams({...tierParams,locationId:"other-branch"}))).status).toBe(403);
         expect(await tiersFor(tierMembers[0])).toEqual([]);
         expect((await act(0,"open",10000)).status).toBe(409);
         const readSale=()=>fetch(origin+"/top-up-sale?activity="+inlineActivity);

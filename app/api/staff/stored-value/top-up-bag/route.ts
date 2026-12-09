@@ -16,6 +16,11 @@ function validAmount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 100000000;
 }
 
+function savedTierAmount(value: unknown): number | null {
+  const amount = typeof value === "string" && /^[0-9]+$/.test(value) ? Number(value) : value;
+  return validAmount(amount) ? amount : null;
+}
+
 async function scope(input: Record<string, unknown>) {
   const { organizationId, locationId, customerId } = input;
   if (typeof organizationId !== "string" || typeof locationId !== "string" || typeof customerId !== "string") {
@@ -50,6 +55,29 @@ export async function GET(request: Request) {
   const result = await scope(input);
   if (result instanceof Response) return result;
   const { db, actor: _actor, role: _role, ...ids } = result;
+  if (input.view === "tiers" && !order) {
+    const releases = await db.from("special_activity_current_top_up_releases")
+      .select("activity_id,version").eq("organization_id", ids.p_org);
+    if (releases.error) return reply({ error: "目前無法載入活動級距" }, 503);
+    const versions = await Promise.all((releases.data ?? []).map(async release => {
+      const result = await db.from("special_activity_qualification_versions")
+        .select("configuration").eq("activity_id", release.activity_id)
+        .eq("version", release.version).maybeSingle();
+      return { release, ...result };
+    }));
+    if (versions.some(version => version.error)) return reply({ error: "目前無法載入活動級距" }, 503);
+    return reply({ tiers: versions.flatMap(({ release, data }) => {
+      const tiers: unknown = data?.configuration?.topUpTiers;
+      return Array.isArray(tiers) ? tiers.flatMap(tier => {
+        if (typeof tier?.name !== "string") return [];
+        const minimum = savedTierAmount(tier.minimum);
+        const maximum = savedTierAmount(tier.maximum);
+        const price = savedTierAmount(tier.price);
+        if (minimum === null || price === null || (tier.maximum != null && (maximum === null || maximum < minimum))) return [];
+        return [{ activityId: release.activity_id, name: tier.name, minimum, maximum, price }];
+      }) : [];
+    }) });
+  }
   const planned = Number(input.planned);
   const { data, error } = await db.rpc("special_activity_top_up_staff_offer", {
     ...ids, p_planned: validAmount(planned) ? planned : null, p_order: order || null,

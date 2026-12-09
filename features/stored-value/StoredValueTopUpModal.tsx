@@ -38,12 +38,14 @@ export function StoredValueTopUpModal({
   initialCustomerId = null,
   onClose,
 }: StoredValueTopUpModalProps) {
+  const [mode, setMode] = useState<"general" | "activity">("general");
   const [query, setQuery] = useState("");
   const [customerId, setCustomerId] = useState<string | null>(initialCustomerId);
   const [amountRaw, setAmountRaw] = useState("");
   const [method, setMethod] = useState<PaymentMethod>("CASH");
   const [error, setError] = useState("");
   const [bagHold, setBagHold] = useState(false);
+  const [activityCollecting, setActivityCollecting] = useState(false);
   const [received, setReceived] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [effectKey, setEffectKey] = useState<string | null>(null);
@@ -119,7 +121,6 @@ export function StoredValueTopUpModal({
   // Never intersect with the browser's separate booking/customer Supabase adapter.
   const eligibleCustomers = verifiedCustomers.filter(row => eligibleIds?.has(row.id));
   const selected = eligibleCustomers.find(row => row.id === customerId) ?? null;
-  const isRemoteOnlyCustomer = Boolean(selected);
   const currentBalance = balanceState.status === "active" ? balanceState.balanceMinor ?? 0 : 0;
   const amountMinor = parseMoneyInput(amountRaw);
   const preview = previewStoredValueTopUp({
@@ -138,6 +139,7 @@ export function StoredValueTopUpModal({
   if (!open) return null;
 
   function close() {
+    setMode("general");
     setQuery("");
     setAmountRaw("");
     setError("");
@@ -148,7 +150,7 @@ export function StoredValueTopUpModal({
   }
 
   async function confirm() {
-    if (submitting || bagHold) return;
+    if (submitting || bagHold || mode !== "general") return;
     if (!selected || !eligibleIds?.has(selected.id)) {
       setError("正式顧客資料尚未確認，禁止本機入帳。");
       return;
@@ -213,7 +215,7 @@ export function StoredValueTopUpModal({
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-5 sm:px-5">
           <section>
             <p className="text-[13px] font-semibold text-text">選擇已綁定 LINE 會員</p>
             {selected ? (
@@ -222,9 +224,7 @@ export function StoredValueTopUpModal({
                 <div className="min-w-0 flex-1">
                   <p className="text-[14px] font-semibold text-text">{selected.name}</p>
                   <p className="text-[12px] text-secondary-text">{selected.phone}</p>
-                  <p className="text-[12px] tabular-nums text-secondary-text">
-                    {balanceState.status === "active" ? `目前餘額 ${formatTwd(currentBalance)}` : balanceState.status === "not_created" ? "尚未建立正式儲值帳戶" : balanceState.status === "error" ? "正式餘額查詢失敗，請稍後重試" : "正在查詢正式儲值餘額…"}
-                  </p>
+
                 </div>
                 <button
                   type="button"
@@ -287,18 +287,24 @@ export function StoredValueTopUpModal({
             )}
           </section>
 
-          <p className="mt-3 text-[12px] leading-relaxed text-[#986B58]" role="note">
-            僅限已透過 LINE 登入會員中心、完成顧客綁定且驗證成功的會員儲值。未綁定者即使員工確認收款，系統也會拒絕入帳。
-          </p>
+          <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-[#f3eae1] p-1" role="group" aria-label="儲值類型">
+            {(["general", "activity"] as const).map(tab => (
+              <button key={tab} type="button" aria-pressed={mode === tab}
+                disabled={submitting || Boolean(effectKey) || (tab === "general" && bagHold)}
+                className={cn("min-h-11 rounded-lg px-2 text-sm font-semibold disabled:opacity-50",
+                  tab === mode ? "bg-white text-[#81152F]" : "text-[#6b5248]")}
+                onClick={() => { if (tab !== mode) setAmountRaw(""); setMode(tab); setReceived(false); setError(""); }}>
+                {tab === "general" ? "一般儲值" : "活動儲值"}
+              </button>
+            ))}
+          </div>
+          {bagHold && mode === "general" && <p role="status" className="mt-3 text-sm text-[#81152F]">
+            此會員有活動儲值待核對，請切換至活動儲值續辦。
+          </p>}
 
-          {isRemoteOnlyCustomer ? (
-            <p role="alert" className="mt-2 text-[12px] text-[#986B58]">正式餘額由 Beauty OS 資料庫唯讀查詢；儲值時會再由資料庫確認 LINE 會員綁定，未綁定一律拒絕入帳。</p>
-          ) : null}
-
-          <section className="mt-4">
-            <p className="text-[13px] font-semibold text-text">本次儲值</p>
+          {!(mode === "activity" && bagHold) && <section className="mt-4">
             <label className="mt-2 block text-[12px] text-secondary-text">
-              實收金額
+              {mode === "general" ? "本次儲值" : "本次儲值金額"}
               <div className="relative mt-1">
                 <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-secondary-text">
                   NT$
@@ -310,13 +316,13 @@ export function StoredValueTopUpModal({
                   inputMode="numeric"
                   placeholder="0"
                   aria-label="實收金額"
-                  className="h-11 min-h-11 w-full rounded-xl border border-border bg-surface pl-12 pr-3 text-[15px] tabular-nums outline-none ring-primary/30 focus:ring-2"
+                  className="h-14 w-full rounded-xl border border-border bg-surface pl-12 pr-3 text-2xl font-semibold tabular-nums outline-none ring-primary/30 focus:ring-2"
                 />
               </div>
             </label>
-          </section>
+          </section>}
 
-          <section className="mt-4">
+          {(mode === "general" || activityCollecting) && <section className="mt-4">
             <p className="text-[13px] font-semibold text-text">付款方式</p>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {EXTERNAL_PAYMENT_METHODS.map((item) => (
@@ -335,26 +341,32 @@ export function StoredValueTopUpModal({
                 </button>
               ))}
             </div>
-          </section>
+          </section>}
 
-          {selected && balanceState.status === "active" ? <section className="mt-4 rounded-2xl bg-[#FAF7F5] px-3.5 py-3 text-[13px]">
-            <PreviewLine label="目前餘額" value={formatTwd(preview.currentBalanceMinor)} />
-            <PreviewLine
-              label="本次儲值"
-              value={`+${formatTwd(preview.amountMinor)}`}
-              emphasize
-            />
-            <PreviewLine
-              label="完成後餘額"
-              value={formatTwd(preview.afterBalanceMinor)}
-              strong
-            />
-          </section> : null}
+          {selected && <section className="mt-4 grid grid-cols-2 gap-3 rounded-2xl border border-[#eaded1] bg-[#faf5ee] p-3">
+            <div>
+              <p className="text-xs text-secondary-text">目前餘額</p>
+              <p className="mt-1 text-lg font-semibold tabular-nums text-text">
+                {balanceState.status === "active" ? formatTwd(currentBalance) :
+                  balanceState.status === "not_created" ? "尚未建立帳戶" :
+                  balanceState.status === "error" ? "無法讀取" : "查詢中…"}
+              </p>
+            </div>
+            {mode === "general" && <div>
+              <p className="text-xs text-secondary-text">應收金額</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums text-[#81152F]">{formatTwd(preview.amountMinor)}</p>
+            </div>}
+            {mode === "general" && balanceState.status === "active" && <p className="col-span-2 text-xs text-secondary-text">
+              完成後餘額 {formatTwd(preview.afterBalanceMinor)}
+            </p>}
+          </section>}
 
           {selected && locationId && !effectKey && !submitting && <TopUpBagOperations
             key={organizationId + ":" + locationId + ":" + selected.id}
             organizationId={organizationId} locationId={locationId} customerId={selected.id}
-            method={method} planned={amountMinor} onHoldChange={setBagHold} onDone={onClose} />}
+            method={method} planned={amountMinor} visible={mode === "activity"}
+            onPreset={amount => { setAmountRaw(String(amount)); setReceived(false); }}
+            onHoldChange={setBagHold} onCollectingChange={setActivityCollecting} onDone={onClose} />}
 
           {error ? (
             <p className="mt-3 text-sm text-[#B07A4A]" role="alert">
@@ -362,6 +374,7 @@ export function StoredValueTopUpModal({
             </p>
           ) : null}
 
+          {mode === "general" && <>
           <label className="mt-4 flex items-start gap-2 text-[13px] text-text">
             <input type="checkbox" checked={received} disabled={submitting || bagHold}
               onChange={(event) => setReceived(event.target.checked)}
@@ -378,36 +391,9 @@ export function StoredValueTopUpModal({
               ? `確認儲值 ${formatTwd(amountMinor)}`
               : "確認儲值"}
           </Button>
+          </>}
         </div>
       </div>
-    </div>
-  );
-}
-
-function PreviewLine({
-  label,
-  value,
-  emphasize = false,
-  strong = false,
-}: {
-  label: string;
-  value: string;
-  emphasize?: boolean;
-  strong?: boolean;
-}) {
-  return (
-    <div className="flex items-center justify-between py-1">
-      <span className="text-secondary-text">{label}</span>
-      <span
-        className={cn(
-          "tabular-nums",
-          strong && "text-[15px] font-semibold text-text",
-          emphasize && "font-medium text-[#5C7F66]",
-          !strong && !emphasize && "text-text",
-        )}
-      >
-        {value}
-      </span>
     </div>
   );
 }
