@@ -39,7 +39,7 @@ export async function GET(request: Request) {
     const reviewed=await db.rpc("special_activity_top_up_review_release",{
       p_org:org,p_activity:id,p_version:rule.data.version,p_updated_at:updated_at,
     });
-    return reviewed.error?reply({error:"請核對活動條款、在售商品、級距與獨立獎池草稿。"},409):reply(reviewed.data);
+    return reviewed.error?reply({error:"請核對活動條款、在售商品、級距與獎池。"},409):reply(reviewed.data);
   }
   if (paidBag(rule.data?.configuration) || (Array.isArray(published_design?.prizePool) &&
       published_design.prizePool.some((prize:{policy?:object})=>prize?.policy &&
@@ -73,7 +73,8 @@ export async function POST(request: Request) {
       });
       const errors:Record<string,string>={
         top_up_approval_invalid_tiers:"級距重疊、超出限制或未對應獨立獎池。",
-        top_up_approval_invalid_product:"請選擇有效的 NT$500 福袋商品，儲值福袋商品不可追蹤庫存。",
+        top_up_approval_invalid_product:"請選擇售價相符的在售福袋商品，儲值福袋商品不可追蹤庫存。",
+        top_up_pool_changed:"已有有效交易的級距獎池不可改寫，請保留原有快照。",
         top_up_approval_invalid_pool:"每個獎池須含有效的儲值福袋折扣、權重與正庫存。",
         top_up_approval_missing_terms:"請先發布活動名稱與條款。",
         top_up_approval_preview_stale:"條款或獎池已變動，請重新核對發布版本。",

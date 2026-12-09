@@ -24,9 +24,9 @@ export default function QualificationRules({ activity }: { activity: string }) {
   const [sampleTopUp, setSampleTopUp] = useState("");
   const [busy, setBusy] = useState(false);
   const [approvalVersion, setApprovalVersion] = useState<{version:number;updated_at:string;fingerprint:string;rules:string;tiers:{
-    name:string;productName:string;minimum:string;maximum:string|null;perMember:number|null;
+    name:string;poolId?:string;productName:string;price:number;minimum:string;maximum:string|null;perMember:number|null;
     pool:{name:string;stock:number;weight:number;policy:{amount:number}}[];
-  }[]} | null>(null);
+  }[];statistics?:Record<string,{paid:number;drawn:number;settled:number;prizes:{name:string;remaining:number}[]}>} | null>(null);
   const [notice, setNotice] = useState("");
   const bagKind = draft.oilBag ? "oil" : draft.courseBag ? "course" : "";
   const bag = draft.oilBag ?? draft.courseBag;
@@ -265,12 +265,15 @@ export default function QualificationRules({ activity }: { activity: string }) {
             <p>資格版本 {approvalVersion.version} · 核准後販售仍關閉。</p>
             <p className="whitespace-pre-wrap">{approvalVersion.rules}</p>
             <ul className="space-y-2">{approvalVersion.tiers.map(tier=><li key={tier.name+":"+tier.minimum}>
-              <p>{tier.name} · {tier.productName} · NT$500 · 儲值 {tier.minimum}–{tier.maximum??"無上限"}</p>
+              <p>{tier.name} · {tier.productName} · NT$ {tier.price.toLocaleString("zh-TW")} · 儲值 {tier.minimum===tier.maximum?tier.minimum:tier.minimum+"–"+(tier.maximum??"無上限")}</p>
               <p>每筆一袋 · 每位會員 {tier.perMember===null?"不限":tier.perMember+" 袋"}</p>
-              <ul>{tier.pool.map((prize,index)=><li key={index}>{prize.name} · 減 {prize.policy.amount}% · 庫存 {prize.stock} · 權重 {prize.weight}</li>)}</ul>
+              {tier.poolId&&approvalVersion.statistics?.[tier.poolId]&&<p>
+                已付款 {approvalVersion.statistics[tier.poolId].paid} 袋・已抽 {approvalVersion.statistics[tier.poolId].drawn} 袋・已入帳 {approvalVersion.statistics[tier.poolId].settled} 筆
+              </p>}
+              <ul>{tier.pool.map((prize,index)=><li key={index}>{prize.name} · 實付 {100-prize.policy.amount}% · 剩餘庫存 {tier.poolId?approvalVersion.statistics?.[tier.poolId]?.prizes[index]?.remaining??prize.stock:prize.stock} · 權重 {prize.weight}</li>)}</ul>
             </li>)}</ul>
           </>}
-          <button type="button" className={field+" sm:w-auto"} onClick={()=>void reviewTopUp()}>
+          <button type="button" className={field+" sm:w-auto"} disabled={busy} onClick={()=>void reviewTopUp()}>
             {approvalVersion?"確認核准版本":"核對發布版本"}
           </button>
         </section>}

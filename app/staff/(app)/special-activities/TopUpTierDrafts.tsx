@@ -1,11 +1,16 @@
 "use client";
 
-import { useState } from "react";
-import { matchingTopUpTier, parseTopUpTiers, type TopUpTierDraft, type TierCatalog } from "@/lib/special-activities/top-up-amount";
+import { useEffect, useState } from "react";
+import { matchingTopUpTier, parseTopUpTiers, type TopUpTierDraft, type TopUpTierPrize, type TierCatalog } from "@/lib/special-activities/top-up-amount";
 
 const field = "min-h-10 w-full rounded-lg border border-[#c9aa70] bg-white px-2 py-1 text-[#472931]";
+const card = "space-y-3 rounded-xl border border-[#ebdbb8] bg-[#faf5ed] p-4";
+const newPrize = (name = "", paidPercent = 100): TopUpTierPrize => ({
+  name, stock:0, weight:0, policy:{type:"percent_coupon", topUpOnly:true, amount:100-paidPercent},
+});
 const newTier = (): TopUpTierDraft => ({
-  name:"",minimum:"",maximum:"",productId:"",price:0,poolActivityId:"",perTransaction:1,perMember:null,
+  name:"", minimum:"", maximum:"", productId:"", price:500,
+  poolId:crypto.randomUUID(), prizes:[newPrize()], perTransaction:1, perMember:null,
 });
 
 export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
@@ -15,67 +20,103 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
   const [pools,setPools]=useState<TierCatalog["pools"]>([]);
   const [notice,setNotice]=useState("");
   const [sample,setSample]=useState("");
-  const [loading,setLoading]=useState(false);
-  async function loadPools() {
-    setNotice("");
-    setLoading(true);
-    try {
-      const url="/api/staff/special-activities/rules?"+new URLSearchParams({activity,topUpPools:"1"});
-      const response=await fetch(url,{cache:"no-store"});
-      const result=await response.json();
-      if(!response.ok || !Array.isArray(result.pools))throw new Error();
-      setPools(result.pools);
-      if (!result.pools.length) setNotice("目前沒有可用的獨立獎池草稿。");
-    } catch { setNotice("目前無法讀取獎池草稿。"); }
-    finally { setLoading(false); }
-  }
-  const matches=tiers ? matchingTopUpTier(tiers,Number(sample)) : null;
+  const legacy = Boolean(tiers?.some(tier=>tier.poolActivityId));
+  useEffect(()=>{
+    if(!legacy)return;
+    const controller=new AbortController();
+    void fetch("/api/staff/special-activities/rules?"+new URLSearchParams({activity,topUpPools:"1"}),{
+      cache:"no-store",signal:controller.signal,
+    }).then(async (response)=>{
+      const data=await response.json();
+      if(!response.ok||!Array.isArray(data.pools))throw Error();
+      setPools(data.pools);
+    }).catch(()=>{if (!controller.signal.aborted) setNotice("目前無法讀取先前連結的獎池。");});
+    return ()=>controller.abort();
+  },[activity,legacy]);
+  const matched=tiers ? matchingTopUpTier(tiers,Number(sample)) : null;
   const validation=tiers ? parseTopUpTiers(tiers,{products,pools}) : null;
   function update(index:number,patch:Partial<TopUpTierDraft>) {
     onChange(tiers?.map((tier,i)=>i===index?{...tier,...patch,perTransaction:1}:tier));
   }
-  return <details className="space-y-3 rounded-xl border border-[#ebdbb8] bg-[#faf5ed] p-4">
-    <summary className="cursor-pointer font-semibold text-[#81152f]" onClick={()=>{if(!pools.length&&!loading)void loadPools()}}>儲值福袋級距草稿</summary>
+  function updatePrize(tierIndex:number, prizeIndex:number, patch:Partial<TopUpTierPrize>) {
+    update(tierIndex,{prizes:tiers?.[tierIndex].prizes?.map((prize,i)=>i===prizeIndex?{...prize,...patch}:prize)});
+  }
+  function preset() {
+    onChange([
+      {name:"A 級", amount:"6600", floor:85, best:80},
+      {name:"B 級", amount:"10000", floor:75, best:70},
+      {name:"C 級", amount:"20000", floor:75, best:68},
+    ].map(({name,amount,floor,best})=>({...newTier(),name,minimum:amount,maximum:amount,
+      prizes:[newPrize("保底獎",floor),newPrize("最大獎",best)]})));
+  }
+  return <details className={card}>
+    <summary className="cursor-pointer font-semibold text-[#81152f]">儲值福袋級距及獎池</summary>
     <label className="flex items-center gap-2">
-      <input type="checkbox" checked={Boolean(tiers)} onChange={e=>onChange(e.target.checked?[newTier()]:undefined)}/>設定儲值福袋級距
+      <input type="checkbox" checked={Boolean(tiers)} onChange={e=>onChange(e.target.checked?[newTier()]:undefined)}/>設定儲值福袋
     </label>
     {tiers&&<>
-      <p>級距草稿須綁定正式商品與獨立獎池草稿。此設定只會儲存草稿。</p>
-      <button type="button" className="underline" disabled={loading} onClick={()=>void loadPools()}>重新讀取獎池草稿</button>
+      {tiers.length===1&&!tiers[0].name&&<button type="button" className="underline" onClick={preset}>套用 A／B／C 級距範本</button>}
+      <p>每筆儲值限購一袋，獎項庫存由各級距獨立管理。福袋費用須與所選正式商品售價一致。</p>
       {notice&&<p role="status">{notice}</p>}
-      {tiers.map((tier,index)=><fieldset key={index} className="grid gap-2 rounded-lg border border-[#ebdbb8] p-3 sm:grid-cols-2">
-        <legend className="px-1 font-semibold">級距 {index+1}</legend>
-        <label>級距名稱<input className={field} value={tier.name} maxLength={60} onChange={e=>update(index,{name:e.target.value})}/></label>
-        <label>最低儲值金額（元）<input className={field} inputMode="numeric" value={tier.minimum} onChange={e=>update(index,{minimum:e.target.value})}/></label>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={tier.maximum===null}
-          onChange={e=>update(index,{maximum:e.target.checked?null:""})}/>最高金額無上限</label>
-        {tier.maximum!==null&&<label>最高儲值金額（元）<input className={field} inputMode="numeric"
-          value={tier.maximum} onChange={e=>update(index,{maximum:e.target.value})}/></label>}
-        <label>對應福袋商品<select className={field} value={tier.productId} onChange={e=>{
-          const item=products.find(p=>p.id===e.target.value);
-          update(index,{productId:item?.id??"",price:item?.price??0});
-        }}><option value="">選擇商品</option>
-          {products.filter(item=>item.active===true&&item.price===500&&item.tracksInventory===false).map(item=>
-            <option value={item.id} key={item.id}>{item.name}（NT$ {item.price}）</option>)}
-        </select></label>
-        <label>獨立獎池草稿<select className={field} value={tier.poolActivityId}
-          onChange={e=>update(index,{poolActivityId:e.target.value})}><option value="">選擇已設定獎項的活動草稿</option>
-          {tier.poolActivityId&&!pools.some(pool=>pool.id===tier.poolActivityId)&&<option value={tier.poolActivityId}>未讀取的獎池</option>}
-          {pools.map(pool=><option key={pool.id} value={pool.id}>{pool.name}</option>)}
-        </select></label>
-        <p>每筆符合級距的儲值交易限購一袋。</p>
-        <label>本級距每位會員上限（留空不限）<input className={field} type="number" min={1} max={100}
-          value={tier.perMember??""} onChange={e=>update(index,{perMember:e.target.value?Number(e.target.value):null})}/></label>
-        <button type="button" className="justify-self-start underline" disabled={tiers.length===1}
-          onClick={()=>onChange(tiers.filter((_,i)=>i!==index))}>刪除此級距</button>
+      {tiers.map((tier,index)=><fieldset key={tier.poolId??tier.poolActivityId??index} className={card}>
+        <legend className="px-1 font-semibold">{tier.name || `級距 ${index+1}`}</legend>
+        <div className="grid items-end gap-3 sm:grid-cols-2">
+          <label>級距名稱<input className={field} value={tier.name} maxLength={60} onChange={e=>update(index,{name:e.target.value})}/></label>
+          <label>{tier.minimum!==""&&tier.minimum===tier.maximum?"固定儲值金額":"最低儲值金額"}（元）
+            <input className={field} inputMode="numeric" value={tier.minimum} onChange={e=>update(index,{
+              minimum:e.target.value,...(tier.minimum===tier.maximum?{maximum:e.target.value}:{}),
+            })}/>
+          </label>
+          <label>金額類型<select className={field} value={tier.maximum===null?"minimum":tier.minimum===tier.maximum?"exact":"range"}
+            onChange={e=>update(index,{maximum:e.target.value==="minimum"?null:e.target.value==="exact"?tier.minimum:tier.minimum===""?"1":""})}>
+            <option value="exact">固定金額</option><option value="range">金額區間</option><option value="minimum">最低金額（無上限）</option>
+          </select></label>
+          {tier.maximum!==null&&tier.minimum!==tier.maximum&&<label>最高儲值金額（元）
+            <input className={field} inputMode="numeric" value={tier.maximum} onChange={e=>update(index,{maximum:e.target.value})}/>
+          </label>}
+          <label>對應福袋商品<select className={field} value={tier.productId} onChange={e=>{
+            const item=products.find(p=>p.id===e.target.value);
+            update(index,{productId:item?.id??"",price:item?.price??500});
+          }}><option value="">選擇商品</option>
+            {products.filter(item=>item.active===true&&(item.price??0)>0&&item.tracksInventory===false&&
+              item.id!=="5f915847-d724-44b9-b07e-06f94b1ef813").map(item=>
+              <option value={item.id} key={item.id}>{item.name}（NT$ {item.price}）</option>)}
+          </select></label>
+          <label>福袋售價（元）<input className={field} type="number" min={1} value={tier.price||""}
+            onChange={e=>update(index,{price:Number(e.target.value)})}/></label>
+          <label>每位會員上限（留空不限）<input className={field} type="number" min={1} max={100}
+            value={tier.perMember??""} onChange={e=>update(index,{perMember:e.target.value?Number(e.target.value):null})}/></label>
+        </div>
+        {tier.poolActivityId&&<p>沿用舊版獎池 {pools.find(pool=>pool.id===tier.poolActivityId)?.name??tier.poolActivityId}。</p>}
+        {tier.prizes&&<>
+          <p className="font-semibold text-[#81152f]">本級距獎項</p>
+          {tier.prizes.map((prize,i)=><div key={i} className="grid items-end gap-2 rounded-lg border border-[#ebdbb8] p-3 sm:grid-cols-2 xl:grid-cols-5">
+            <label>獎項名稱<input className={field} value={prize.name} maxLength={100} onChange={e=>updatePrize(index,i,{name:e.target.value})}/></label>
+            <label>實付百分比（%）<input className={field} type="number" min={1} max={99} value={prize.policy.amount?100-prize.policy.amount:""}
+              onChange={e=>updatePrize(index,i,{policy:{...prize.policy,amount:e.target.value?100-Number(e.target.value):0}})}/></label>
+            <label>庫存<input className={field} type="number" min={1} max={999999} value={prize.stock||""}
+              onChange={e=>updatePrize(index,i,{stock:Number(e.target.value)})}/></label>
+            <label>權重<input className={field} type="number" min={1} max={999999} value={prize.weight||""}
+              onChange={e=>updatePrize(index,i,{weight:Number(e.target.value)})}/></label>
+            <button type="button" className="underline" disabled={tier.prizes?.length===1}
+              onClick={()=>update(index,{prizes:tier.prizes?.filter((_,j)=>i!==j)})}>移除獎項</button>
+          </div>)}
+          <button type="button" className="underline" disabled={tier.prizes.length>=50}
+            onClick={()=>update(index,{prizes:[...(tier.prizes??[]),newPrize()]})}>＋ 新增獎項</button>
+        </>}
+        <div><button type="button" className="underline" disabled={tiers.length===1}
+          onClick={()=>onChange(tiers.filter((_,i)=>i!==index))}>刪除此級距</button></div>
       </fieldset>)}
       <button type="button" className="underline" disabled={tiers.length>=20} onClick={()=>onChange([...tiers,newTier()])}>＋ 新增級距</button>
       {validation&&"error" in validation&&<p role="status">{validation.error}</p>}
-      <label className="block">試算單筆儲值本金（元）<input className={field} inputMode="numeric" value={sample}
+      <label className="block">試算預計儲值金額（元）<input className={field} inputMode="numeric" value={sample}
         onChange={e=>setSample(e.target.value.replace(/[^0-9]/g,""))}/></label>
-      {sample&&<p role="status">{validation&&"tiers" in validation
-        ? matches ? `符合「${matches.name}」` : "沒有符合的級距。"
-        : "請先補齊並修正級距設定。"}</p>}
+      {sample&&<div role="status">{validation&&"tiers" in validation
+        ? matched ? <><p>符合「{matched.name}」・福袋 NT$ {matched.price.toLocaleString("zh-TW")}</p>
+          {matched.prizes?.map((prize,i)=><p key={i}>{prize.name}・應收本金 NT$ {
+            Math.max(1,Math.floor((Number(sample)*(100-prize.policy.amount)+50)/100)).toLocaleString("zh-TW")}</p>)}</>
+          : "沒有符合的級距。"
+        : "請先補齊並修正級距設定。"}</div>}
     </>}
   </details>;
 }

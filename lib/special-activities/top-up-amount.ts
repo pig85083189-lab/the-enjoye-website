@@ -20,13 +20,22 @@ export function matchesTopUpAmount(rule: TopUpAmount, principal: number): boolea
   return principal >= lower && (rule.maximum === null || principal <= Number(rule.maximum));
 }
 
+export type TopUpTierPrize = {
+  name: string;
+  stock: number;
+  weight: number;
+  policy: {type: "percent_coupon"; amount: number; topUpOnly: true};
+};
+
 export type TopUpTierDraft = {
   name: string;
   minimum: string;
   maximum: string | null;
   productId: string;
   price: number;
-  poolActivityId: string;
+  poolActivityId?: string;
+  poolId?: string;
+  prizes?: TopUpTierPrize[];
   perTransaction: number | null;
   perMember: number | null;
 };
@@ -40,6 +49,10 @@ export function parseTopUpTiers(input: unknown, catalog: TierCatalog): {tiers: T
   if (!Array.isArray(input) || input.length < 1 || input.length > 20)
     return {error:"請設定 1 至 20 個儲值福袋級距。"};
   const tiers: TopUpTierDraft[] = [];
+  const poolIds = new Set<string>();
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const inRange = (value: unknown, upper: number) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= upper;
   const cap = (n: unknown) => n === null || (typeof n === "number" && Number.isSafeInteger(n) && n >= 1 && n <= 100);
   for (const row of input) {
     if (!row || typeof row !== "object" || typeof row.name !== "string" || !row.name.trim() || row.name.trim().length > 60)
@@ -50,13 +63,34 @@ export function parseTopUpTiers(input: unknown, catalog: TierCatalog): {tiers: T
     const product = catalog.products.find(item=>item.id===row.productId && item.active!==false);
     if (!product || !Number.isSafeInteger(product.price) || !product.price || product.price !== row.price)
       return {error:`「${name}」請選擇有效商品，且加購價須與目前正式商品售價一致。`};
-    if (!catalog.pools.some(pool=>pool.id===row.poolActivityId) || tiers.some(tier=>tier.poolActivityId===row.poolActivityId))
-      return {error:`「${name}」須對應一個具有獎項的獨立獎池草稿。`};
     if (!cap(row.perTransaction) || !cap(row.perMember))
       return {error:`「${name}」的份數上限須為 1 至 100 或不限。`};
+    let pool: Pick<TopUpTierDraft, "poolId" | "poolActivityId" | "prizes">;
+    if (row.poolId !== undefined) {
+      if (typeof row.poolId !== "string" || !uuid.test(row.poolId) || row.poolActivityId !== undefined
+        || !Array.isArray(row.prizes) || row.prizes.length < 1 || row.prizes.length > 50)
+        return {error:`「${name}」請設定 1 至 50 個獎項。`};
+      const prizes: TopUpTierPrize[] = [];
+      for (const prize of row.prizes) {
+        if (!prize || typeof prize.name !== "string" || !prize.name.trim() || prize.name.trim().length > 100
+          || !inRange(prize.stock, 999999) || !inRange(prize.weight, 999999)
+          || prize.policy?.type !== "percent_coupon" || prize.policy.topUpOnly !== true || !inRange(prize.policy.amount, 99))
+          return {error:`「${name}」的獎項名稱、折扣、庫存或權重無效。`};
+        prizes.push({name:prize.name.trim(), stock:prize.stock, weight:prize.weight,
+          policy:{type:"percent_coupon", topUpOnly:true, amount:prize.policy.amount}});
+      }
+      pool = {poolId:row.poolId.toLowerCase(), prizes};
+    } else {
+      if (!catalog.pools.some(item=>item.id===row.poolActivityId))
+        return {error:`「${name}」未找到原有獎池草稿。`};
+      pool = {poolActivityId:row.poolActivityId};
+    }
+    const poolId = pool.poolId ?? pool.poolActivityId!;
+    if (poolIds.has(poolId)) return {error:"每個級距必須有獨立的獎池。"};
+    poolIds.add(poolId);
     tiers.push({
       name, minimum:amount.value, maximum:amount.maximum, productId:product.id, price:product.price,
-      poolActivityId:row.poolActivityId, perTransaction:row.perTransaction, perMember:row.perMember,
+      ...pool, perTransaction:row.perTransaction, perMember:row.perMember,
     });
   }
   const sorted = [...tiers].sort((a,b)=>Number(a.minimum)-Number(b.minimum));

@@ -41,7 +41,7 @@ export async function POST(request: Request) {
   const staff=await manager();
   if(!staff)return reply({error:"無操作權限"},403);
   const raw=await request.text();
-  if(raw.length>20000)return reply({error:"資料過多"},413);
+  if(raw.length>320000)return reply({error:"資料過多"},413);
   let payload: Record<string,unknown> | null;
   try{payload=JSON.parse(raw);}catch{return reply({error:"格式錯誤"},400);}
   if(!payload||typeof payload.id!=="string"||!idPattern.test(payload.id)||
@@ -118,14 +118,15 @@ export async function POST(request: Request) {
     if (Object.hasOwn(input,"topUpTiers")) {
       if (payload.id===courseBagId || (rule.mode!=="automatic" && rule.mode!=="mixed"))
         return reply({error:"儲值福袋級距僅可設定於新的自動或混合發放活動。"},400);
-      const checked=parseTopUpTiers(input.topUpTiers,{products:catalog.product??[],pools:await readTopUpPoolDrafts(db,payload.id)});
+      const checked=parseTopUpTiers(input.topUpTiers,{products:catalog.product??[],pools:Array.isArray(input.topUpTiers) && input.topUpTiers.some(tier=>tier?.poolActivityId)
+        ? await readTopUpPoolDrafts(db,payload.id) : []});
       if("error" in checked)return reply({error:checked.error},400);
       if (rule.conditions.length!==1 || rule.conditions[0].kind!=="top_up") {
         return reply({error:"儲值福袋只使用一項儲值金額條件，實際適用區間以各級距為準。"},400);
       }
-      if (checked.tiers.some(tier=>tier.price!==500 || tier.perTransaction!==1 ||
+      if (checked.tiers.some(tier=>(!tier.poolId && tier.price!==500) || tier.perTransaction!==1 || tier.productId==="5f915847-d724-44b9-b07e-06f94b1ef813" ||
           !catalog.product?.some(item=>item.id===tier.productId && item.tracksInventory===false))) {
-        return reply({error:"儲值福袋須選擇在售、不追蹤商品庫存的 NT$500 商品，每筆限購一袋。"},400);
+        return reply({error:"儲值福袋須選擇在售、不追蹤商品庫存且售價相符的商品，每筆限購一袋。"},400);
       }
       rule.topUpTiers=checked.tiers;
       rule.checkoutActive=false;

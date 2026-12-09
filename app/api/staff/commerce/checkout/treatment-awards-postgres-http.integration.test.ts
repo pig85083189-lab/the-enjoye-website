@@ -529,6 +529,100 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
           has_function_privilege('authenticated','public.special_activity_top_up_member_order(uuid,uuid,uuid,uuid)','execute') as member,
           has_function_privilege('anon','public.special_activity_top_up_staff_offer(uuid,uuid,uuid,bigint,uuid)','execute') as guest`)).rows[0])
           .toEqual({member:false,guest:false});
+        // An inline pool uses the parent activity for locking without sharing another tier's stock.
+        for (const file of ["20261208163000_special_activity_top_up_release_approval.sql",
+          "20261209150000_special_activity_inline_top_up_pools.sql"]) {
+          await finance.query(await migration("migrations/"+file));
+        }
+        await finance.query("update special_activity_current_top_up_releases set enabled=false where activity_id=$1",[discountedActivity]);
+        const inlineActivity=randomUUID(), inlineSku=randomUUID(), tierMembers=[randomUUID(),randomUUID(),randomUUID()];
+        const inlineTiers=[
+          {name:"A",minimum:"6600",maximum:"6600",rate:85,price:500},
+          {name:"B",minimum:"10000",maximum:"11999",rate:70,price:450},
+          {name:"C",minimum:"20000",maximum:"20000",rate:68,price:500},
+        ].map(({rate,...tier})=>({...tier,productId:tier.price===500?sku:inlineSku,poolId:randomUUID(),perTransaction:1,perMember:1,
+          prizes:[{name:tier.name+" 獎",stock:1,weight:1,policy:{type:"percent_coupon",amount:100-rate,topUpOnly:true}}]}));
+        await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'第二種費用',450,'TWD',true,false)",[inlineSku,fOrg]);
+        const published=(await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'inline pools','published',$3) returning updated_at::text",
+          [inlineActivity,fOrg,{title:"inline pools",rules:"test published rules"}])).rows[0].updated_at;
+        const config={...topUpConfig,checkoutActive:false,topUpTiers:inlineTiers};
+        const saveInline=(value:unknown)=>finance.query("select special_activity_qualification_save($1,$2,0,'manager',$3) value",[fOrg,inlineActivity,value]);
+        expect((await saveInline({...config,topUpTiers:[inlineTiers[0],{...inlineTiers[1],minimum:"6600"},inlineTiers[2]]})).rows[0].value).toBeNull();
+        expect((await saveInline(config)).rows[0].value).toBe(1);
+        const preview=() => finance.query("select special_activity_top_up_review_release($1,$2,1,$3) value",
+          [fOrg,inlineActivity,published]).then((result:any)=>result.rows[0].value);
+        const checked=await preview();
+        expect(checked.tiers.map((tier:any)=>tier.pool[0].name)).toEqual(["A 獎","B 獎","C 獎"]);
+        const approvedInline=await finance.query("select special_activity_approve_top_up_release($1,$2,1,$3,'manager',$4) value",
+          [fOrg,inlineActivity,published,checked.fingerprint]);
+        expect(approvedInline.rows[0].value.salesEnabled).toBe(false);
+        for(const [index,who] of tierMembers.entries()) {
+          await finance.query("insert into customers(id,organization_id,app_id,full_name) values($1,$2,$3,'tier fixture')",[who,fOrg,"tier-fixture-"+index]);
+          await finance.query("insert into member_line_customer_links values($1,$2,$3,now())",[fOrg,who,String(index+3).repeat(64)]);
+        }
+        const inlineOrders=tierMembers.map(()=>randomUUID());
+        const act=(index:number,action:string,planned:number,fields={})=>httpAction(action,{
+          customerId:"tier-fixture-"+index,orderId:inlineOrders[index],activityId:inlineActivity,version:1,planned,...fields,
+        });
+        const tiersFor=(who:string)=>finance.query("select special_activity_top_up_member_tiers($1,$2,$3) value",[fOrg,who,inlineActivity])
+          .then((result:any)=>result.rows[0].value);
+        expect(await tiersFor(tierMembers[0])).toEqual([]);
+        expect((await act(0,"open",10000)).status).toBe(409);
+        await finance.query("update special_activity_current_top_up_releases set enabled=true where activity_id=$1",[inlineActivity]);
+        expect((await act(0,"open",9999)).status).toBe(409);
+        expect((await act(0,"open",10000)).status).toBe(200);
+        expect((await act(1,"open",11000)).status).toBe(200);
+        expect((await act(2,"open",6600)).status).toBe(200);
+        const competed=await Promise.all([0,1].map(index=>act(index,"unknown-bag",10000)));
+        expect(competed.map(reply=>reply.status).sort()).toEqual([200,409]);
+        const winner=competed.findIndex(reply=>reply.ok);
+        expect((await act(winner,"bag",10000,bagAttestation)).status).toBe(409);
+        const attempt={...bagAttestation,amount:450};
+        const confirmed=await Promise.all([act(winner,"bag",10000,attempt),act(winner,"bag",10000,attempt)]);
+        const confirmedOrders=await Promise.all(confirmed.map(reply=>reply.json()));
+        expect(confirmedOrders).toEqual([expect.objectContaining({state:"bag_paid",tier:"B",bagPrice:450}),confirmedOrders[0]]);
+        expect((await act(2,"unknown-bag",6600)).status).toBe(200);
+        expect((await act(2,"bag",6600,bagAttestation)).status).toBe(200);
+        const drawInline=(db:any,who:string,order:string)=>db.query(
+          "select special_activity_top_up_member_order($1,$2,$3,$4) value",[fOrg,who,inlineActivity,order]).then((result:any)=>result.rows[0].value);
+        expect(await drawInline(finance,tierMembers[2],inlineOrders[winner])).toBeNull();
+        const selected=await tiersFor(tierMembers[winner]);
+        expect(selected.map((tier:any)=>[tier.name,tier.order?.id??null])).toEqual([["A",null],["B",inlineOrders[winner]],["C",null]]);
+        const drawn=await Promise.all([finance,second].map(db=>drawInline(db,tierMembers[winner],inlineOrders[winner])));
+        expect(drawn[0]).toMatchObject({tier:"B",prize:"B 獎",rate:70,principal:7000});
+        expect(drawn[1]).toEqual(drawn[0]);
+        if (process.env.TEST_MEMBER_APP_ROOT) {
+          const {serve}=createRequire(import.meta.url)("../../../../../scripts/free-bag-member-http-fixture.cjs");
+          const subject="U"+"f".repeat(32);
+          const hash=createHash("sha256").update(subject).digest("hex");
+          await finance.query("update member_line_customer_links set line_subject_hash=$2 where customer_id=$1",[tierMembers[2],hash]);
+          await booking.query("insert into member_contact_profiles(organization_id,line_user_id_hash,display_name,contact_phone) values('f59c48df-68d1-4718-822c-f03e21aa5d9d',$1,'inline member','0900000000')",[hash]);
+          const memberHttp=await serve(finance,booking);
+          try {
+            const payload={activityId:inlineActivity,requestId:randomUUID(),topUpOrderId:inlineOrders[2]};
+            const session=memberHttp.session(subject);
+            expect((await memberHttp.draw(payload)).status).toBe(401);
+            expect((await memberHttp.draw({...payload,topUpOrderId:inlineOrders[winner]},session)).status).toBe(404);
+            const result=await memberHttp.draw(payload,session);
+            expect(result.status,await result.clone().text()).toBe(200);
+            expect(await result.json()).toMatchObject({prize:"A 獎",remaining:0});
+          } finally {memberHttp.close();}
+        }
+        expect(await drawInline(finance,tierMembers[2],inlineOrders[2])).toMatchObject({tier:"A",rate:85,principal:5610});
+        expect((await act(winner,"unknown-principal",10000)).status).toBe(200);
+        expect((await act(winner,"principal",10000,{...bagAttestation,amount:6999})).status).toBe(409);
+        const tender={...bagAttestation,amount:7000};
+        const pay=await (await act(winner,"principal",10000,tender)).json();
+        expect(pay).toMatchObject({state:"settled",principal:7000});
+        expect((await (await act(winner,"principal",10000,tender)).json()).principalReceipt).toBe(pay.principalReceipt);
+        expect((await finance.query("select sum(amount_delta_minor)::int value from stored_value_ledger_entries where transaction_id=$1",
+          [pay.principalReceipt])).rows[0].value).toBe(10000);
+        expect((await preview()).statistics).toMatchObject({
+          [inlineTiers[0].poolId]:{paid:1,drawn:1,settled:0,prizes:[{remaining:0}]},
+          [inlineTiers[1].poolId]:{paid:1,drawn:1,settled:1,prizes:[{remaining:0}]},
+          [inlineTiers[2].poolId]:{paid:0,drawn:0,settled:0,prizes:[{remaining:1}]},
+        });
+        expect((await finance.query("select has_function_privilege('authenticated','public.special_activity_top_up_member_tiers(uuid,uuid,uuid)','execute') allowed")).rows[0].allowed).toBe(false);
         vi.unstubAllEnvs();
         await finance.query(await migration("migrations/20261208140000_special_activity_oil_bag_settlement.sql"));
         const oilActivity=randomUUID(), oilId=randomUUID(), oilBagId=randomUUID(), altProduct=randomUUID();
