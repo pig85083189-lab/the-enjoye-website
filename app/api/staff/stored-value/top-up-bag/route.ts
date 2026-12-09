@@ -16,6 +16,11 @@ function validAmount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 100000000;
 }
 
+function savedTierAmount(value: unknown): number | null {
+  const amount = typeof value === "string" && /^[0-9]+$/.test(value) ? Number(value) : value;
+  return validAmount(amount) ? amount : null;
+}
+
 async function scope(input: Record<string, unknown>) {
   const { organizationId, locationId, customerId } = input;
   if (typeof organizationId !== "string" || typeof locationId !== "string" || typeof customerId !== "string") {
@@ -64,10 +69,12 @@ export async function GET(request: Request) {
     return reply({ tiers: versions.flatMap(({ release, data }) => {
       const tiers: unknown = data?.configuration?.topUpTiers;
       return Array.isArray(tiers) ? tiers.flatMap(tier => {
-        if (typeof tier?.name !== "string" || !validAmount(tier.minimum) || !validAmount(tier.price) ||
-            (tier.maximum != null && !validAmount(tier.maximum))) return [];
-        return [{ activityId: release.activity_id, name: tier.name, minimum: tier.minimum,
-          maximum: tier.maximum ?? null, price: tier.price }];
+        if (typeof tier?.name !== "string") return [];
+        const minimum = savedTierAmount(tier.minimum);
+        const maximum = savedTierAmount(tier.maximum);
+        const price = savedTierAmount(tier.price);
+        if (minimum === null || price === null || (tier.maximum != null && (maximum === null || maximum < minimum))) return [];
+        return [{ activityId: release.activity_id, name: tier.name, minimum, maximum, price }];
       }) : [];
     }) });
   }
