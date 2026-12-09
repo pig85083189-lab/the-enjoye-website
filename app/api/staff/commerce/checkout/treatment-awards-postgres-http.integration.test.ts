@@ -164,8 +164,23 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
           await finance.query("insert into package_definitions(id,organization_id,app_id,name,included_services,session_count,price_minor,component_plan) values($1,$2,'fixture-components','Component plan',$3,2,3600,$4)",
             [plan,fOrg,JSON.stringify([{serviceId:existingCourse,sessionsPerRedemption:1}]),JSON.stringify(items)]);
           await finance.query("select open_package_purchase_checkout('package-component-test','fixture-member','test-branch','fixture-components')");
-          await finance.query("insert into checkout_payments(organization_id,checkout_draft_id,app_id,method,amount_minor) select organization_id,id,'fixture-package-cash','CASH',3600 from checkout_drafts where app_id='package-component-test'");
-          await finance.query("select settle_checkout_with_package_purchase('package-component-test',(select updated_at from checkout_drafts where app_id='package-component-test'),$1)",[plan]);
+          if (mode === "package-wallet") {
+            await finance.query(await migration("beauty-os/stored_value_checkout_atomic.sql"));
+            await finance.query(await migration("migrations/20261208215000_package_wallet_purchase.sql"));
+            await finance.query(`insert into stored_value_ledger_entries
+              (organization_id,account_id,customer_id,type,amount_delta_minor,effect_key,created_by_staff_id)
+              values($1,$2,$3,'TOP_UP',3600,'fixture-wallet-package-credit','staff-fixture')`,[fOrg,wallet,member]);
+            const purchase=(await finance.query(`select finance_package_wallet_purchase_bridge(
+              'WALLET_SETTLE',(select auth_user_id from staff_auth_memberships limit 1),'package-component-test',
+              null,null,null,(select updated_at from checkout_drafts where app_id='package-component-test'),$1,$2) as receipt`,
+              [JSON.stringify([{method:"STORED_VALUE",amount:3600}]),plan])).rows[0].receipt;
+            expect(purchase.customerPackageDbId).toBeTruthy();
+            expect((await finance.query(`select count(*)::int n from stored_value_ledger_entries
+              where account_id=$1 and type='PAYMENT' and amount_delta_minor=-3600`,[wallet])).rows[0].n).toBe(1);
+          } else {
+            await finance.query("insert into checkout_payments(organization_id,checkout_draft_id,app_id,method,amount_minor) select organization_id,id,'fixture-package-cash','CASH',3600 from checkout_drafts where app_id='package-component-test'");
+            await finance.query("select settle_checkout_with_package_purchase('package-component-test',(select updated_at from checkout_drafts where app_id='package-component-test'),$1)",[plan]);
+          }
           ctx.current.courses["course-a"]=existingCourse;
           const send=(action:string,packageComponents?:object)=>fetch(origin+"/api/staff/commerce/checkout",{
             method:"POST",headers:{origin,"content-type":"application/json"},
