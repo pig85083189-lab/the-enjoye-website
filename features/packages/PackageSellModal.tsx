@@ -57,6 +57,7 @@ export function PackageSellModal({
   const [awardSecondMethod,setAwardSecondMethod]=useState("");
   const [awardFirstAmount,setAwardFirstAmount]=useState(0);
   const [previewOnly, setPreviewOnly] = useState(false);
+  const [receiptNumber, setReceiptNumber] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [paymentStatus, setPaymentStatus] = useState<"idle"|"busy"|"ready"|"done">("idle");
   const [financeDraft, setFinanceDraft] = useState<{id:string;updatedAt:string}|null>(null);
@@ -227,7 +228,7 @@ export function PackageSellModal({
     setPurchaseCheckout(null);
     setPreviewOnly(false);
     setActivityAwards(null);setActivityAward("");setAwardRequest(null);setAwardSecondMethod("");setAwardFirstAmount(0);
-    setPaymentStatus("idle"); setFinanceDraft(null); setCheckoutId(null); setPaymentError("");
+    setReceiptNumber(""); setPaymentStatus("idle"); setFinanceDraft(null); setCheckoutId(null); setPaymentError("");
     setWalletPurchase(null); setWalletMode(""); setWalletAmount(0); setWalletRetry(false);
     onClose();
   }
@@ -280,7 +281,7 @@ export function PackageSellModal({
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error ?? "付款交易失敗");
-    return result.bundle as {draft:{id:string;updatedAt:string};customerPackageDbId?:string};
+    return result.bundle as {draft:{id:string;updatedAt:string};customerPackageDbId?:string;transaction?:{transactionNumber?:string}};
   }
   async function savePayment() {
     if (!selected || !definition || paymentStatus !== "idle" || !walletSelectionValid) return;
@@ -323,6 +324,7 @@ export function PackageSellModal({
       if (!result.customerPackageDbId) throw new Error("未收到套票入帳確認");
       if (walletPurchase && walletStorageKey) localStorage.removeItem(walletStorageKey);
       setWalletRetry(false);
+      setReceiptNumber(result.transaction?.transactionNumber ?? "");
       setPaymentStatus("done");
     } catch(e) {
       setPaymentError((e instanceof Error?e.message:"交易結果不明")+"，請先核對交易紀錄，勿重複收款。");
@@ -447,8 +449,9 @@ export function PackageSellModal({
                 onChange={event=>setAwardFirstAmount(Number(event.target.value))}/>
               <span className="block">第二筆收款金額 {formatTwd(Math.max(0,chosenAward.amount-awardFirstAmount))}</span>
             </label>}
+            {financeDraft && paymentStatus !== "done" && <p className="break-all text-xs">結帳識別碼 {financeDraft.id}</p>}
             {paymentError ? <p role="alert" className="text-sm text-[#B07A4A]">{paymentError}</p> : null}
-            {paymentStatus==="done" ? <p role="status">套票已完成付款入帳</p> :
+            {paymentStatus==="done" ? <p role="status">套票已完成付款入帳{receiptNumber && ` · 收據 ${receiptNumber}`}</p> :
               chosenAward ? <Button className="w-full" disabled={paymentStatus!=="idle"||!awardSplitValid} onClick={()=>void settleActivityAward()}>{awardRequest?"沿用原交易重試":"確認已收款並核銷套票權益"}</Button> :
               paymentStatus==="ready" ? <Button className="w-full" onClick={()=>{void settlePayment();}}>{walletRetry ? "查核並重試原交易" : "確認已收款並入帳"}</Button> :
               <Button className="w-full" disabled={!paymentEnabled || paymentStatus==="busy" || !walletSelectionValid || Boolean(financeDraft && !walletMode)}
@@ -458,7 +461,7 @@ export function PackageSellModal({
             disabled={(Boolean(awardRequest || walletPurchase) && paymentStatus !== "done") || paymentStatus === "busy"}
             onClick={() => {
               if (walletPurchase) {
-                setWalletPurchase(null); setWalletMode(""); setWalletAmount(0);
+                setReceiptNumber(""); setWalletPurchase(null); setWalletMode(""); setWalletAmount(0);
                 setFinanceDraft(null); setCheckoutId(null); setPaymentStatus("idle");
               }
               setPreviewOnly(false);

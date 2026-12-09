@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { PackageQuickView } from "@/features/packages/PackageQuickView";
 import { PackageSellModal } from "@/features/packages/PackageSellModal";
+import { PackageRefundPanel } from "@/features/packages/PackageRefundPanel";
 import {
   getCommerceRevision,
   subscribeCommerce,
@@ -269,6 +270,7 @@ export function PackagesPageClient() {
           </div>
         </div>
       </header>
+      {canAdjust && <PackageRefundPanel organizationId={organization.id} />}
 
       <section className="mb-4 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <SummaryCard
