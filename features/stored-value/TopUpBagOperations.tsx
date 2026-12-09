@@ -8,7 +8,7 @@ import type { PaymentMethod } from "@/lib/commerce/domain";
 const endpoint = "/api/staff/stored-value/top-up-bag";
 
 type Offer = { activityId: string; version: number; title: string; tier: string; bagPrice: number };
-type Order = { id: string; tier: string; state: string; unknown: string | null; planned: number; bagReceipt?:string|null; principalReceipt?:string|null; unknownSince?:string|null;
+type Order = { id: string; tier: string; state: string; unknown: string | null; planned: number; bagReceipt?:string|null; principalReceipt?:string|null; unknownSince?:string|null; courseBenefit?:boolean;needsRuleConfirmation?:boolean;
   bagPrice: number; principal: number | null; rate: number | null; prize: string | null };
 type Props = {
   organizationId: string; locationId: string; customerId: string; planned: number | null;
@@ -94,7 +94,7 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           organizationId, locationId, customerId, orderId, action, planned, method, amount, reason,
-          reference:refundReference,refundConfirmed:action==="refund-bag",unpaidConfirmed:action==="confirm-unpaid",unknownSince:order?.unknownSince,
+          conversionConfirmed:action==="convert-course-benefit",reference:refundReference,refundConfirmed:action==="refund-bag",unpaidConfirmed:action==="confirm-unpaid",unknownSince:order?.unknownSince,
           activityId: offer?.activityId, version: offer?.version,
           manualPaymentConfirmed: amount !== undefined,
         }),
@@ -134,7 +134,7 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
   }
   if (!offer && !order && !notice && !recovering && !manager) return null;
   const bag = order?.state === "pending_bag";
-  const principal = order?.state === "drawn";
+  const principal = order?.state === "drawn" && !order.needsRuleConfirmation;
   const amount = bag ? order.bagPrice : principal ? order.principal : null;
   const phase = bag ? "bag" : "principal";
   return (
@@ -158,9 +158,18 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
       {order && <>
         {manager && <p className="break-all">交易 ID：{order.id}</p>}
         <p>{order.tier}・預計儲值 {formatTwd(order.planned)}・福袋 {formatTwd(order.bagPrice)}</p>
-        {order.principal !== null && <>
-          <p>{order.prize}・應收本金 {formatTwd(order.principal)}・含福袋合計 {formatTwd(order.principal + order.bagPrice)}</p>
-          <p>完成後儲值入帳 {formatTwd(order.planned)}・活動優惠 {formatTwd(order.planned - order.principal)}</p>
+        {order.needsRuleConfirmation && order.state==="drawn" && <div className="space-y-2">
+          <p>舊版本金已停止收款。原抽獎及福袋收據保留，等待主管確認全額本金及主課程折扣。</p>
+          {manager&&order.id==="37efcf25-231e-4816-aeb4-2bdf29d99064"&&
+            <button type="button" disabled={busy} className="underline" onClick={()=>{
+              if(window.confirm("確認原福袋 NT$500 已收、尚未收本金。續辦本金 NT$6,600，付款後建立主課程 82 折的活動儲值批次。現在只轉換方案。"))void send("convert-course-benefit");
+            }}>確認指定交易的續辦方案</button>}
+        </div>}
+        {!order.needsRuleConfirmation && order.principal !== null && <>
+          <p>應收本金 {formatTwd(order.principal)}・含已收福袋共 {formatTwd(order.principal + order.bagPrice)}</p>
+          <p>完成後儲值入帳 {formatTwd(order.planned)}・{order.courseBenefit
+            ? `活動批次主課程實付 ${order.rate}%`
+            : `活動優惠 ${formatTwd(order.planned - order.principal)}`}</p>
         </>}
         {order.state === "bag_paid" && <p role="status">福袋已收款，等待會員抽獎。</p>}
         {order.state === "settled" && <div className="flex items-center gap-2">

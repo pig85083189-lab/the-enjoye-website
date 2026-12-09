@@ -79,7 +79,7 @@ vi.mock("@/lib/commerce/course-bag-checkout-quote",async original=>{
   })};
 });
 
-it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"])("recovers a mixed-tender Booking receipt against the real %s ledger",async(mode)=>{
+it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet","activity-wallet"])("recovers a mixed-tender Booking receipt against the real %s ledger",async(mode)=>{
   const server=createServer(async(req,res)=>{
     try{
       const body:Buffer[]=[];for await(const chunk of req)body.push(chunk);
@@ -147,6 +147,78 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet"]
         ];
         ctx.current={...bookingFixture,finance,member,courses:{"course-a":courseA,"course-b":courseB}};
         const addonLine=(await booking.query("select id from checkout_items where app_id='addon'")).rows[0].id;
+        if(mode==="activity-wallet"){
+          for(const file of [
+            "20261208133000_special_activity_current_top_up_checkout.sql","20261208150000_special_activity_top_up_operations.sql",
+            "20261208163000_special_activity_top_up_release_approval.sql","20261209150000_special_activity_inline_top_up_pools.sql",
+            "20261209153000_special_activity_top_up_publication.sql","20261209154000_special_activity_top_up_sales.sql",
+            "20261209155000_special_activity_top_up_old_payment_fence.sql","20261209156000_special_activity_course_wallet.sql",
+          ])await finance.query(await migration("migrations/"+file));
+          const promotion="d2d3351d-116b-4e9c-983e-6d6a9b1684be";
+          const lot="37efcf25-231e-4816-aeb4-2bdf29d99064";
+          const bag="00e0ebdf-2b4e-4967-ae11-97690437e421";
+          const location=(await finance.query("select id from locations where app_id='test-branch'")).rows[0].id;
+          await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'isolated activity','published','{}')",[promotion,fOrg]);
+          await finance.query("insert into special_activity_qualification_versions(activity_id,version,configuration,created_by) values($1,4,'{}','staff-fixture')",[promotion]);
+          await finance.query(`insert into transactions(id,organization_id,location_id,customer_id,app_id,transaction_number,status,
+              subtotal_minor,discount_total_minor,total_minor,currency,created_by_staff_id,completed_at)
+            values($1,$2,$3,$4,'fixture-legacy-bag','fixture-legacy-bag','COMPLETED',500,0,500,'TWD','staff-fixture',now())`,[bag,fOrg,location,member]);
+          await finance.query(`insert into special_activity_current_top_up_orders(id,organization_id,activity_id,version,pool_id,location_id,
+               customer_id,opened_by,planned,tier,pool,expires_at,state,bag_receipt,prize_slot,percent_paid,principal_due,drawn_at)
+            values($1,$2,$3,4,$3,$4,$5,'staff-fixture',6600,'{"name":"A","price":500}', 
+               '[{"name":"85%"},{"name":"82%"}]',now()+interval '1 day','drawn',$6,2,82,5412,now())`,[lot,fOrg,promotion,location,member,bag]);
+          await expect(finance.query("select special_activity_current_top_up_settle($1,$2,'staff-fixture','CASH',5412)",[lot,fOrg])).rejects.toThrow("top_up_principal_rule_review");
+          const converted=(await finance.query("select public.activity_course_wallet_convert_legacy($1,$2,'staff-fixture') value",[fOrg,lot])).rows[0].value;
+          expect(converted).toMatchObject({principal:6600,bagReceipt:bag,rate:82,needsRuleConfirmation:false,state:"drawn",principalReceipt:null});
+          const funded=await Promise.all([finance,second].map(c=>c.query(
+            "select special_activity_current_top_up_settle($1,$2,'staff-fixture','CASH',6600) value",[lot,fOrg])));
+          expect(funded[0].rows[0].value).toBe(funded[1].rows[0].value);
+          const summary=()=>finance.query("select activity_course_wallet_summary($1,$2) value",[fOrg,member]).then((r:{rows:{value:unknown}[]})=>r.rows[0].value);
+          expect(await summary()).toMatchObject({total:7100,general:500,lots:[{remaining:6600,rate:82}]});
+          await expect(finance.query(`insert into stored_value_ledger_entries(organization_id,account_id,customer_id,type,
+            amount_delta_minor,effect_key,created_by_staff_id) values($1,$2,$3,'PAYMENT',-501,'general-cannot-take-lot','staff-fixture')`,
+            [fOrg,wallet,member])).rejects.toThrow("儲值金餘額不足");
+          const send=(action:string,activityWallet?:object,extra={})=>fetch(origin+"/api/staff/commerce/checkout",{
+            method:"POST",headers:{origin,"content-type":"application/json"},
+            body:JSON.stringify({action,draftId:"course-draft",expectedUpdatedAt:revision,activityWallet,...extra}),
+          });
+          const blocked=await (await send("activity_wallet_quote")).json();
+          expect(blocked).toMatchObject({available:true,blocked:true});
+          const checkoutId=randomUUID();
+          expect((await send("settle",{checkoutId,lotId:lot,total:2952})).status).toBe(409);
+          await booking.query("delete from checkout_items where app_id='addon'");
+          const quote=await (await send("activity_wallet_quote")).json();
+          expect(quote).toMatchObject({available:true,blocked:false,regular:3600,lots:[{id:lot,payable:2952}]});
+          expect((await send("settle",{checkoutId,lotId:lot,total:2952},{courseBag:{}})).status).toBe(400);
+          const input={checkoutId,lotId:lot,total:2952};
+          await booking.query("create function fixture_block_lot_post() returns trigger language plpgsql as $$begin raise exception 'fixture_booking_offline';end;$$; create trigger fixture_block_lot_post before insert on transactions for each row execute function fixture_block_lot_post()");
+          const pending=await send("settle",input);
+          expect(pending.status,await pending.clone().text()).toBe(503);
+          expect(await summary()).toMatchObject({total:4148,general:500,lots:[{remaining:3648}]});
+          await booking.query("drop trigger fixture_block_lot_post on transactions");
+          const resumed=await send("settle",input);
+          expect(resumed.status,await resumed.clone().text()).toBe(200);
+          expect((await send("settle",input)).status).toBe(200);
+          expect((await booking.query("select total_minor::int total from transactions")).rows).toEqual([{total:2952}]);
+          const primary=(await finance.query("select id,transaction_id from stored_value_ledger_entries where effect_key='booking-checkout:course-draft' and type='PAYMENT'")).rows;
+          expect(primary).toHaveLength(1);
+          await booking.query("update transactions set status='VOIDED',voided_at=now() where status='COMPLETED'");
+          expect((await send("settle",input)).status).toBe(409);
+          expect((await send("settle",input)).status).toBe(409);
+          expect(await summary()).toMatchObject({total:7100,general:500,lots:[{remaining:6600,history:[{state:"reversed",original:3600,amount:2952}]}]});
+          expect((await finance.query("select count(*)::int n from stored_value_ledger_entries where reverses_entry_id=$1",[primary[0].id])).rows[0].n).toBe(1);
+          const oneCourse={id:lineA,app:"race-line",kind:"SERVICE",reference:"course-a",quantity:1,unit:5000,regular:5000};
+          const args=(app:string)=>({
+            p_org:fOrg,p_checkout:randomUUID(),p_lot:lot,p_customer:member,p_draft:randomUUID(),p_booking_customer:customer,
+            p_lines:[oneCourse],p_total:4100,p_app:app,p_source:"fixture-booking-source",p_location:"test-branch",p_staff:"staff-fixture",
+          });
+          await second.query("select set_config('request.jwt.claim.role','service_role',false)");
+          const raced=await Promise.all([scalar(finance,"activity_course_wallet_debit",args("activity-race-one")),
+                                        scalar(second,"activity_course_wallet_debit",args("activity-race-two"))]);
+          expect(raced.map(r=>r.data?.state).sort()).toEqual(["debited","rejected"]);
+          expect(await summary()).toMatchObject({total:3000,general:500,lots:[{remaining:2500}]});
+          return;
+        }
         if(mode!=="award"){
           vi.stubEnv("BEAUTY_OS_PACKAGE_COMPONENTS_ENABLED","1");
           await finance.query(await migration("migrations/20261208213000_package_component_entitlements.sql"));

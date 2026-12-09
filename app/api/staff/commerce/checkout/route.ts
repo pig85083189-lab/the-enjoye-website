@@ -1,3 +1,4 @@
+import {quoteActivityCourseWallet,settleActivityCourseWallet} from "@/lib/commerce/activity-course-wallet-checkout";
 import {packageComponentsEnabled,quotePackageComponents,settlePackageComponents} from "@/lib/commerce/package-component-checkout";
 import { readTreatmentAwardQuote, runTreatmentAwardCheckout } from "@/lib/commerce/special-activity-treatment-checkout";
 import { settleFirstCourseBagCheckout } from "@/lib/commerce/course-bag-first-settlement";
@@ -65,6 +66,7 @@ export async function POST(request: Request) {
   let checkoutStage = "request";
   try {
     const treatmentAwardsEnabled = process.env.SPECIAL_ACTIVITY_TREATMENT_CHECKOUT_ENABLED === "true";
+    if (action === "activity_wallet_quote") return quoteActivityCourseWallet(body.draftId);
     if (action === "activity_award_quote") return treatmentAwardsEnabled
       ? readTreatmentAwardQuote(body.draftId) : fail(404, "療程中獎權益尚未開放");
     if (action === "package_component_quote") return quotePackageComponents(body.draftId);
@@ -169,6 +171,11 @@ export async function POST(request: Request) {
     }
 
     if (action === "settle") {
+      if(body.activityWallet!==undefined&&(body.activityAward!==undefined||body.courseBag!==undefined||body.packageComponents!==undefined))
+        return fail(400,"請選擇一種優惠流程");
+      const wallet=await settleActivityCourseWallet(draftId,expectedUpdatedAt,body.activityWallet,
+         request.headers.get("origin")===new URL(request.url).origin);
+      if(wallet)return wallet;
       if(body.packageComponents!==undefined&&(body.activityAward!==undefined||body.courseBag!==undefined))
         return fail(400,"請選擇一種優惠流程");
       if(body.packageComponents!==undefined||packageComponentsEnabled()){

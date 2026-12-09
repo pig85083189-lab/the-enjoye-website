@@ -290,5 +290,10 @@ export async function GET(request: Request) {
     console.error("[stored-value/balance] balance_unavailable", { code: balanceError?.code ?? "INVALID_BALANCE" });
     return fail(503, "BALANCE_UNAVAILABLE");
   }
+  if(params.get("scope")==="general"){
+    const summary=await db.rpc("activity_course_wallet_summary",{p_org:org.id,p_customer:decision.walletCustomerId});
+    if(summary.error||!Number.isSafeInteger(summary.data?.general))return fail(503,"BALANCE_UNAVAILABLE");
+    return NextResponse.json({status:"active",balanceMinor:summary.data.general},{headers});
+  }
   return NextResponse.json({ status: "active", balanceMinor: Number(balance.ledger_balance_minor) }, { headers });
 }

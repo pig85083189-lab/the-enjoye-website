@@ -1,3 +1,4 @@
+import { reconcileActivityCourseWallet } from "@/lib/commerce/activity-course-wallet-checkout";
 import { reconcileTreatmentAwardReceipts } from "@/lib/commerce/special-activity-treatment-checkout";
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
@@ -47,6 +48,7 @@ export async function GET(request: Request) {
   const bookingSynced = await syncBooking(db);
   const awardsSynced = process.env.SPECIAL_ACTIVITY_TREATMENT_CHECKOUT_ENABLED !== "true"
     || await reconcileTreatmentAwardReceipts();
+  const walletSynced = await reconcileActivityCourseWallet().catch(()=>false);
   const result = await db.rpc("special_activity_checkout_batch", { p_org: org });
   if (result.error) {
     console.error("Special activity checkout sweep failed", { code: result.error.code });
@@ -59,5 +61,5 @@ export async function GET(request: Request) {
     granted: Number(granted) || 0,
     adjusted: Number(adjusted) || 0,
   });
-  return NextResponse.json({ result: result.data, bookingSynced }, { status: bookingSynced && awardsSynced ? 200 : 503, headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json({ result: result.data, bookingSynced, walletSynced }, { status: bookingSynced && awardsSynced ? 200 : 503, headers: { "Cache-Control": "no-store" } });
 }

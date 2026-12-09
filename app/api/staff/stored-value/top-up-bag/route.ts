@@ -72,7 +72,7 @@ export async function POST(request: Request) {
     return reply({ error: "無效的請求資料" }, 400);
   }
   const { action, orderId, activityId, version, planned, amount, method, reason, reference, unknownSince } = input;
-  if (typeof action !== "string" || !["open", "unknown-bag", "bag", "unknown-principal", "principal", "review", "refund-bag", "confirm-unpaid"].includes(action) ||
+  if (typeof action !== "string" || !["open", "unknown-bag", "bag", "unknown-principal", "principal", "review", "refund-bag", "confirm-unpaid", "convert-course-benefit"].includes(action) ||
       typeof orderId !== "string" || !uuid.test(orderId)) return reply({ error: "無效的福袋交易操作" }, 400);
   if (action === "open" && (typeof activityId !== "string" || !uuid.test(activityId) ||
        typeof version !== "number" || !Number.isInteger(version) || version < 1 ||
@@ -91,6 +91,15 @@ export async function POST(request: Request) {
   const result = await scope(input);
   if (result instanceof Response) return result;
   const { db, actor, role, ...ids } = result;
+  if(action==="convert-course-benefit"){
+    if(!["OWNER","MANAGER"].includes(role))return reply({error:"僅主管可以確認續辦方案"},403);
+    if(input.conversionConfirmed!==true)return reply({error:"請先核對續辦方案"},400);
+    const found=await db.rpc("special_activity_top_up_staff_offer",{...ids,p_planned:null,p_order:orderId});
+    if(found.error||found.data?.order?.id!==orderId)return reply({error:"無法核對原交易及收據"},409);
+    const applied=await db.rpc("activity_course_wallet_convert_legacy",{p_org:ids.p_org,p_order:orderId,p_actor:actor});
+    if(applied.error)return reply({error:"付款狀態已變更，請送財務審查。"},409);
+    return reply(applied.data);
+  }
   if (reconcile) {
     if (!["OWNER","MANAGER"].includes(role)) return reply({error:"僅主管可以核對退款或失敗收款"},403);
     if (typeof reference !== "string" || !reference.trim() || reference.trim().length>200)
@@ -123,6 +132,7 @@ export async function POST(request: Request) {
     p_reason: action === "review" ? reason : null,
   });
   if (error) {
+    if(error.message.includes("top_up_principal_rule_review"))return reply({error:"舊版本金已停止收款，請主管先確認續辦方案。"},409);
     if (error.message.includes("top_up_release_closed")) return reply({error:"目前已停售，不能開始新的福袋收款。"},409);
     if (error.code === "42501") return reply({ error: "無法存取這筆福袋交易" }, 403);
     if (error.message.includes("top_up_collection_unavailable") || error.message.includes("top_up_pool_sold_out")) {
