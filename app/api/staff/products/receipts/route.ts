@@ -220,7 +220,12 @@ export async function POST(request: Request) {
     if (body.action === "quoteOilCart") {
       if (!isId(body.awardId)) return reject("請核對中獎權益", 400);
       const quote = await db.rpc("special_activity_oil_cart_quote", { ...common, p_award: body.awardId });
-      return quote.error ? reject("無法試算精油優惠，請核對原交易", 409) : reply(quote.data);
+      if (quote.error || !isId(quote.data?.bagReceipt)) return reject("無法試算精油優惠，請核對原交易", 409);
+      const receipt = await db.from("transactions").select("id").eq("organization_id", organization)
+        .eq("location_id", location.data.id).eq("customer_id", body.customerId).eq("id", quote.data.bagReceipt).maybeSingle();
+      if (receipt.error) return reject("暫時無法核對福袋收據", 503);
+      if (!receipt.data) return reject("此分店查無可試算的福袋收據", 404);
+      return reply(quote.data);
     }
     if (!isId(body.requestId) || typeof body.method !== "string" || !methods.has(body.method)) return reject("請核對付款編號及方式", 400);
     const payment = { ...common, p_location: location.data.id, p_actor: staff.userId, p_request: body.requestId, p_method: body.method };
