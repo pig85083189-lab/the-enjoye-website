@@ -11,7 +11,7 @@ const path = "/api/staff/products/receipts";
 const field = "min-h-10 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm";
 const methods = { CASH: "現金", CARD: "刷卡", TRANSFER: "轉帳", OTHER: "其他" };
 type Member = { id: string; name: string; phoneHint: string; lineStatus: string };
-const memberLabel = (m: Member) => `${m.name} · ${m.phoneHint ? "手機末碼 "+m.phoneHint : "未留電話"} · ${m.lineStatus === "verified" ? "LINE 已驗證" : m.lineStatus === "unverified" ? "LINE 未驗證" : "LINE 待確認"} · ${m.id.slice(-6)}`;
+const memberLabel = (m: Member) => `${m.name} · ${m.phoneHint ? "手機末碼 "+m.phoneHint : "未留電話"} · ${m.lineStatus === "verified" ? "LINE 已驗證" : m.lineStatus === "unverified" ? "LINE 未驗證" : "LINE 待確認"}`;
 type Receipt = {
   id: string; transaction_number: string; status: string; completed_at: string;
   total_minor: number; standalone: boolean; topUpBagReceipt?: boolean;
@@ -56,6 +56,10 @@ export function ProductSalesPanel({
   organizationId: string; locationId: string; products: readonly Product[];
   canRefund: boolean; onStockChanged: () => void;
 }) {
+  const [tab,setTab]=useState<"general"|"buy"|"offer">("general");
+  const [productSearch,setProductSearch]=useState("");
+  const [category,setCategory]=useState("");
+  const [offerCount,setOfferCount]=useState<number|null>(null);
   const [paidOptions,setPaidOptions]=useState<PaidBagOption[]>([]);
   const [paidActivity,setPaidActivity]=useState("");
   const [bookingReceipt,setBookingReceipt]=useState("");
@@ -67,7 +71,8 @@ export function ProductSalesPanel({
       .catch(()=>{if(!controller.signal.aborted)setPaidOptions([]);});
     return ()=>controller.abort();
   },[organizationId]);
-  const paidChoice=paidOptions.find(row=>row.id===paidActivity);
+  const legacyOptions=paidOptions.filter(row=>row.id!=="5dae009b-e979-4822-9d38-b282531e6e2b");
+  const paidChoice=legacyOptions.find(row=>row.id===paidActivity);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Member[]>([]);
   const [member, setMember] = useState<Member | null>(null);
@@ -144,6 +149,9 @@ export function ProductSalesPanel({
 
   function choose(customer: Member) {
     if (pending) return;
+    if (member?.id!==customer.id) {
+      setCart({});setSelection("");setPaidActivity("");setBookingReceipt("");setTab("general");setOfferCount(null);
+    }
     setMember(customer);
     clearQuote();
     setReceipts(null);
@@ -260,18 +268,28 @@ export function ProductSalesPanel({
         </li>)}
       </ul>}
       {member && <>
-        <div className="text-sm font-medium">目前會員 {memberLabel(member)}</div>
+        <div className="text-sm font-medium">目前會員 {memberLabel(member)}
+          {offerCount!==null && <span className="block">可使用的精油福袋優惠 {offerCount} 份</span>}
+        </div>
+        <nav aria-label="商品結帳類型" className="grid grid-cols-3 gap-1">
+          {([["general","一般商品"],["buy","購買福袋"],["offer","福袋優惠"]] as const).map(([id,label])=>
+            <button key={id} type="button" aria-pressed={tab===id} disabled={busy||Boolean(pending)}
+              onClick={()=>setTab(id)} className={"min-h-11 break-words rounded-lg border px-1 text-sm "+(tab===id?"bg-[#74243a] text-white":"bg-white")}>
+              {label}
+            </button>)}
+        </nav>
+        <div hidden={tab!=="general"}>
         <form onSubmit={pay} className="space-y-3 rounded-xl border border-border p-3">
           <h3 className="font-semibold">商品單獨結帳</h3>
           <fieldset disabled={busy || Boolean(pending)} className="space-y-2">
-            {member.lineStatus==="verified" && paidOptions.length>0 && <section className="space-y-2 rounded-lg border border-border p-2">
+            {member.lineStatus==="verified" && legacyOptions.length>0 && <section className="space-y-2 rounded-lg border border-border p-2">
               <label>付費福袋活動
                 <select className={field} value={paidActivity} onChange={event=>{
                   setPaidActivity(event.target.value);
                   setBookingReceipt("");
                   clearQuote();
                 }}><option value="">一般商品結帳</option>
-                  {paidOptions.map(row=><option key={row.id} value={row.id}>{row.title} · {formatTwd(row.price)}</option>)}
+                  {legacyOptions.map(row=><option key={row.id} value={row.id}>{row.title} · {formatTwd(row.price)}</option>)}
                 </select>
               </label>
               {paidChoice && <Button type="button" onClick={()=>{
@@ -283,11 +301,18 @@ export function ProductSalesPanel({
               </label>}
             </section>}
 
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className="text-sm">商品分類<select className={field} value={category} onChange={e=>{setCategory(e.target.value);setSelection("");}}>
+                <option value="">所有分類</option>
+                {[...new Set(active.map(product=>product.category).filter(Boolean))].map(value=><option key={value}>{value}</option>)}
+              </select></label>
+              <label className="text-sm">搜尋商品<input className={field} value={productSearch} onChange={e=>{setProductSearch(e.target.value);setSelection("");}}/></label>
+            </div>
             <div className="flex flex-wrap items-end gap-2">
-              <label className="min-w-40 flex-1 text-sm">選擇商品
+              <label className="min-w-0 flex-1 text-sm">選擇商品
                 <select className={field} value={selection} onChange={event => setSelection(event.target.value)}>
                   <option value="">請選擇</option>
-                  {active.map(product => <option key={product.id} value={product.id}>{product.name} · {formatTwd(product.priceMinor)}</option>)}
+                  {active.filter(product=>(!category||product.category===category)&&product.name.toLocaleLowerCase().includes(productSearch.trim().toLocaleLowerCase())).map(product => <option key={product.id} value={product.id}>{product.name} · {formatTwd(product.priceMinor)}</option>)}
                 </select>
               </label>
               <Button type="button" disabled={!selection || Object.keys(cart).length >= 30} onClick={() => {
@@ -296,7 +321,7 @@ export function ProductSalesPanel({
               }}>加入商品</Button>
             </div>
             {lines.map(line => <div key={line.id} className="flex items-center justify-between gap-2 text-sm">
-              <span>{line.product?.name ?? "商品已無法販售"}</span>
+              <span className="min-w-0 break-words">{line.product?.name ?? "商品已無法販售"}{line.product && <span className="block">{formatTwd(line.product.priceMinor)}／件 · 小計 {formatTwd(line.product.priceMinor * line.quantity)}</span>}</span>
               <label>數量 <input type="number" min={1} max={999} required value={line.quantity}
                 className="w-20 rounded-lg border border-border px-2 py-1"
                 onChange={event => {
@@ -365,13 +390,15 @@ export function ProductSalesPanel({
             {pending && !busy ? "用原交易編號重試" : "完成商品結帳"}
           </Button>
         </form>
+        </div>
+        {tab!=="general" && member.lineStatus!=="verified" && <p>請先選擇已驗證 LINE 的會員。</p>}
         {member.lineStatus === "verified" && locationId && <OilBagCheckout
           key={organizationId + ":" + locationId + ":" + member.id}
-          organizationId={organizationId} locationId={locationId} customerId={member.id} products={products}
+          organizationId={organizationId} locationId={locationId} customerId={member.id} products={products} mode={tab} onOfferCount={setOfferCount} onOpenOffers={()=>setTab("offer")}
           onSettled={()=>{onStockChanged();void run(()=>readHistory(member.id,0));}} />}
 
-        <section className="space-y-2">
-          <h3 className="font-semibold">會員商品購買紀錄</h3>
+        <details className="space-y-2">
+          <summary className="font-semibold">會員商品購買紀錄</summary>
           <Button type="button" variant="secondary" disabled={busy} onClick={() => void run(() => readHistory(member.id, 0))}>更新紀錄</Button>
           {receipts?.length === 0 && <p className="text-sm text-secondary-text">查無商品購買紀錄。</p>}
           {receipts?.map(receipt => <article key={receipt.id} className="space-y-1 rounded-xl border border-border p-3 text-sm">
@@ -395,7 +422,7 @@ export function ProductSalesPanel({
             <Button type="button" variant="secondary" disabled={busy || page === 0} onClick={() => void run(() => readHistory(member.id, page - 1))}>上一頁</Button>
             <Button type="button" variant="secondary" disabled={busy || !more} onClick={() => void run(() => readHistory(member.id, page + 1))}>下一頁</Button>
           </div>}
-        </section>
+        </details>
         {refund && <form onSubmit={reverse} className="space-y-2 rounded-xl border border-border p-3 text-sm">
           {refund.paidBagReview === "available" ? <p>提交後會暫停此筆福袋抽獎及優惠，等待主管核對原交易。</p> : refund.activityPackageReview === "available" ? <p>提交後會暫停此套票扣堂，等待主管查核原交易及使用紀錄。</p> : refund.retailBagRefundStage === null ? <p>先檢查福袋使用狀態。符合全額退款資格時，系統會暫停此筆抽獎。</p> : refund.packageRefundStage === null
             ? <p>先檢查 {refund.transaction_number} 的使用紀錄。符合全額退款資格時，系統會暫停扣堂。</p>
