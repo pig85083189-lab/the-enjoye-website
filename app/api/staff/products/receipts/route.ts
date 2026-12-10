@@ -183,7 +183,21 @@ export async function POST(request: Request) {
     const result=await db.rpc("special_activity_oil_release_manage",{
       p_org:organization,p_activity:body.activityId,p_version:body.version,p_updated:body.updatedAt,p_actor:staff.userId,p_action:body.releaseAction,
     });
-    return result.error ? reject("活動狀態未更新，請核對發布版本、適用品項、獎池及販售狀態",409) : reply({release:result.data});
+    if (result.error) {
+      const messages: Record<string,string> = {
+        oil_release_version_stale:"活動版本已變更，請重新讀取後再操作",
+        oil_release_stop_first:"請先停止販售",
+        oil_cart_catalog_invalid:"請核對福袋售價、商品分類及適用精油",
+        oil_cart_prize_pool_invalid:"請核對四個獎項的折數、庫存及權重",
+        oil_cart_publication_required:"請確認活動已發布且活動規則已填寫",
+        oil_cart_version_invalid:"活動資格版本無效，請核對資格設定",
+        oil_cart_approval_requires_new_version:"已保存的版本快照不同，請發布新版本",
+        oil_release_approval_required:"販售自動驗證尚未完成",
+        oil_release_lock_required:"版本尚未鎖定",
+      };
+      return reject(messages[result.error.message] || "販售狀態更新失敗，請重新讀取確認",409);
+    }
+    return reply({release:result.data});
   }
   if (["oilRefund","oilCartOrders","prepareOilBag","confirmOilBag","quoteOilCart","prepareOilCart","settleOilCart"].includes(String(body.action))) {
     if (!isId(body.customerId) || typeof body.locationId !== "string" || body.locationId.length > 100) {
