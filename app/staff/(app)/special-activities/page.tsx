@@ -10,6 +10,7 @@ import CourseBagSaleControl from "./CourseBagSaleControl";
 import TopUpReleaseReview from "./TopUpReleaseReview";
 import TopUpSaleControl from "./TopUpSaleControl";
 import ActivityOperations from "./ActivityOperations";
+import { OilRefundReview } from "./OilRefundReview";
 import AwardPoolEditor from "./AwardPoolEditor";
 import { awardTypes, type PrizeDraft } from "@/lib/special-activities/award-policy";
 import { useState, useEffect, useRef } from "react";
@@ -37,7 +38,7 @@ function SettingsSection({ title, children, id }: { title: string; children: Rea
  );
 }
 export default function SpecialActivitiesPage(){
- const {membership}=useOrganization();
+ const {membership,organization}=useOrganization();
  const [d,setD]=useState<Draft>(initial);
  const [notice,setNotice]=useState("");
  const [opened,setOpened]=useState(-1);
@@ -258,6 +259,7 @@ export default function SpecialActivitiesPage(){
    <SettingsSection id="activity-period" title="活動期間與狀態"><div className="space-y-3"><label className="block">開始時間（台灣）<input className="block w-full rounded-lg border p-2" type="datetime-local" value={d.startsAt} onChange={e=>change("startsAt",e.target.value)}/></label><label className="block">結束時間（台灣）<input className="block w-full rounded-lg border p-2" type="datetime-local" value={d.endsAt} onChange={e=>change("endsAt",e.target.value)}/></label><label className="block">顯示順序（數字越小越前）<input className="block w-full rounded-lg border p-2" type="number" min={0} max={9999} value={d.sortOrder} onChange={e=>change("sortOrder",Number(e.target.value))}/></label><p className="text-xs">時間留空代表不限期間。</p><p>發布會先儲存目前編輯內容。新活動需另外正式啟用才可核發資格及抽獎。</p><p>目前狀態：{currentActivity?.status||"未儲存"}</p><button disabled={!selected||busy||uploading} onClick={()=>void setStatus("paused")} className="rounded-lg border p-2">暫停活動</button><button disabled={!selected||busy||uploading} onClick={()=>void setStatus("archived")} className="rounded-lg border p-2">封存活動</button></div></SettingsSection>
   </div>}
   {managementTab==="會員紀錄"&&<ActivityOperations key={selected+":members"} mode="members" activities={activities.filter(a=>a.id===selected)}/>}
+  {canManage && selected && managementTab==="活動報表" && <OilRefundReview key={organization.id+":"+selected} organizationId={organization.id} activity={selected}/>}
   {managementTab==="活動報表"&&<ActivityOperations key={selected+":stats"} mode="stats" activities={activities.filter(a=>a.id===selected)}/>}
   <div hidden={managementTab!=="外觀設計"}><div className={preview?"mx-auto max-w-sm":"grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(280px,360px)]"}>
  {!preview&&<div className="space-y-3">

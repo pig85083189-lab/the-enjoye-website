@@ -52,6 +52,21 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const scope = await authorize(params.get("organizationId"));
   if (scope instanceof Response) return scope;
+  if (params.has("oilRefundActivity")) {
+    if (!["OWNER","MANAGER"].includes(scope.staff.role)) return reject("沒有主管退款權限",403);
+    const activity=params.get("oilRefundActivity");
+    const day=params.get("day") || null;
+    const state=params.get("state") || null;
+    const search=params.get("search")?.trim() || null;
+    const offset=Number(params.get("offset") || 0);
+    if (!isId(activity) || (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) || (state && !["pending","approved","rejected","completed","exception"].includes(state))
+      || (search && search.length>100) || !Number.isSafeInteger(offset) || offset<0 || offset>10000) return reject("請核對查詢條件",400);
+    const result=await scope.db.rpc("special_activity_oil_refund_staff_list",{
+      p_org:scope.organization,p_activity:activity,p_locations:scope.staff.locationIds,p_owner:scope.staff.role==="OWNER",
+      p_state:state,p_search:search,p_day:day,p_offset:offset,
+    });
+    return result.error ? reject("暫時無法取得退款清單",503) : reply({refunds:result.data});
+  }
   if (params.get("oilCartOptions") === "1") {
     const result = await scope.db.rpc("special_activity_oil_cart_options",{p_org:scope.organization});
     return result.error ? reject("暫時無法查詢精油福袋",503) : reply({options:result.data});
