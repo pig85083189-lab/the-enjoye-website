@@ -115,14 +115,14 @@ revoke all on function public.special_activity_oil_refund_action(uuid,uuid,uuid,
 grant execute on function public.special_activity_oil_refund_action(uuid,uuid,uuid,uuid,text,text,uuid,text,bigint,text,text,text,text) to service_role;
 
 create function public.special_activity_oil_refund_orders(p_org uuid,p_member uuid,p_location uuid default null,p_activity uuid default null)
-returns jsonb language sql stable security definer set search_path='' as $
+returns jsonb language sql stable security definer set search_path='' as $$
  select coalesce(jsonb_agg(o || jsonb_build_object('refunds',(
    select coalesce(jsonb_agg(jsonb_build_object('id',r.id,'amount',r.amount,'target',r.target,
      'state',r.state,'completedAt',r.completed_at) order by r.requested_at desc,r.id),'[]'::jsonb)
    from public.special_activity_oil_refunds r where r.organization_id=p_org and r.bag_request_id::text=o->>'requestId'
  ))),'[]'::jsonb)
  from jsonb_array_elements(public.special_activity_oil_cart_orders(p_org,p_member,p_location,p_activity)) o;
-$;
+$$;
 revoke all on function public.special_activity_oil_refund_orders(uuid,uuid,uuid,uuid) from public,anon,authenticated,service_role;
 grant execute on function public.special_activity_oil_refund_orders(uuid,uuid,uuid,uuid) to service_role;
 
