@@ -9,7 +9,6 @@ import ActivityIntroductionEditor from "@/features/course-cms/ActivityIntroducti
 import CourseBagSaleControl from "./CourseBagSaleControl";
 import TopUpReleaseReview from "./TopUpReleaseReview";
 import TopUpSaleControl from "./TopUpSaleControl";
-import CourseBagTestCheckout from "./CourseBagTestCheckout";
 import ActivityOperations from "./ActivityOperations";
 import AwardPoolEditor from "./AwardPoolEditor";
 import { awardTypes, type PrizeDraft } from "@/lib/special-activities/award-policy";
@@ -56,23 +55,36 @@ export default function SpecialActivitiesPage(){
  const [verifiedMember,setVerifiedMember]=useState<{id:string;name:string}|null>(null);
  const [grantActivity,setGrantActivity]=useState("");
  const [grantCount,setGrantCount]=useState(1);
+ const [grantReason,setGrantReason]=useState("");
+ const [manualActivities,setManualActivities]=useState<{id:string;title:string;activityCap:number;perGrant:number}[]>([]);
+ const [manualLoaded,setManualLoaded]=useState(false);
+ const [grantMessage,setGrantMessage]=useState("");
  const grantLock=useRef(false);
- const grantMember=async(test=false)=>{
- const target=test?"1f394965-143c-4c0d-a24c-74ba09ecd90b":grantActivity;
- if(grantLock.current||!verifiedMember||!activities.some(a=>a.id===target&&a.status==="published")||!Number.isInteger(grantCount)||grantCount<1||grantCount>(test?10:100))return;
- if(!window.confirm((test?"確認核發測試資格：":"確認核發 ")+grantCount+" 次抽獎資格給 "+verifiedMember.name+"？"))return;
- const reason=window.prompt("請填寫這次核發的原因")?.trim();
- if(!reason||reason.length>500)return;
- grantLock.current=true;setMemberBusy(true);
- try{
- const storageKey="special-activity-grant:"+(test?"test:":"")+target+":"+verifiedMember.id+":"+grantCount+":"+encodeURIComponent(reason);
- let grantKey=sessionStorage.getItem(storageKey);
- if(!grantKey){grantKey=crypto.randomUUID();sessionStorage.setItem(storageKey,grantKey);}
- const r=await fetch("/api/staff/special-activities/eligibility",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({activityId:target,test,customerId:verifiedMember.id,count:grantCount,grantKey,reason})});
- const j=await r.json();
- if(!r.ok)throw Error(j.error||"核發失敗");
- sessionStorage.removeItem(storageKey);setMemberCheck(test?"測試資格已核發 "+j.granted+" 次":"核發成功：共 "+j.granted+" 次，已使用 "+j.used+" 次");setVerifiedMember(null);
- }catch(e){setMemberCheck(e instanceof Error?e.message:"核發失敗，請重試");}finally{grantLock.current=false;setMemberBusy(false);}
+ const manualChoice=manualActivities.find(item=>item.id===grantActivity);
+ const canManage=["OWNER","MANAGER"].includes(membership?.role??"");
+ const loadManualActivities=async()=>{
+   try {
+     const response=await fetch("/api/staff/special-activities/eligibility?manualActivities=1",{cache:"no-store"});
+     if(!response.ok)throw Error();
+     const result=await response.json();
+     setManualActivities(result.activities);setManualLoaded(true);
+   } catch {setGrantMessage("無法讀取可手動贈送的免費活動。");}
+ };
+ const grantMember=async()=>{
+   const reason=grantReason.trim();
+   if(grantLock.current||!verifiedMember||!manualChoice||!Number.isInteger(grantCount)||grantCount<1||grantCount>manualChoice.perGrant||!reason)return;
+   if(!window.confirm(manualChoice.title+"\n會員 "+verifiedMember.name+"\n贈送 "+grantCount+" 次\n原因 "+reason))return;
+   grantLock.current=true;setMemberBusy(true);setGrantMessage("");
+   try{
+     const storageKey="special-activity-grant:"+grantActivity+":"+verifiedMember.id+":"+grantCount+":"+encodeURIComponent(reason);
+     let grantKey=sessionStorage.getItem(storageKey);
+     if(!grantKey){grantKey=crypto.randomUUID();sessionStorage.setItem(storageKey,grantKey);}
+     const r=await fetch("/api/staff/special-activities/eligibility",{method:"POST",headers:{"Content-Type":"application/json"},
+       body:JSON.stringify({activityId:grantActivity,customerId:verifiedMember.id,count:grantCount,grantKey,reason})});
+     const j=await r.json();
+     if(!r.ok)throw Error(j.error||"核發失敗");
+     sessionStorage.removeItem(storageKey);setGrantMessage("核發成功，共 "+j.granted+" 次，已使用 "+j.used+" 次。");setGrantReason("");setVerifiedMember(null);
+   }catch(e){setGrantMessage(e instanceof Error?e.message:"核發失敗，請重試");}finally{grantLock.current=false;setMemberBusy(false);}
  };
 
  const searchMembers=async()=>{setVerifiedMember(null);setMemberBusy(true);setMemberCheck("");setMemberResults([]);try{const r=await fetch("/api/staff/special-activities/customers?q="+encodeURIComponent(memberQuery),{cache:"no-store"});const j=await r.json();if(!r.ok)throw Error(j.error);setMemberResults(j.customers);if(!j.customers.length)setMemberCheck("查無符合顧客");}catch(e){setMemberCheck(e instanceof Error?e.message:"搜尋失敗");}finally{setMemberBusy(false);}};
@@ -161,7 +173,34 @@ export default function SpecialActivitiesPage(){
   <button type="button" className="ml-2 rounded-lg border px-3 py-2" disabled={busy} onClick={()=>setActivation(null)}>返回</button>
  </section>;
 
- if(overview)return <section className="mx-auto max-w-6xl space-y-5 text-[#654537]"><header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-semibold">特殊活動管理</h1><p className="text-sm text-[#937e70]">輕鬆建立與管理會員專屬活動</p></div><button className="rounded-xl bg-[#886652] px-4 py-3 text-white" onClick={()=>{setSelected("");setD({...initial});setManagementTab("活動設定");setOverview(false);}}>＋ 新增活動</button></header>{activationSummary}<OverviewCarouselSettings activities={activities}/><div className="grid grid-cols-3 gap-2 sm:gap-4">{[["活動總數",activities.filter(a=>a.status!=="archived").length],["展示已發布",activities.filter(a=>a.status==="published").length],["草稿",activities.filter(a=>a.status==="draft").length]].map(([label,n])=><div key={label} className="min-w-0 rounded-xl border border-[#e7dcd2] bg-white p-3 sm:p-4"><p className="text-xs sm:text-sm">{label}</p><p className="mt-1 text-2xl font-semibold">{n}</p></div>)}</div>{notice&&<p role="status">{notice}</p>}<h2 className="font-semibold">我的活動</h2>{activities.length===0&&<p className={panel}>尚無雲端活動，請建立新活動。</p>}<div className="grid gap-4 md:grid-cols-2">{activities.map(a=><article key={a.id} className="min-w-0 space-y-4 rounded-2xl border border-[#e7dcd2] bg-white p-4"><div className="flex items-start gap-3"><div className="flex h-20 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#f1e3d5]">{a.draft.cover?<img src={mediaUrl(a.draft.cover)} alt="" className="h-full w-full object-cover"/>:<Gift size={30}/>}</div><div className="min-w-0 flex-1"><h3 className="break-words text-lg font-semibold">{a.title}</h3><p className="mt-1 text-sm text-[#937e70]">{a.draft.subtitle}</p>{a.topUp&&<p className="mt-2 text-sm">第 {a.topUp.version} 版 · {a.topUp.approved?"已核准":"待核准"} · {a.topUp.salesEnabled?"販售中":"販售關閉"}</p>}<span className="mt-2 inline-block rounded-full bg-[#f1e8df] px-2 py-1 text-xs">{({draft:"草稿",published:"展示已發布",paused:"已暫停",archived:"已封存"} as Record<string,string>)[a.status]}</span></div></div><button disabled={a.status==="archived"} onClick={()=>{setSelected(a.id);setD({...initial,...a.draft});setOpened(-1);setManagementTab("活動總覽");setOverview(false);}} className="w-full rounded-xl bg-[#886652] px-3 py-3 text-white disabled:opacity-40">管理活動</button><details className="text-sm"><summary className="cursor-pointer text-[#937e70]">更多操作</summary><div className="mt-2 flex flex-wrap gap-2">{a.status==="published"&&a.id!==courseBagId&&!a.topUp&&!a.qualification_activated_at&&<button disabled={busy} className="rounded-lg border px-3 py-2 disabled:opacity-40" onClick={()=>void activatePool(a)}>初始化獎池及正式啟用</button>}<button onClick={()=>{setSelected("");setD({...initial,...a.draft});setOpened(-1);setManagementTab("活動設定");setOverview(false);}} className="rounded-lg border px-3 py-2">複製活動</button></div></details></article>)}</div><details className={panel}><summary className="cursor-pointer font-semibold">進階管理 · 會員資格與測試</summary><div className="flex flex-wrap gap-2"><input aria-label="搜尋顧客姓名或電話" className="min-w-0 flex-1 rounded-lg border p-2" placeholder="姓名或電話" value={memberQuery} disabled={memberBusy} onChange={e=>{setMemberQuery(e.target.value);setVerifiedMember(null);setMemberResults([]);setMemberCheck("");}}/><button disabled={memberBusy||memberQuery.trim().length<2} className="rounded-lg border px-3 py-2" onClick={()=>void searchMembers()}>搜尋</button></div>{memberResults.map(m=><div key={m.id} className="flex items-center justify-between gap-2 border-b py-2"><span>{m.name} {m.phoneHint?"（末四碼 "+m.phoneHint+"）":""}</span><button disabled={memberBusy} className="rounded-lg border p-2" onClick={()=>void checkMember(m.id,m.name)}>驗證資格</button></div>)}<p role="status">{memberBusy?"查詢中…":memberCheck}</p>{verifiedMember&&["OWNER","MANAGER"].includes(membership?.role??"")&&<CourseBagTestCheckout key={verifiedMember.id} member={verifiedMember}/>} <div className="space-y-3 border-t pt-3"><h3 className="font-medium">核發抽獎資格</h3><p>{verifiedMember?"已選擇："+verifiedMember.name:"請先驗證會員資格"}</p><label className="block">已發布活動<select className="block w-full rounded-lg border p-2" value={grantActivity} disabled={memberBusy} onChange={e=>setGrantActivity(e.target.value)}><option value="">請選擇活動</option>{activities.filter(a=>a.status==="published").map(a=><option key={a.id} value={a.id}>{a.title}</option>)}</select></label><label className="block">核發次數<input type="number" min={1} max={100} step={1} className="block w-full rounded-lg border p-2" value={grantCount} disabled={memberBusy} onChange={e=>setGrantCount(Number(e.target.value))}/></label><button disabled={memberBusy||!verifiedMember||!grantActivity||!Number.isInteger(grantCount)||grantCount<1||grantCount>100} className="rounded-lg bg-[#8d1927] px-4 py-2 text-white disabled:opacity-40" onClick={()=>void grantMember()}>確認核發</button><button type="button" className="ml-2 rounded-lg border px-4 py-2 disabled:opacity-40" disabled={memberBusy||!verifiedMember||!Number.isInteger(grantCount)||grantCount<1||grantCount>10} onClick={()=>void grantMember(true)}>核發課程自由福袋測試資格</button><p className="text-xs">手動核發須驗證會員身分，並依活動的發放方式、贈送次數及每人上限處理。</p></div></details><button className="rounded-lg border px-3 py-2" onClick={()=>setOverview(false)}>返回目前編輯內容</button></section>;
+ if(overview)return <section className="mx-auto max-w-6xl space-y-5 text-[#654537]"><header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-semibold">特殊活動管理</h1><p className="text-sm text-[#937e70]">輕鬆建立與管理會員專屬活動</p></div><button className="rounded-xl bg-[#886652] px-4 py-3 text-white" onClick={()=>{setSelected("");setD({...initial});setManagementTab("活動設定");setOverview(false);}}>＋ 新增活動</button></header>{activationSummary}<OverviewCarouselSettings activities={activities}/><div className="grid grid-cols-3 gap-2 sm:gap-4">{[["活動總數",activities.filter(a=>a.status!=="archived").length],["展示已發布",activities.filter(a=>a.status==="published").length],["草稿",activities.filter(a=>a.status==="draft").length]].map(([label,n])=><div key={label} className="min-w-0 rounded-xl border border-[#e7dcd2] bg-white p-3 sm:p-4"><p className="text-xs sm:text-sm">{label}</p><p className="mt-1 text-2xl font-semibold">{n}</p></div>)}</div>{notice&&<p role="status">{notice}</p>}<h2 className="font-semibold">我的活動</h2>{activities.length===0&&<p className={panel}>尚無雲端活動，請建立新活動。</p>}<div className="grid gap-4 md:grid-cols-2">{activities.map(a=><article key={a.id} className="min-w-0 space-y-4 rounded-2xl border border-[#e7dcd2] bg-white p-4"><div className="flex items-start gap-3"><div className="flex h-20 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#f1e3d5]">{a.draft.cover?<img src={mediaUrl(a.draft.cover)} alt="" className="h-full w-full object-cover"/>:<Gift size={30}/>}</div><div className="min-w-0 flex-1"><h3 className="break-words text-lg font-semibold">{a.title}</h3><p className="mt-1 text-sm text-[#937e70]">{a.draft.subtitle}</p>{a.topUp&&<p className="mt-2 text-sm">第 {a.topUp.version} 版 · {a.topUp.approved?"已核准":"待核准"} · {a.topUp.salesEnabled?"販售中":"販售關閉"}</p>}<span className="mt-2 inline-block rounded-full bg-[#f1e8df] px-2 py-1 text-xs">{({draft:"草稿",published:"展示已發布",paused:"已暫停",archived:"已封存"} as Record<string,string>)[a.status]}</span></div></div><button disabled={a.status==="archived"} onClick={()=>{setSelected(a.id);setD({...initial,...a.draft});setOpened(-1);setManagementTab("活動總覽");setOverview(false);}} className="w-full rounded-xl bg-[#886652] px-3 py-3 text-white disabled:opacity-40">管理活動</button><details className="text-sm"><summary className="cursor-pointer text-[#937e70]">更多操作</summary><div className="mt-2 flex flex-wrap gap-2">{a.status==="published"&&a.id!==courseBagId&&!a.topUp&&!a.qualification_activated_at&&<button disabled={busy} className="rounded-lg border px-3 py-2 disabled:opacity-40" onClick={()=>void activatePool(a)}>初始化獎池及正式啟用</button>}<button onClick={()=>{setSelected("");setD({...initial,...a.draft});setOpened(-1);setManagementTab("活動設定");setOverview(false);}} className="rounded-lg border px-3 py-2">複製活動</button></div></details></article>)}</div>{canManage && <details className={panel} onToggle={event=>{if(event.currentTarget.open&&!manualLoaded)void loadManualActivities();}}>
+  <summary className="cursor-pointer font-semibold">進階活動管理</summary>
+  <div className="mt-4 grid min-w-0 gap-3 lg:grid-cols-2">
+    <section className={panel}><h3 className="font-semibold text-[#81152f]">會員抽獎資格查詢</h3>
+    <div className="flex flex-wrap gap-2"><input aria-label="搜尋顧客姓名或電話" className="min-w-0 flex-1 rounded-lg border p-2" placeholder="姓名或電話" value={memberQuery} disabled={memberBusy} onChange={e=>{setMemberQuery(e.target.value);setVerifiedMember(null);setMemberResults([]);setMemberCheck("");}}/><button disabled={memberBusy||memberQuery.trim().length<2} className="rounded-lg border px-3 py-2" onClick={()=>void searchMembers()}>搜尋</button></div>{memberResults.map(m=><div key={m.id} className="flex items-center justify-between gap-2 border-b py-2"><span>{m.name} {m.phoneHint?"（末四碼 "+m.phoneHint+"）":""}</span><button disabled={memberBusy} className="rounded-lg border p-2" onClick={()=>void checkMember(m.id,m.name)}>驗證資格</button></div>)}<p role="status">{memberBusy?"查詢中…":memberCheck}</p>
+    </section>
+    <section className={panel}><h3 className="font-semibold text-[#81152f]">手動贈送抽獎資格</h3>
+      <p>{verifiedMember ? "LINE 身分已驗證 · "+verifiedMember.name : "請先在查詢卡片選擇並驗證會員。"}</p>
+      <label className="block">免費活動<select className="block w-full rounded-lg border p-2" value={grantActivity} disabled={memberBusy} onChange={e=>setGrantActivity(e.target.value)}>
+        <option value="">{manualLoaded&&!manualActivities.length?"目前無可手動贈送的免費活動":"請選擇活動"}</option>
+        {manualActivities.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}
+      </select></label>
+      {manualChoice && <p className="text-sm">每人上限 {manualChoice.activityCap} 次 · 每次最多 {manualChoice.perGrant} 次</p>}
+      <label className="block">核發次數<input type="number" min={1} max={manualChoice?.perGrant??100} step={1} className="block w-full rounded-lg border p-2" value={grantCount} disabled={memberBusy} onChange={e=>setGrantCount(Number(e.target.value))}/></label>
+      <label className="block">核發原因<textarea className="block w-full rounded-lg border p-2" maxLength={500} value={grantReason} disabled={memberBusy} onChange={e=>setGrantReason(e.target.value)}/></label>
+      <button type="button" className="min-h-11 rounded-xl bg-[#81152f] px-4 text-white disabled:opacity-45"
+        disabled={memberBusy||!verifiedMember||!manualChoice||!grantReason.trim()||!Number.isInteger(grantCount)||grantCount<1||grantCount>manualChoice.perGrant}
+        onClick={()=>void grantMember()}>確認贈送</button>
+      {grantMessage && <p role="status">{grantMessage}</p>}
+    </section>
+    <section className={panel}><h3 className="font-semibold text-[#81152f]">資格核發紀錄</h3>
+      <ActivityOperations mode="history" activities={activities}/>
+    </section>
+    <details className={panel}><summary className="cursor-pointer font-semibold text-[#81152f]">開發與測試工具</summary>
+      <p>付費福袋測試只在隔離環境執行。</p>
+    </details>
+  </div>
+</details>}<button className="rounded-lg border px-3 py-2" onClick={()=>setOverview(false)}>返回目前編輯內容</button></section>;
  return <section className="space-y-4 text-[#654537]">
  <header className="space-y-4 rounded-2xl border border-[#e7dcd2] bg-[#fffaf6] p-4">
    <div className="flex flex-wrap items-start justify-between gap-3">

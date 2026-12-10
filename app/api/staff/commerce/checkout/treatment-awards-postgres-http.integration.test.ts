@@ -861,6 +861,19 @@ it.skipIf(!process.env.TEST_PG_DRIVER).each(["award","package","package-wallet",
         expect(reconciled[1].revoked_at).not.toBeNull();
         await expect(oilDraw(finance,units[1].id)).rejects.toThrow("oil_bag_draw_unavailable");
         expect(await status()).toEqual(sale);
+        await finance.query(await migration("migrations/20261210143000_special_activity_paid_bag_grant_fence.sql"));
+        const blockedOil = "5dae009b-e979-4822-9d38-b282531e6e2b";
+        await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$2,'paid oil draft','published','{}')",
+          [blockedOil,fOrg]);
+        await expect(finance.query("update special_activity_designs set qualification_activated_at=now() where id=$1",[blockedOil]))
+          .rejects.toThrow("paid_bag_requires_payment");
+        for (const id of [oilActivity,blockedOil,inlineActivity]) {
+          await expect(finance.query("select public.special_activity_staff_grant($1,$2,$3,$4,1,'manager','fixture')",
+            [fOrg,id,member,randomUUID()])).rejects.toThrow("manual_grant_not_allowed");
+        }
+        expect((await finance.query("select has_function_privilege('authenticated','public.special_activity_staff_grant(uuid,uuid,text,uuid,integer,text,text)','execute') allowed")).rows[0].allowed).toBe(false);
+        const calculations = await finance.query("select n, (2000-special_activity_award_saving('percent_coupon',n,2000,'product'))::int payable from unnest(array[20,25,30,40]) n order by n");
+        expect(calculations.rows.map((row:{payable:number})=>row.payable)).toEqual([1600,1500,1400,1200]);
       }});
     });
   }finally{vi.unstubAllEnvs();server.close();}

@@ -108,8 +108,8 @@ export async function POST(request: Request) {
         return reply({error:"請選擇符合活動的 NT$500 福袋商品，並設定一項資格條件。"},400);
       }
       const ids=[condition.value,...(condition.alternatives??[]).map(item=>item.value)];
-      if (ids.includes(bag.id) || ids.some(id=>!catalog[kind]?.some(option=>option.id===id && option.active===true))) {
-        return reply({error:"資格品項須為啟用中的正式品項，福袋商品不能同時作為資格商品。"},400);
+      if (ids.includes(bag.id) || ids.some(id=>!catalog[kind]?.some(option=>option.id===id && option.active===true && (key!=="oilBag" || (option.category==="精油" && (option.price??0)>0))))) {
+        return reply({error:"資格品項須為啟用中的正式品項。精油福袋僅適用於精油分類商品，且不能包含福袋本身。"},400);
       }
       if (key==="oilBag") rule.oilBag={productId:bag.id,eligibleProducts:ids};
       else rule.courseBag={productId:bag.id};

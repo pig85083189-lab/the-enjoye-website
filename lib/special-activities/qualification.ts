@@ -34,7 +34,7 @@ export type Rule = {
 };
 export const catalogKinds = ["product", "service", "package", "member"] as const;
 export type CatalogKind = typeof catalogKinds[number];
-export type Catalog = Partial<Record<CatalogKind, { id: string; name: string; reference?: string; active?: boolean; price?: number; tracksInventory?: boolean }[]>>;
+export type Catalog = Partial<Record<CatalogKind, { id: string; name: string; reference?: string; active?: boolean; price?: number; tracksInventory?: boolean; category?: string }[]>>;
 export const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const draftRule: Rule = {
   mode: "manual", logic: "AND", conditions: [{kind:"manual",value:""}],

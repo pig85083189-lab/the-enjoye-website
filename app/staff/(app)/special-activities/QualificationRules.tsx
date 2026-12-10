@@ -4,6 +4,7 @@ import { useState } from "react";
 import { matchesTopUpAmount, parseTopUpAmount } from "@/lib/special-activities/top-up-amount";
 import { catalogKinds, draftRule, ruleKinds, type Catalog, type CatalogKind, type Kind, type Rule } from "@/lib/special-activities/qualification";
 
+import AwardItemsPicker from "./AwardItemsPicker";
 import TopUpTierDrafts from "./TopUpTierDrafts";
 
 const url = "/api/staff/special-activities/rules";
@@ -26,6 +27,10 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
   const [notice, setNotice] = useState("");
   const bagKind = draft.oilBag ? "oil" : draft.courseBag ? "course" : "";
   const bag = draft.oilBag ?? draft.courseBag;
+  const oilSelection = draft.oilBag && draft.conditions[0]?.kind === "product"
+    ? [draft.conditions[0].value, ...(draft.conditions[0].alternatives ?? []).map(item => item.value)].filter(Boolean) : [];
+  const oilProducts = (options.product ?? []).filter(item => item.active === true && item.category === "精油" &&
+    (item.price ?? 0) > 0 && item.id !== draft.oilBag?.productId);
   const paidBag = Boolean(bag || draft.topUpTiers);
   const needsRules = draft.mode === "automatic" || draft.mode === "mixed";
   const kinds: Kind[] = legacy ? ["product", "line_member", "package", "single_spend", "member", "manual"] : [...consumption, "member"];
@@ -149,7 +154,7 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
     </div>;
   }
 
-  const valid = (!bag || Boolean(bag.productId)) && draft.conditions.every(condition=>condition.kind!=="top_up"||parseTopUpAmount(condition)!==null) && draft.perGrant >= 1 && draft.activityCap <= 100 && draft.perGrant <= draft.dailyCap &&
+  const valid = (!bag || Boolean(bag.productId)) && (!draft.oilBag || (oilSelection.length > 0 && oilSelection.every(id => oilProducts.some(item => item.id === id)))) && draft.conditions.every(condition=>condition.kind!=="top_up"||parseTopUpAmount(condition)!==null) && draft.perGrant >= 1 && draft.activityCap <= 100 && draft.perGrant <= draft.dailyCap &&
     draft.dailyCap <= draft.monthlyCap && draft.monthlyCap <= draft.activityCap;
   return <section className="space-y-4 text-sm text-[#472931]">
     {version === null ? <button type="button" className={field + " sm:w-auto"} disabled={busy}
@@ -167,7 +172,7 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
           {draft.mode==="all_members"&&<p>活動啟用後，具有有效 LINE 會員身分的人可獲得一次資格。</p>}
           {draft.mode==="mixed"&&<p>可由員工手動核發，也可在有效交易符合條件後自動核發。</p>}
         </fieldset>
-        {needsRules&&<fieldset className={card}>
+        {needsRules&&!draft.oilBag&&<fieldset className={card}>
           <legend className={heading}>消費條件</legend>
           {draft.conditions.map((_,index)=>conditionEditor(index))}
           {draft.conditions.some(condition=>condition.kind==="top_up")&&<details>
@@ -201,13 +206,26 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
             <label className="block">加購福袋商品（NT$500）
               <select className={field} value={bag.productId} onChange={event=>{
                 const productId=event.target.value;
-                setDraft(previous=>({...previous,...(bagKind==="oil"?{oilBag:{productId,eligibleProducts:[]}}:{courseBag:{productId}})}));
+                setDraft(previous=>({...previous,...(bagKind==="oil"?{oilBag:{productId,eligibleProducts:oilSelection}}:{courseBag:{productId}})}));
               }}><option value="">選擇福袋商品</option>
                 {(options.product??[]).filter(item=>item.price===500&&(item.active===true||(bagKind==="course"&&item.reference==="special-activity-new-course-bag"))&&item.id!=="5f915847-d724-44b9-b07e-06f94b1ef813")
                   .map(item=><option key={item.id} value={item.id}>{item.name}{item.active===false?"（僅可設草稿）":""}</option>)}
               </select>
             </label>
-            <p>上方只設定一項{bagKind==="oil"?"商品":"療程"}條件，可複選正式品項。草稿儲存不會開放販售或抽獎。</p>
+            {draft.oilBag ? <>
+              <AwardItemsPicker options={oilProducts.map(item => ({ ...item, kind: "product" }))}
+                selected={oilSelection.map(id => ({ id, kind: "product", name: options.product?.find(item => item.id === id)?.name ?? "原設定商品 " + id }))}
+                onChange={items => {
+                  const ids = items.map(item => item.id);
+                  setDraft(previous => ({ ...previous, oilBag: previous.oilBag && { ...previous.oilBag, eligibleProducts: ids },
+                    conditions: [{ kind: "product", value: ids[0] ?? "", ...(ids.length > 1 && { alternatives: ids.slice(1).map(value => ({ value })) }) }] }));
+                }} />
+              <dl className="grid grid-cols-2 gap-2">
+                <div><dt>每袋抽獎</dt><dd>完成福袋付款後 1 次</dd></div>
+                <div><dt>會員購買次數</dt><dd>不限</dd></div>
+              </dl>
+              <p>購買精油本身不會贈送抽獎資格。優惠使用期限及最低消費請至獎池設定。</p>
+            </> : <p>上方只設定一項療程條件，可複選正式品項。草稿儲存不會開放販售或抽獎。</p>}
           </>}
         </fieldset>}
         {draft.mode==="automatic"&&!legacy&&!bag&&<TopUpTierDrafts activity={activity} tiers={draft.topUpTiers} products={options.product??[]}

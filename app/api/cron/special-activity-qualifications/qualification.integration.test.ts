@@ -72,7 +72,7 @@ vi.mock("@/lib/supabase/server",()=>({createClient:async()=>adapter(clients.book
 vi.mock("@/lib/course-cms/access",()=>({COURSE_BOOKING_ORG:"f59c48df-68d1-4718-822c-f03e21aa5d9d",courseBookingCatalog:()=>adapter(clients.booking)}));
 vi.mock("@/lib/special-activities/qualification-catalog",()=>({
  readQualificationCatalog:async()=>({
-   product:(await clients.finance.query("select id,name,app_id reference,is_active active,price_minor::int price,tracks_inventory as \"tracksInventory\" from products")).rows,
+   product:(await clients.finance.query("select id,name,app_id reference,is_active active,price_minor::int price,category,tracks_inventory as \"tracksInventory\" from products")).rows,
    service:(await clients.booking.query("select id,app_id name,app_id reference,true active from services")).rows,
  }),
  readTopUpPoolDrafts:async()=> (await clients.finance.query("select id,title name from special_activity_designs where status='draft' and jsonb_array_length(coalesce(draft->'prizePool','[]'))>0")).rows,
@@ -371,7 +371,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
      await finance.query(await readFile("supabase/migrations/"+file,"utf8"));
    const [oilEvent,oilProduct,oilBag,oilOrder]=Array.from({length:4},randomUUID);
    for(const [sku,price] of [[oilProduct,1000],[oilBag,500]])
-     await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'oil fixture',$3,'TWD',true,false)",[sku,org,price]);
+     await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory,category) values($1,$2,'oil fixture',$3,'TWD',true,false,$4)",[sku,org,price,price===500?"福袋":"精油"]);
    const oilPolicy={type:"percent_coupon",amount:20,uses:2,oilPurchaseLimit:3,items:[{kind:"product",id:oilProduct}]};
    await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft) values($1,$2,'oil fixture','draft',$3)",
      [oilEvent,org,{prizePool:[{...single(oilPolicy)[0],stock:2}]}]);

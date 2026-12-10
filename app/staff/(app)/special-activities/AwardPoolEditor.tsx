@@ -1,5 +1,6 @@
 "use client";
 
+import AwardItemsPicker from "./AwardItemsPicker";
 import { useEffect, useState } from "react";
 import { awardTypes, itemKinds, newPolicy, typesWithAmount, type AwardCatalog, type AwardPolicy, type AwardType, type PrizeDraft } from "@/lib/special-activities/award-policy";
 
@@ -48,6 +49,12 @@ export default function AwardPoolEditor({ activity, pool, onChange, locked }: {
       {pool.map((prize, index) => {
         const policy = prize.policy ?? newPolicy;
         const kinds = policy.topUpOnly ? [] : policy.oilPurchaseLimit!==undefined ? ["product" as const] : itemKinds(policy.type,policy.addons);
+        const options = kinds.flatMap(kind => (catalog[kind] ?? []).flatMap(row => {
+          const category = kind === "product" && "category" in row ? row.category as string | undefined : undefined;
+          return row.active !== false && (policy.oilPurchaseLimit === undefined || category === "精油")
+            ? [{ id: row.id, name: row.name, kind, category }] : [];
+        }));
+        const paidRate = 100 - policy.amount;
         const change = (patch: Partial<AwardPolicy>) => update(index, { ...prize, policy: { ...policy, ...patch } });
         return <section key={index} className="min-w-0 space-y-3 rounded-xl border border-[#ebdbb8] bg-[#faf5ed] p-4">
           <label className="block">獎項名稱<input className={field} maxLength={120} value={prize.name} onChange={e => update(index, { ...prize, name: e.target.value })}/></label>
@@ -69,7 +76,16 @@ export default function AwardPoolEditor({ activity, pool, onChange, locked }: {
             {policy.image && <img className="h-24 rounded-lg object-cover" src={imageUrl(policy.image)} alt={prize.name}/>}
             <label className="block">獎品圖片<input type="file" className={field} accept="image/png,image/jpeg,image/webp,image/gif" onChange={e => void upload(index, e.target.files?.[0])}/></label>
             {policy.image && <button type="button" className={action} onClick={() => change({ image: "" })}>移除圖片</button>}
-            {typesWithAmount.includes(policy.type) && <label className="block">{policy.type === "points" ? "點數" : policy.type === "percent_coupon" ? "折扣百分比" : "金額（NT$）"}<input className={field} type="number" min={1} value={policy.amount || ""} onChange={e => change({ amount: Number(e.target.value) })}/></label>}
+            {policy.type === "percent_coupon" ? <div className="space-y-1">
+              <label className="block">中獎折數
+                <input className={field} type="number" min={0.1} max={9.9} step={0.1}
+                  value={policy.amount ? paidRate / 10 : ""}
+                  onChange={e => change({ amount: e.target.value ? Math.round(100 - Number(e.target.value) * 10) : 0 })} />
+              </label>
+              {policy.amount > 0 && <p className="text-sm">實付 {paidRate}% · 折抵 {policy.amount}%<br />
+                原價 NT$2,000 · 優惠後 NT${(20 * paidRate).toLocaleString("zh-TW")} · 節省 NT${(20 * policy.amount).toLocaleString("zh-TW")}</p>}
+            </div> : typesWithAmount.includes(policy.type) && <label className="block">{policy.type === "points" ? "點數" : "金額（NT$）"}
+              <input className={field} type="number" min={1} value={policy.amount || ""} onChange={e => change({ amount: Number(e.target.value) })}/></label>}
             {policy.type === "percent_coupon" && <label className="block">福袋權益用途
               <select className={field} value={policy.topUpOnly?"topup":policy.oilPurchaseLimit!==undefined?"oil":""}
                 onChange={e=>{
@@ -87,17 +103,9 @@ export default function AwardPoolEditor({ activity, pool, onChange, locked }: {
                 onChange={e=>change({oilPurchaseLimit:e.target.value?Number(e.target.value):null})}/>
             </label>}
             {policy.type === "fixed_price" && <p>成交價直接改為指定價格。</p>}
-            {kinds.length > 0 && <label className="block">適用品項<select multiple className={field} size={5}
-              value={policy.items.map(item => item.kind + ":" + item.id)}
-              onChange={e => change({ items: Array.from(e.target.selectedOptions).flatMap(option => {
-                const [kind, id] = option.value.split(":");
-                const category = kinds.find(value => value === kind);
-                const item = category && catalog[category]?.find(row => row.id === id);
-                return item && category ? [{ id, kind: category, name: item.name }] : [];
-              }) })}>
-              {kinds.flatMap(kind => (catalog[kind] ?? []).filter(row => row.active !== false)
-                .map(item => <option key={kind + ":" + item.id} value={kind + ":" + item.id}>{item.name}</option>))}
-            </select></label>}
+            {kinds.length > 0 && <AwardItemsPicker options={options} selected={policy.items} onChange={items => change({ items })} />}
+            <details className="space-y-3 rounded-lg border border-[#ebdbb8] bg-white p-3">
+              <summary className="cursor-pointer font-semibold">進階使用規則</summary>
             {policy.type !== "points" && !policy.topUpOnly && <div className="grid gap-2 sm:grid-cols-2">
               <label>使用期限<select className={field} value={policy.expiry} onChange={e => change({ expiry: e.target.value as AwardPolicy["expiry"] })}>
                 <option value="never">無使用期限</option><option value="days">中獎後指定天數</option>
@@ -114,6 +122,7 @@ export default function AwardPoolEditor({ activity, pool, onChange, locked }: {
               <label><input type="checkbox" disabled={policy.oilPurchaseLimit!==undefined} checked={policy.addons} onChange={e => change({ addons: e.target.checked, items: policy.items.filter(item=>e.target.checked||item.kind!=="addon") })}/> 加購適用</label>
             </div>}
             <label className="block">使用規則<textarea className={field} maxLength={1500} value={policy.notes} onChange={e => change({ notes: e.target.value })}/></label>
+            </details>
             <details className="rounded-lg border border-[#ebdbb8] bg-white p-3">
               <summary>會員中獎權益預覽</summary>
               <h4 className="mt-2 break-words font-semibold text-[#81152f]">{prize.name || "尚未命名"}</h4>

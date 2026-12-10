@@ -8,7 +8,7 @@ export async function readQualificationCatalog(db: Db): Promise<Catalog> {
   const booking = courseBookingCatalog();
   if (!booking) throw Error("Official booking catalog unavailable");
   const [products,services,packages,members] = await Promise.all([
-    db.from("products").select("id,name,app_id,is_active,price_minor,currency,tracks_inventory").eq("organization_id",org).order("name").limit(1001),
+    db.from("products").select("id,name,app_id,is_active,price_minor,currency,tracks_inventory,category").eq("organization_id",org).order("name").limit(1001),
     booking.from("services").select("id,name,app_id,is_active").eq("organization_id",COURSE_BOOKING_ORG).order("name").limit(1001),
     db.from("package_definitions").select("id,name,app_id,is_active").eq("organization_id",org).order("name").limit(1001),
     db.from("customers").select("id,full_name").eq("organization_id",org).eq("status","ACTIVE").order("full_name").limit(1001),
@@ -18,7 +18,7 @@ export async function readQualificationCatalog(db: Db): Promise<Catalog> {
   const options = (rows: {id:string;name:string;app_id?:string|null;is_active:boolean}[]) =>
     rows.map(row=>({id:row.id,name:row.name,reference:row.app_id??undefined,active:row.is_active}));
   const productOptions = options(products.data).map((item,index) => ({
-    ...item, tracksInventory: products.data[index].tracks_inventory, price: products.data[index].currency==="TWD" ? Number(products.data[index].price_minor) : undefined,
+    ...item, category: products.data[index].category ?? undefined, tracksInventory: products.data[index].tracks_inventory, price: products.data[index].currency==="TWD" ? Number(products.data[index].price_minor) : undefined,
   }));
   return {product:productOptions,service:options(services.data),package:options(packages.data),
     member:members.data.map(m=>({id:m.id,name:m.full_name}))};

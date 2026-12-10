@@ -34,7 +34,36 @@ async function verify(id:string|null){
  return reply({eligible:unique.size===1&&unique.has(id)&&(owners.data?.length??0)<=100&&(oldOwners.data?.length??0)<=100});
 }
 
-export async function GET(req:Request){return verify(new URL(req.url).searchParams.get("customerId"));}
+const knownPaidBags = [
+ "1f394965-143c-4c0d-a24c-74ba09ecd90b", "5dae009b-e979-4822-9d38-b282531e6e2b", "d2d3351d-116b-4e9c-983e-6d6a9b1684be",
+];
+
+function manualRule(configuration: unknown) {
+ if (!configuration || typeof configuration !== "object") return null;
+ const rule = configuration as Record<string, unknown>;
+ if (["topUpTiers", "oilBag", "courseBag"].some(kind => Object.hasOwn(rule, kind)) ||
+   (rule.mode !== "manual" && rule.mode !== "mixed") || typeof rule.activityCap !== "number" ||
+   typeof rule.perGrant !== "number") return null;
+ return { activityCap: rule.activityCap, perGrant: rule.perGrant };
+}
+
+export async function GET(req:Request) {
+ const params = new URL(req.url).searchParams;
+ if (params.get("manualActivities") !== "1") return verify(params.get("customerId"));
+ const staff = await getAuthenticatedStaffMembership({organizationId:appOrg});
+ if(staff.status!=="ok"||!staff.membership.isActive||!["OWNER","MANAGER"].includes(staff.membership.role))return reply({error:"無操作權限"},403);
+ const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
+ const { data, error } = await db.from("special_activity_designs").select("id,title").eq("organization_id",org)
+   .eq("status","published").not("qualification_activated_at","is",null).not("id","in","("+knownPaidBags.join(",")+")").order("title").limit(101);
+ if (error || !data || data.length > 100) return reply({error:"活動清單暫時無法讀取"},503);
+ const matches = await Promise.all(data.map(async activity => {
+   const result = await db.rpc("special_activity_qualification_read",{p_org:org,p_activity:activity.id});
+   return { activity, rule:manualRule(result.data?.configuration), error:result.error };
+ }));
+ if(matches.some(item=>item.error))return reply({error:"活動資格規則暫時無法讀取"},503);
+ return reply({activities:matches.flatMap(item=>item.rule?[{...item.activity,...item.rule}]:[])});
+}
+
 export async function POST(req:Request){
  if(req.headers.get("origin")!==new URL(req.url).origin)return reply({error:"來源驗證失敗"},403);
  try{
@@ -42,8 +71,8 @@ export async function POST(req:Request){
  const x=JSON.parse(raw),uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  if(!x||typeof x.customerId!=="string"||typeof x.activityId!=="string"||typeof x.grantKey!=="string"||!uuid.test(x.customerId)||!uuid.test(x.activityId)||!uuid.test(x.grantKey)||!Number.isInteger(x.count)||x.count<1||x.count>100)return reply({error:"格式錯誤"},400);
  if(typeof x.reason!=="string"||x.reason.trim().length<1||x.reason.trim().length>500)return reply({error:"請填寫核發原因"},400);
- const test=x.test===true;
- if(test&&(x.activityId!=="1f394965-143c-4c0d-a24c-74ba09ecd90b"||x.count>10))return reply({error:"測試活動或次數無效"},400);
+ if(x.test===true)return reply({error:"測試資格只能在隔離環境執行"},403);
+ if(knownPaidBags.includes(x.activityId))return reply({error:"付費福袋須依原付款交易核發資格"},403);
 
  const checked=await verify(x.customerId);
  if(!checked.ok)return checked;
@@ -51,15 +80,16 @@ export async function POST(req:Request){
  const staff=await getAuthenticatedStaffMembership({organizationId:appOrg});
  if(staff.status!=="ok"||!staff.membership.isActive||!["OWNER","MANAGER"].includes(staff.membership.role))return reply({error:"無操作權限"},403);
  const db=createBeautyOsFinanceClient();if(!db)return reply({error:"資料庫無法使用"},503);
- if(test){
- const r=await db.rpc("course_bag_test_manage_grant",{p_member:x.customerId,p_request:x.grantKey,p_quantity:x.count,p_actor:staff.membership.id});
- return r.error?reply({error:"測試資格核發未完成"},409):reply({test:true,granted:r.data});
- }
- const design=await db.from("special_activity_designs").select("qualification_activated_at").eq("organization_id",org).eq("id",x.activityId).maybeSingle();
- if(design.error)return reply({error:"暫時無法讀取活動"},503);
- if(!design.data?.qualification_activated_at&&(x.activityId!=="1f394965-143c-4c0d-a24c-74ba09ecd90b"||process.env.SPECIAL_ACTIVITY_GRANT_ENABLED!=="true"))
-  return reply({error:"請先正式啟用活動"},403);
- const r=await db.rpc(design.data?.qualification_activated_at ? "special_activity_staff_grant" : "special_activity_grant_audited",{p_org:org,p_activity:x.activityId,p_member:x.customerId,p_request:x.grantKey,p_quantity:x.count,p_actor:staff.membership.id,p_reason:x.reason.trim()});
+ const [design, rule] = await Promise.all([
+   db.from("special_activity_designs").select("qualification_activated_at,status").eq("organization_id",org).eq("id",x.activityId).maybeSingle(),
+   db.rpc("special_activity_qualification_read",{p_org:org,p_activity:x.activityId}),
+ ]);
+ if(design.error||rule.error)return reply({error:"暫時無法讀取活動"},503);
+ const allowed = manualRule(rule.data?.configuration);
+ if(design.data?.status!=="published" || !design.data.qualification_activated_at || !allowed)
+   return reply({error:"此活動不允許手動贈送抽獎資格"},403);
+ if(x.count>allowed.perGrant)return reply({error:"核發次數超過活動每次上限"},400);
+ const r=await db.rpc("special_activity_staff_grant",{p_org:org,p_activity:x.activityId,p_member:x.customerId,p_request:x.grantKey,p_quantity:x.count,p_actor:staff.membership.id,p_reason:x.reason.trim()});
  if(r.error)return reply({error:"核發未完成，請確認活動及資格設定"},409);
  return reply({granted:r.data.granted,used:r.data.used});
  }catch{return reply({error:"核發暫時無法完成"},503);}
