@@ -149,15 +149,19 @@ export async function POST(request: Request) {
   const scope = await authorize(body.organizationId);
   if (scope instanceof Response) return scope;
   const { db, organization, staff } = scope;
-  if (body.action === "prepareOilBag" || body.action === "confirmOilBag" || body.action === "quoteOilCart" || body.action === "settleOilCart") {
-    if (!isId(body.customerId) || typeof body.locationId !== "string" || body.locationId.length > 100
-      || !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) {
+  if (["oilCartOrders","prepareOilBag","confirmOilBag","quoteOilCart","prepareOilCart","settleOilCart"].includes(String(body.action))) {
+    if (!isId(body.customerId) || typeof body.locationId !== "string" || body.locationId.length > 100) {
       return reject("請核對會員、分店及購物車", 400);
     }
     if (staff.role !== "OWNER" && !staff.locationIds.includes(body.locationId)) return reject("沒有此分店的結帳權限", 403);
     const location = await db.from("locations").select("id").eq("organization_id", organization)
       .eq("app_id", body.locationId).eq("is_active", true).maybeSingle();
     if (location.error || !location.data) return reject("無法確認正式分店", 409);
+    if (body.action === "oilCartOrders") {
+      const result = await db.rpc("special_activity_oil_cart_orders", {p_org:organization,p_member:body.customerId,p_location:location.data.id});
+      return result.error ? reject("暫時無法查詢原交易", 503) : reply({orders:result.data});
+    }
+    if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) return reject("請核對購物車",400);
     const common = { p_org: organization, p_member: body.customerId, p_items: body.items };
     if (body.action === "quoteOilCart") {
       if (!isId(body.awardId)) return reject("請核對中獎權益", 400);
@@ -166,12 +170,16 @@ export async function POST(request: Request) {
     }
     if (!isId(body.requestId) || typeof body.method !== "string" || !methods.has(body.method)) return reject("請核對付款編號及方式", 400);
     const payment = { ...common, p_location: location.data.id, p_actor: staff.userId, p_request: body.requestId, p_method: body.method };
-    if (body.action === "settleOilCart") {
+    if (body.action === "prepareOilCart" || body.action === "settleOilCart") {
       const received = body.amountMinor;
-      if (!isId(body.awardId) || body.paymentConfirmed !== true || typeof received !== "number"
+      const confirm = body.action === "settleOilCart";
+      if (!isId(body.bagRequestId) || (confirm && body.paymentConfirmed !== true) || typeof received !== "number"
         || !Number.isSafeInteger(received) || received < 0 || received > 100000000) return reject("請確認商品實收金額", 400);
-      const settlement = await db.rpc("special_activity_settle_oil_cart", { ...payment, p_award: body.awardId, p_received: received });
-      return settlement.error ? reject("商品款項待核對，請以原交易編號續辦", 409) : reply({ transactionId: settlement.data });
+      const settlement = await db.rpc("special_activity_oil_cart_product_payment", {
+        p_org: organization, p_location: location.data.id, p_member: body.customerId, p_actor: staff.userId,
+        p_request: body.requestId, p_bag_request: body.bagRequestId, p_method: body.method, p_received: received, p_confirm: confirm,
+      });
+      return settlement.error ? reject("商品款項待核對，請以原交易編號續辦", 409) : reply(settlement.data);
     }
     const confirm = body.action === "confirmOilBag";
     if (!isId(body.activityId) || (confirm && (body.paymentConfirmed !== true || body.amountMinor !== 500))) {
