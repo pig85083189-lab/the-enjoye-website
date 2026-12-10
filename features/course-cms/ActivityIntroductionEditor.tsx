@@ -146,8 +146,16 @@ export default function ActivityIntroductionEditor({ activityId }: { activityId:
     } else if (mode === "visual") {
       command("insertHTML", image.outerHTML);
     } else {
-      const start = source.current?.selectionStart ?? html.length;
-      const end = source.current?.selectionEnd ?? html.length;
+      let start = source.current?.selectionStart ?? html.length;
+      let end = source.current?.selectionEnd ?? html.length;
+      // Source mode can leave the caret inside a wrapped stylesheet after switching from visual editing.
+      for (const match of html.matchAll(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi)) {
+        const after = match.index + match[0].length;
+        if (start < after && end >= match.index) {
+          start = after;
+          end = Math.max(end, after);
+        }
+      }
       setHtml(html.slice(0, start) + image.outerHTML + html.slice(end));
       setMode("html");
     }
