@@ -3,6 +3,8 @@ import ActivityCoverCarousel from "./ActivityCoverCarousel";
 import OverviewCarouselSettings from "./OverviewCarouselSettings";
 import CoverSlidesEditor from "./CoverSlidesEditor";
 import CourseBagAwardDraft from "./CourseBagAwardDraft";
+import PrizePresentationEditor from "./PrizePresentationEditor";
+import { courseWalletActivity } from "@/lib/special-activities/prize-presentation";
 import ActivityIntroductionEditor from "@/features/course-cms/ActivityIntroductionEditor";
 import CourseBagSaleControl from "./CourseBagSaleControl";
 import TopUpReleaseReview from "./TopUpReleaseReview";
@@ -220,6 +222,9 @@ export default function SpecialActivitiesPage(){
   {managementTab==="活動報表"&&<ActivityOperations key={selected+":stats"} mode="stats" activities={activities.filter(a=>a.id===selected)}/>}
   <div hidden={managementTab!=="外觀設計"}><div className={preview?"mx-auto max-w-sm":"grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(280px,360px)]"}>
  {!preview&&<div className="space-y-3">
+   {selected === courseWalletActivity && managementTab === "外觀設計" && <SettingsSection title="活動獎項展示設定">
+     <PrizePresentationEditor activity={selected} />
+   </SettingsSection>}
    <SettingsSection title="活動封面輪播">
     {media("原封面圖","cover")}
     <CoverSlidesEditor images={coverSlides} seconds={d.coverSeconds} cover={d.cover} disabled={busy||uploading}

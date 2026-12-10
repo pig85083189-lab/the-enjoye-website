@@ -153,12 +153,18 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("isolates publication, verifies managed i
 
       const html = '<h1 id="activity-rules">新版介紹</h1><h2>標題</h2><p style="display:none;position:fixed;color:#81152f;text-align:center">內文 <strong>粗體</strong></p>' +
         '<script>hiddenCommand()</script><svg><script>svgCommand()</script></svg><style>#activity-rules{display:none}</style>' +
+         '<style>.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}@media(max-width:480px){.cards{padding:8px}} @import "https://example.org/import.css";</style>' +
+        '<div class="cards" style="background:linear-gradient(140deg,#fff,#eed);border:1px solid #abc;border-radius:16px;box-shadow:0 2px 6px #aaa"><div style="display:flex;flex-wrap:wrap;background-color:#fff;gap:10px">版型</div></div>' +
         '<font size="5" color="#81152f">文字大小</font><ol><li>好禮</li></ol>' +
         '<a href="javascript:bad()">無效連結</a><a href="https://example.org">有效連結</a><img onerror="bad()" src="' + upload.url + '" alt="原圖">';
       const sanitized = (await read(await post({ action: "preview", html }))).html;
       expect(sanitized).toContain("<h1>新版介紹</h1>");
       expect(sanitized).toContain("font-size:24px");
       expect(sanitized).toContain("text-align:center");
+      for (const styling of ["display:grid", "display:flex", "grid-template-columns:repeat(2,minmax(0,1fr))",
+        "@media (max-width:480px)", "padding:8px", "background:linear-gradient(140deg,#fff,#eed)", "background-color:#fff",
+        "border:1px solid #abc", "border-radius:16px", "box-shadow:0 2px 6px #aaa"]) expect(sanitized).toContain(styling);
+      expect(sanitized).not.toContain("@import");
       expect(sanitized).toContain('rel="noopener noreferrer"');
       expect(sanitized).toContain(upload.url);
       expect(sanitized).not.toMatch(/javascript:|display:none|position:fixed|activity-rules|script|onerror|<svg/);

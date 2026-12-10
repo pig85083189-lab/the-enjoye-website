@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+
+import IntroductionFrame, { introductionDocument } from "@/components/special-activities/IntroductionFrame";
 
 type Entry = {
   revision: string;
@@ -18,13 +20,6 @@ const primary = "min-h-11 rounded-lg bg-[#81152F] px-4 text-sm font-semibold tex
 const field = "w-full rounded-lg border border-[#C9AA70] bg-white p-2";
 const imageTypes = "image/jpeg,image/png,image/webp,image/gif";
 const mediaApi = "/api/staff/course-cms/media";
-
-const frameHead = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://bfzquejrtgqzzarhkiya.supabase.co; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
-<style>body{margin:16px;color:#4f362f;background:#fffaf2;font:16px/1.7 sans-serif;overflow-wrap:anywhere}
-img{display:block;max-width:100%;height:auto;margin-block:12px}a{color:#81152F}h1,h2,h3{color:#81152F}</style></head><body>`;
-const frameSource = (html: string) => frameHead + html + "</body></html>";
 
 async function json(url: string, init?: RequestInit) {
   const response = await fetch(url, { cache: "no-store", ...init });
@@ -246,7 +241,7 @@ export default function ActivityIntroductionEditor({ activityId }: { activityId:
           }}>插入超連結</button>
         </div>
         <iframe ref={editor} title="活動介紹視覺化編輯" sandbox="allow-same-origin" className="h-80 w-full rounded-lg border border-[#C9AA70]"
-          srcDoc={frameSource(frame)} onLoad={() => {
+          srcDoc={introductionDocument(frame)} onLoad={() => {
             const doc = editor.current?.contentDocument;
             if (!doc) return;
             doc.designMode = "on";
@@ -260,11 +255,10 @@ export default function ActivityIntroductionEditor({ activityId }: { activityId:
             });
           }} />
       </>}
-      {isPreview && <div style={{ "--preview-width": mode === "mobile" ? "390px" : "100%" } as CSSProperties}
-        className="mx-auto w-full max-w-[var(--preview-width)] rounded-lg border border-[#C9AA70] bg-white p-2">
+      {isPreview && <div style={{ maxWidth: mode === "mobile" ? 390 : 760 }}
+        className="mx-auto w-full rounded-lg border border-[#C9AA70] bg-white p-2">
         <h3 className="p-2 font-semibold text-[#81152F]">{title || "活動介紹"}</h3>
-        <iframe title={mode === "mobile" ? "活動介紹手機預覽" : "活動介紹桌機預覽"} sandbox=""
-          className="h-80 w-full rounded-lg" srcDoc={frameSource(frame)} />
+        <IntroductionFrame title={mode === "mobile" ? "活動介紹手機預覽" : "活動介紹桌機預覽"} html={frame} />
       </div>}
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} disabled={!dirty} onClick={() => void save("save")}>儲存介紹草稿</button>
