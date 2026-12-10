@@ -207,6 +207,7 @@ export async function POST(request: Request) {
     const location = await db.from("locations").select("id").eq("organization_id", organization)
       .eq("app_id", body.locationId).eq("is_active", true).maybeSingle();
     if (location.error || !location.data) return reject("無法確認正式分店", 409);
+    if (body.unitId!==undefined && !isId(body.unitId)) return reject("請核對單袋資格",400);
     if (body.action === "oilRefund") {
       const action = typeof body.refundAction === "string" ? body.refundAction : "";
       if (!["request","approve","reject","complete","exception"].includes(action)) return reject("退款操作無效",400);
@@ -222,12 +223,30 @@ export async function POST(request: Request) {
         p_target:typeof body.target==="string"?body.target:null,p_amount:typeof amount==="number"?amount:null,
         p_reason:typeof body.reason==="string"?body.reason:null,p_note:body.note,
         p_method:typeof body.method==="string"?body.method:null,p_evidence:typeof body.evidence==="string"?body.evidence:null,
+        ...(body.unitId ? {p_unit:body.unitId}:{}),
       });
-      return result.error ? reject("退款狀態未更新，請核對原交易、實收金額與審查狀態",409) : reply(result.data);
+      return result.error ? reject(result.error.message==="oil_refund_batch_policy_unsupported"
+        ? "多袋收據只支援尚未抽獎且未建立商品付款的單袋退款，金額為 NT$500"
+        : "退款狀態未更新，請核對原交易、實收金額與審查狀態",409) : reply(result.data);
     }
     if (body.action === "oilCartOrders") {
       const result = await db.rpc("special_activity_oil_refund_orders", {p_org:organization,p_member:body.customerId,p_location:location.data.id});
       return result.error ? reject("暫時無法查詢原交易", 503) : reply({orders:result.data});
+    }
+    if (["prepareOilBag","confirmOilBag"].includes(String(body.action)) && body.bagQuantity!==undefined) {
+      const quantity=body.bagQuantity;
+      const confirm=body.action==="confirmOilBag";
+      if (typeof quantity!=="number" || !Number.isSafeInteger(quantity) || quantity<1 || quantity>999
+        || !isId(body.activityId) || !isId(body.requestId) || typeof body.method!=="string" || !methods.has(body.method)
+        || (confirm && (body.paymentConfirmed!==true || body.amountMinor!==500*quantity))) {
+        return reject("請核對袋數、付款請求及實收金額",400);
+      }
+      const result=await db.rpc("special_activity_oil_cart_batch_payment",{
+        p_org:organization,p_activity:body.activityId,p_location:location.data.id,p_member:body.customerId,
+        p_actor:staff.userId,p_request:body.requestId,p_quantity:quantity,p_method:body.method,p_confirm:confirm,
+        p_received:confirm?body.amountMinor:null,
+      });
+      return result.error ? reject("福袋付款未確認，請以原交易續辦並核對庫存與付款證據",409) : reply(result.data);
     }
     if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) return reject("請核對購物車",400);
     const common = { p_org: organization, p_member: body.customerId, p_items: body.items };
@@ -251,7 +270,8 @@ export async function POST(request: Request) {
       const settlement = await db.rpc("special_activity_oil_cart_product_payment", {
         p_org: organization, p_location: location.data.id, p_member: body.customerId, p_actor: staff.userId,
         p_request: body.requestId, p_bag_request: body.bagRequestId, p_method: body.method, p_received: received, p_confirm: confirm,
-        ...(body.useEditedCart === true && !confirm ? {p_cart:body.items}:{}),
+        ...(body.unitId ? {p_unit:body.unitId,p_cart:body.useEditedCart === true && !confirm ? body.items : null}
+          : body.useEditedCart === true && !confirm ? {p_cart:body.items}:{}),
       });
       return settlement.error ? reject("商品款項待核對，請以原交易編號續辦", 409) : reply(settlement.data);
     }

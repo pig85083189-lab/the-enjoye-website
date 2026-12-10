@@ -8,6 +8,7 @@ import type { Product } from "@/lib/products/domain";
 type Item = { productId: string; quantity: number };
 type Quote = { rate: number; eligibleSubtotal: number; otherSubtotal: number; savings: number; bagPaid: number; due: number };
 type Order = {
+  bagQuantity?: number; bagOrdinal?: number;
   requestId: string; activityId: string; unitId: string | null; items: Item[]; method: string;
   refunds?: {id:string; amount:number; target:string; state:string; completedAt:string|null}[];
   policy?: {amount:number;uses:number;items:{id?:string;name:string}[]} | null;
@@ -15,6 +16,8 @@ type Order = {
   state: string; bagReceiptNumber: string | null; productReceiptNumber: string | null;
   productRequestId: string | null; productMethod: string | null; quote: Quote | null; prize: string | null;
 };
+const orderKey=(order:Order)=>order.unitId ?? order.requestId;
+const bagLabel=(order:Order)=>order.bagOrdinal ? "第 "+order.bagOrdinal+" 袋" : "";
 type Option = { id: string; title: string; eligibleProducts: string[] };
 const methods = { CASH: "現金", CARD: "刷卡", TRANSFER: "轉帳", OTHER: "其他" };
 const states: Record<string,string> = {
@@ -32,8 +35,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
   const [options,setOptions]=useState<Option[]>([]);
   const [activity,setActivity]=useState("");
   const [method,setMethod]=useState("CASH");
-  const [productId,setProductId]=useState("");
-  const [cart,setCart]=useState<Record<string,number>>({});
+  const [bagQuantity,setBagQuantity]=useState(1);
   const [edited,setEdited]=useState<Record<string,number>>({});
   const [search,setSearch]=useState("");
   const [estimate,setEstimate]=useState<{id:string;quote:Quote}|null>(null);
@@ -45,8 +47,8 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
   const [refundNote,setRefundNote]=useState("");
   const [error,setError]=useState("");
   const running=useRef(false);
-  const pendingBag=useRef<{requestId:string;activityId:string;method:string;items:Item[]}|null>(null);
-  const selectedOrder=orders?.find(row=>row.requestId===selected);
+  const pendingBag=useRef<{requestId:string;activityId:string;method:string;bagQuantity:number}|null>(null);
+  const selectedOrder=orders?.find(row=>orderKey(row)===selected);
   const buyMode=mode==="buy";
   const order=buyMode
     ? (selectedOrder ?? orders?.find(row=>row.state==="bag_pending"))
@@ -57,10 +59,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
     setSelected(id);setEdited({});setSearch("");setEstimate(null);setConfirmed(false);setRefundTarget("bag");
     setRefundNote("");setRefundAmount("");setRefundReason("ordinary");
   }
-  const quote=order?.quote ?? (estimate?.id===order?.requestId ? estimate?.quote : null);
-  const eligible=options.find(option=>option.id===activity)?.eligibleProducts ?? [];
-  const catalog=products.filter(product=>product.isActive && product.currency==="TWD" && product.category!=="福袋");
-  const items=Object.entries(cart).map(([id,quantity])=>({productId:id,quantity}));
+  const quote=order?.quote ?? (order && estimate?.id===orderKey(order) ? estimate?.quote : null);
 
   async function call<T>(action:string, payload:object={}):Promise<T> {
     const response=await fetch("/api/staff/products/receipts",{
@@ -87,7 +86,8 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
     void call<{orders:Order[]}>("oilCartOrders").then(data=>{
       if(!current)return;
       setOrders(data.orders);
-      setSelected(data.orders.find(row=>["bag_pending","awaiting_draw","awaiting_product","product_pending"].includes(row.state))?.requestId ?? "");
+      const first=data.orders.find(row=>["bag_pending","awaiting_draw","awaiting_product","product_pending"].includes(row.state));
+      setSelected(first ? orderKey(first) : "");
     }).catch(()=>{if(current)setError("暫時無法查詢原交易，請重新查詢。");});
     return ()=>{current=false;};
     // The parent keys this card by organization, member and branch.
@@ -101,25 +101,25 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
     setError("");
     setConfirmed(false);
     try { await task(); }
-    catch { setError("交易結果待核對。請查詢原交易及付款證據，已收款時請勿再收款。"); }
+    catch(error) { setError(error instanceof Error ? error.message : "交易結果待核對，請查詢原交易，勿重新收款。"); }
     finally { running.current=false; setBusy(false); }
   }
 
   async function prepareBag() {
-    const payload=pendingBag.current ??= {requestId:crypto.randomUUID(),activityId:activity,method,items};
+    const payload=pendingBag.current ??= {requestId:crypto.randomUUID(),activityId:activity,method,bagQuantity};
     await call("prepareOilBag",payload);
     await readOrders();
     setSelected(payload.requestId);
     pendingBag.current=null;
-    setCart({});
+    setBagQuantity(1);
   }
   async function refresh() {
     const rows=await readOrders();
     const recovered=pendingBag.current && rows.find(row=>row.requestId===pendingBag.current?.requestId);
     if(recovered){
-      setSelected(recovered.requestId);
+      setSelected(orderKey(recovered));
       pendingBag.current=null;
-      setCart({});
+      setBagQuantity(1);
     }
   }
   const checkoutItems=Object.entries(edited).map(([productId,quantity])=>({productId,quantity}));
@@ -137,16 +137,16 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
     });
   }
   async function prepareProduct(entry:Order, amount:number) {
-    await call("prepareOilCart",{bagRequestId:entry.requestId,requestId:crypto.randomUUID(),method,items:checkoutItems,useEditedCart:true,amountMinor:amount});
+    await call("prepareOilCart",{bagRequestId:entry.requestId,unitId:entry.unitId,requestId:crypto.randomUUID(),method,items:checkoutItems,useEditedCart:true,amountMinor:amount});
     await readOrders();
   }
   async function confirmPayment(entry:Order) {
     if(entry.state==="bag_pending"){
       await call("confirmOilBag",{activityId:entry.activityId,requestId:entry.requestId,method:entry.method,
-        items:entry.items,amountMinor:500,paymentConfirmed:true});
+        items:entry.items,...(!entry.items.length?{bagQuantity:entry.bagQuantity??1}:{}),amountMinor:500*(entry.bagQuantity??1),paymentConfirmed:true});
     } else {
       if(!entry.quote || !entry.productRequestId || !entry.productMethod)return;
-      await call("settleOilCart",{bagRequestId:entry.requestId,requestId:entry.productRequestId,method:entry.productMethod,
+      await call("settleOilCart",{bagRequestId:entry.requestId,unitId:entry.unitId,requestId:entry.productRequestId,method:entry.productMethod,
         items:entry.items,amountMinor:entry.quote.due,paymentConfirmed:true});
       onSettled();
     }
@@ -157,29 +157,29 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
   return <section className="space-y-3 rounded-xl border border-[#e7d9bf] bg-[#faf5ed] p-3 text-sm">
     <h3 className="font-semibold text-[#74243a]">{buyMode?"精油自由福袋 · 每袋 NT$500":"會員精油福袋優惠"}</h3>
     <Button type="button" variant="secondary" disabled={busy} onClick={()=>void run(refresh)}>同步抽獎及付款狀態</Button>
-    {buyMode && orders?.filter(row=>row.state==="bag_pending" || row.state==="awaiting_draw").map(row=>
-      <button key={row.requestId} type="button" disabled={busy} onClick={()=>selectOrder(row.requestId)}
-        className="block w-full break-words rounded-lg border bg-white p-3 text-left" aria-pressed={selected===row.requestId}>
-        {states[row.state]}{row.bagReceiptNumber && " · "+row.bagReceiptNumber}
+    {buyMode && orders?.filter(row=>row.state==="bag_pending" || Boolean(row.bagReceiptNumber)).map(row=>
+      <button key={orderKey(row)} type="button" disabled={busy} onClick={()=>selectOrder(orderKey(row))}
+        className="block w-full break-words rounded-lg border bg-white p-3 text-left" aria-pressed={selected===orderKey(row)}>
+        {bagLabel(row)} {states[row.state]}{row.bagReceiptNumber && " · "+row.bagReceiptNumber}
       </button>)}
     {buyMode && selectedOrder?.prize && <Button type="button" disabled={busy} onClick={onOpenOffers}>前往福袋優惠</Button>}
     {buyMode && selectedOrder && selectedOrder.state!=="bag_pending" && <Button type="button" variant="secondary" disabled={busy}
       onClick={()=>selectOrder("")}>建立下一袋交易</Button>}
     {buyMode && options.length===0 && <p>目前沒有可新購買的福袋。已建立的交易可依原流程續辦。</p>}
     {!buyMode && orders && !orders.some(row=>row.prize) && <p>目前沒有已抽中的精油優惠。</p>}
-    {!buyMode && orders?.filter(row=>row.prize).map(row=><article key={row.requestId} className="space-y-1 rounded-xl border border-[#e7d9bf] bg-white p-3 break-words">
-      <h4 className="font-semibold text-[#74243a]">{row.prize}</h4>
+    {!buyMode && orders?.filter(row=>row.prize).map(row=><article key={orderKey(row)} className="space-y-1 rounded-xl border border-[#e7d9bf] bg-white p-3 break-words">
+      <h4 className="font-semibold text-[#74243a]">{bagLabel(row)} {row.prize}</h4>
       {row.policy && <strong className="block text-3xl text-[#74243a]">{(100-row.policy.amount)/10} 折</strong>}
       <p>{states[row.state] ?? "待核對"} · {row.awardExpiresAt ? "有效至 "+new Date(row.awardExpiresAt).toLocaleDateString("zh-TW",{timeZone:"Asia/Taipei"}) : "無使用期限"}</p>
       {row.policy && <p>適用 {row.policy.items?.length ?? 0} 項{row.state==="awaiting_product"?"・剩餘 1 次":row.state==="completed"?"・剩餘 0 次":""}</p>}
       {["awaiting_product","product_pending"].includes(row.state) && <Button type="button" variant="secondary" disabled={busy}
-        onClick={()=>selectOrder(row.requestId)}>{row.state==="product_pending"?"續辦原付款":"選擇此優惠"}</Button>}
+        onClick={()=>selectOrder(orderKey(row))}>{row.state==="product_pending"?"續辦原付款":"選擇此優惠"}</Button>}
     </article>)}
     <details className="space-y-2">
       <summary className="cursor-pointer">原交易查詢、退款及異常處理</summary>
       <label className="block">原交易<select className={field} value={selected} disabled={busy} onChange={event=>selectOrder(event.target.value)}>
         <option value="">請選擇</option>
-        {orders?.map(row=><option key={row.requestId} value={row.requestId}>{row.bagReceiptNumber ?? row.requestId.slice(-8)} · {states[row.state]}</option>)}
+        {orders?.map(row=><option key={orderKey(row)} value={orderKey(row)}>{row.bagReceiptNumber ?? row.requestId.slice(-8)} · {bagLabel(row)} {states[row.state]}</option>)}
       </select></label>
       {selectedOrder && <dl className="break-all"><dt>福袋付款請求</dt><dd>{selectedOrder.requestId}</dd>
         {selectedOrder.unitId && <><dt>抽獎資格編號</dt><dd>{selectedOrder.unitId}</dd></>}
@@ -192,30 +192,10 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
         <option value="">選擇精油自由福袋</option>
         {options.map(row=><option key={row.id} value={row.id}>{row.title} · NT$500</option>)}
       </select></label>
-      <label className="block">商品<select className={field} value={productId} disabled={busy||Boolean(pendingBag.current)} onChange={event=>setProductId(event.target.value)}>
-        <option value="">選擇商品</option>
-        {catalog.map(row=><option key={row.id} value={row.id}>{row.name}{eligible.includes(row.id)?" · 適用精油":""}</option>)}
-      </select></label>
-      <Button type="button" variant="secondary" disabled={busy||!productId||Boolean(pendingBag.current)} onClick={()=>{
-        setCart(previous=>({...previous,[productId]:Math.min(999,(previous[productId]??0)+1)}));
-        setProductId("");
-      }}>加入商品</Button>
-      {items.map(item=><label className="grid grid-cols-2 gap-2" key={item.productId}>
-        {catalog.find(row=>row.id===item.productId)?.name}
-        <input className={field} aria-label="商品數量" type="number" min={0} max={999} value={item.quantity}
-          disabled={busy||Boolean(pendingBag.current)} onChange={event=>{
-            const quantity=Math.min(999,Math.max(0,Math.trunc(Number(event.target.value))));
-            setCart(previous=>{
-              const next={...previous};
-              if(quantity)next[item.productId]=quantity;
-              else delete next[item.productId];
-              return next;
-            });
-          }}/>
-      </label>)}
-      <p>福袋款 NT$500，商品款在抽獎後另計。</p>
-      <Button type="button" disabled={busy||!orders||!activity||items.length>30||!items.some(item=>eligible.includes(item.productId))}
-        onClick={()=>void run(prepareBag)}>建立 NT$500 福袋付款</Button>
+      <label className="block">福袋袋數<input className={field} type="number" min={1} max={999} value={bagQuantity}
+        disabled={busy||Boolean(pendingBag.current)} onChange={event=>setBagQuantity(Math.min(999,Math.max(1,Math.trunc(Number(event.target.value)||1))))}/></label>
+      <p>應收 {formatTwd(500*bagQuantity)} · 付款確認後發放 {bagQuantity} 次抽獎資格</p>
+      <Button type="button" disabled={busy||!orders||!activity} onClick={()=>void run(prepareBag)}>建立福袋付款</Button>
     </div>}
     {((buyMode && !order && options.length>0)||(!buyMode && order?.state==="awaiting_product")) && <label className="block">付款方式
       <select className={field} value={method} disabled={busy||Boolean(pendingBag.current)} onChange={event=>setMethod(event.target.value)}>
@@ -255,13 +235,13 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
     {!buyMode && order?.state==="awaiting_product" && <Button type="button" disabled={busy||!checkoutItems.length} onClick={()=>void run(async()=>{
       if(quote){await prepareProduct(order,quote.due);return;}
       const current=await call<Quote>("quoteOilCart",{awardId:order.unitId,items:checkoutItems});
-      setEstimate({id:order.requestId,quote:current});
+      setEstimate({id:orderKey(order),quote:current});
     })}>{quote?"建立商品付款":"試算整筆優惠"}</Button>}
     {order && (buyMode ? order.state==="bag_pending" : order.state==="product_pending") && <div className="space-y-2">
-      <p>待確認實收 {formatTwd(order.state==="bag_pending"?500:(order.quote?.due??0))} · {methods[(order.state==="bag_pending"?order.method:order.productMethod) as keyof typeof methods]}</p>
+      <p>待確認實收 {formatTwd(order.state==="bag_pending"?500*(order.bagQuantity??1):(order.quote?.due??0))} · {methods[(order.state==="bag_pending"?order.method:order.productMethod) as keyof typeof methods]}</p>
       <label className="block"><input type="checkbox" checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/> 已核對原交易與實際收款</label>
       <Button type="button" disabled={busy||!confirmed} onClick={()=>void run(()=>confirmPayment(order))}>
-        {order.state==="bag_pending"?"確認已收福袋款 NT$500":"確認已收商品款並核銷"}
+        {order.state==="bag_pending"?"確認已收福袋款 "+formatTwd(500*(order.bagQuantity??1)):"確認已收商品款並核銷"}
       </Button>
     </div>}
     {selectedOrder?.bagReceiptNumber && <details className="space-y-2">
@@ -280,7 +260,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
         <label className="block">申請退款金額<input className={field} type="number" min={1} step={1} value={refundAmount} onChange={e=>setRefundAmount(e.target.value)}/></label>
         <label className="block">交易及付款核對說明<textarea className={field} maxLength={500} value={refundNote} onChange={e=>setRefundNote(e.target.value)}/></label>
         <Button type="button" disabled={busy||!Number.isSafeInteger(Number(refundAmount))||Number(refundAmount)<=0||!refundNote.trim()} onClick={()=>void run(async()=>{
-          await call("oilRefund",{refundAction:"request",bagRequestId:selectedOrder.requestId,target:refundTarget,
+          await call("oilRefund",{refundAction:"request",bagRequestId:selectedOrder.requestId,unitId:selectedOrder.unitId,target:refundTarget,
             reason:refundReason,amountMinor:Number(refundAmount),note:refundNote});
           setRefundNote("");setRefundAmount("");
           await readOrders();

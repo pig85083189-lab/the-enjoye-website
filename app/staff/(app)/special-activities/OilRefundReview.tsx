@@ -4,7 +4,7 @@ import { useState } from "react";
 import { formatTwd } from "@/lib/commerce/money";
 
 type Refund = {
- id:string; member_id:string; location_id:string; request_id:string; member_name:string;
+ id:string; member_id:string; location_id:string; unit_id?:string; bag_ordinal?:number; request_id:string; member_name:string;
  state:string; target:string; reason:string; explanation:string; requested_by:string; requested_at:string;
  bag_number:string; product_number:string|null; original_number:string; received:number; remaining:number; methods:string;
  amount:number; drawn_at:string|null; redeemed:boolean; prize_name:string|null; discount:string|null;
@@ -50,7 +50,7 @@ export function OilRefundReview({organizationId,activity}:{organizationId:string
    const response=await fetch(path,{
      method:"POST",headers:{"Content-Type":"application/json"},
      body:JSON.stringify({organizationId,locationId:row.location_id,customerId:row.member_id,
-       action:"oilRefund",refundAction,bagRequestId:row.request_id,refundId:row.id,
+       action:"oilRefund",refundAction,bagRequestId:row.request_id,unitId:row.unit_id,refundId:row.id,
        note,amountMinor:row.amount,method,evidence}),
    });
    const result=await response.json();
@@ -74,7 +74,7 @@ export function OilRefundReview({organizationId,activity}:{organizationId:string
    {rows?.map(row=><article key={row.id} className="space-y-2 break-words rounded-lg border border-[#e7dcd2] bg-white p-3 text-sm">
      <h3 className="font-semibold text-[#81152f]">{row.member_name} · {states[row.state]}</h3>
      <p>{row.target==="bag"?"福袋":"商品"}退款申請 {formatTwd(row.amount)} · {reasons[row.reason]}</p>
-     <p>福袋收據 {row.bag_number} {row.product_number && "· 商品收據 "+row.product_number}</p>
+     <p>福袋收據 {row.bag_number}{row.bag_ordinal && " · 第 "+row.bag_ordinal+" 袋"} {row.product_number && "· 商品收據 "+row.product_number}</p>
      <p>原收據 {row.original_number} · {row.methods} {formatTwd(row.received)} · 尚可退款 {formatTwd(row.remaining)}</p>
      <p>{row.drawn_at ? "已抽獎" : "尚未抽獎"}{row.prize_name && " · "+row.prize_name}
        {row.discount && " · "+(100-Number(row.discount))/10+" 折"} · {row.redeemed?"已核銷":"尚未核銷"}</p>
