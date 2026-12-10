@@ -58,8 +58,8 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
       {tiers.length===1&&!tiers[0].name&&<button type="button" className="underline" onClick={preset}>套用 A／B／C 級距範本</button>}
       <p>每筆儲值限購一袋，獎項庫存由各級距獨立管理。福袋費用須與所選正式商品售價一致。</p>
       {notice&&<p role="status">{notice}</p>}
-      {tiers.map((tier,index)=><fieldset key={tier.poolId??tier.poolActivityId??index} className={card}>
-        <legend className="px-1 font-semibold">{tier.name || `級距 ${index+1}`}</legend>
+      {tiers.map((tier,index)=><details key={tier.poolId??tier.poolActivityId??index} className={card}>
+        <summary className="cursor-pointer font-semibold text-[#81152f]">{tier.name || `級距 ${index+1}`} · {tier.prizes?.length ?? 0} 個獎項</summary>
         <div className="grid items-end gap-3 sm:grid-cols-2">
           <label>級距名稱<input className={field} value={tier.name} maxLength={60} onChange={e=>update(index,{name:e.target.value})}/></label>
           <label>{tier.minimum!==""&&tier.minimum===tier.maximum?"固定儲值金額":"最低儲值金額"}（元）
@@ -106,9 +106,10 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
         </>}
         <div><button type="button" className="underline" disabled={tiers.length===1}
           onClick={()=>onChange(tiers.filter((_,i)=>i!==index))}>刪除此級距</button></div>
-      </fieldset>)}
+      </details>)}
       <button type="button" className="underline" disabled={tiers.length>=20} onClick={()=>onChange([...tiers,newTier()])}>＋ 新增級距</button>
       {validation&&"error" in validation&&<p role="status">{validation.error}</p>}
+      <details><summary className="cursor-pointer">進階 · 試算級距</summary>
       <label className="block">試算預計儲值金額（元）<input className={field} inputMode="numeric" value={sample}
         onChange={e=>setSample(e.target.value.replace(/[^0-9]/g,""))}/></label>
       {sample&&<div role="status">{validation&&"tiers" in validation
@@ -117,6 +118,7 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
             Math.max(1,Math.floor((Number(sample)*(100-prize.policy.amount)+50)/100)).toLocaleString("zh-TW")}</p>)}</>
           : "沒有符合的級距。"
         : "請先補齊並修正級距設定。"}</div>}
+      </details>
     </>}
   </details>;
 }

@@ -23,10 +23,6 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
   const [search, setSearch] = useState<Record<string,string>>({});
   const [sampleTopUp, setSampleTopUp] = useState("");
   const [busy, setBusy] = useState(false);
-  const [approvalVersion, setApprovalVersion] = useState<{version:number;updated_at:string;fingerprint:string;rules:string;tiers:{
-    name:string;poolId?:string;productName:string;price:number;minimum:string;maximum:string|null;perMember:number|null;
-    pool:{name:string;stock:number;weight:number;policy:{amount:number}}[];
-  }[];statistics?:Record<string,{paid:number;drawn:number;settled:number;prizes:{name:string;remaining:number}[]}>} | null>(null);
   const [notice, setNotice] = useState("");
   const bagKind = draft.oilBag ? "oil" : draft.courseBag ? "course" : "";
   const bag = draft.oilBag ?? draft.courseBag;
@@ -37,7 +33,6 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
   async function run(action: "load" | "save") {
     if (busy) return;
     setBusy(true);
-    setApprovalVersion(null);
     setNotice("");
     try {
       const response = action === "load" ? await fetch(url + "?activity=" + encodeURIComponent(activity), { cache: "no-store" })
@@ -58,30 +53,6 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
     } finally {
       setBusy(false);
     }
-  }
-
-  async function reviewTopUp() {
-    setBusy(true);
-    setNotice("");
-    try {
-      const endpoint="/api/staff/special-activities/enable";
-      const response = approvalVersion
-        ? await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({action:"approveTopUp",id:activity,ruleVersion:approvalVersion.version,updated_at:approvalVersion.updated_at,fingerprint:approvalVersion.fingerprint})})
-        : await fetch(endpoint+"?"+new URLSearchParams({activity,approval:"topUp"}),{cache:"no-store"});
-      const data=await response.json();
-      if (!response.ok) throw Error(data.error || "核准未完成");
-      if (approvalVersion) {
-        setApprovalVersion(null);
-        setNotice("儲值福袋版本 "+data.version+" 已核准，販售維持關閉。");
-        await onChanged?.();
-      } else {
-        setApprovalVersion(data);
-      }
-    } catch (error) {
-      setApprovalVersion(null);
-      setNotice(error instanceof Error ? error.message : "核准未完成");
-    } finally {setBusy(false);}
   }
 
   function selectMode(mode: Rule["mode"]) {
@@ -259,25 +230,6 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
         {!valid&&<p>{paidBag?"請確認福袋商品及資格條件。":"次數須依序為每次 ≤ 每日 ≤ 每月 ≤ 活動期間。"}</p>}
         <button type="button" disabled={!valid} className="min-h-11 rounded-lg bg-[#81152f] px-4 py-2 font-semibold text-white disabled:opacity-50"
           onClick={()=>void run("save")}>儲存資格設定</button>
-        {draft.topUpTiers&&<section className={card}>
-          <h3 className={heading}>儲值福袋發布核准</h3>
-          <p>請先儲存級距並發布活動展示與條款。核准使用雲端已儲存版本。</p>
-          {approvalVersion&&<>
-            <p>資格版本 {approvalVersion.version} · 核准後販售仍關閉。</p>
-            <p className="whitespace-pre-wrap">{approvalVersion.rules}</p>
-            <ul className="space-y-2">{approvalVersion.tiers.map(tier=><li key={tier.name+":"+tier.minimum}>
-              <p>{tier.name} · {tier.productName} · NT$ {tier.price.toLocaleString("zh-TW")} · 儲值 {tier.minimum===tier.maximum?tier.minimum:tier.minimum+"–"+(tier.maximum??"無上限")}</p>
-              <p>每筆一袋 · 每位會員 {tier.perMember===null?"不限":tier.perMember+" 袋"}</p>
-              {tier.poolId&&approvalVersion.statistics?.[tier.poolId]&&<p>
-                已付款 {approvalVersion.statistics[tier.poolId].paid} 袋・已抽 {approvalVersion.statistics[tier.poolId].drawn} 袋・已入帳 {approvalVersion.statistics[tier.poolId].settled} 筆
-              </p>}
-              <ul>{tier.pool.map((prize,index)=><li key={index}>{prize.name} · 實付 {100-prize.policy.amount}% · 剩餘庫存 {tier.poolId?approvalVersion.statistics?.[tier.poolId]?.prizes[index]?.remaining??prize.stock:prize.stock} · 權重 {prize.weight}</li>)}</ul>
-            </li>)}</ul>
-          </>}
-          <button type="button" className={field+" sm:w-auto"} disabled={busy} onClick={()=>void reviewTopUp()}>
-            {approvalVersion?"確認核准版本":"核對發布版本"}
-          </button>
-        </section>}
       </fieldset>}
     {notice&&<p role="status" className="break-words rounded-lg bg-[#f4e5e9] p-3">{notice}</p>}
   </section>;

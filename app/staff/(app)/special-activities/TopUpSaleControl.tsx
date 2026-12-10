@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from "react";
 
-type Sale = {version:number;enabled:boolean;revision:string|null;reason:string|null};
+type Sale = {version:number;enabled:boolean;revision:string|null;reason:string|null;blocker?:string};
 
-export default function TopUpSaleControl({activity,onChanged}:{activity:string;onChanged:()=>Promise<void>}) {
+export default function TopUpSaleControl({activity,onChanged,onResolve}:{activity:string;onChanged:()=>Promise<void>;onResolve:(blocker:string)=>void}) {
  const [sale,setSale]=useState<Sale|null>(null);
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState("");
@@ -45,7 +45,12 @@ export default function TopUpSaleControl({activity,onChanged}:{activity:string;o
  }
  return <div className="space-y-2">
    <p>正式販售：{sale?.enabled?"已開放":sale?"關閉":"讀取中"}</p>
-   {sale?.reason&&<p>{sale.reason}</p>}
+   {sale?.reason&&<div className="rounded-xl bg-[#faf0e5] p-3">
+     <p>{sale.reason}</p>
+     <button type="button" className="min-h-11 font-semibold text-[#81152f] underline" onClick={()=>onResolve(sale.blocker ?? "")}>
+       {sale.blocker === "approval" ? "前往核對發布版本" : sale.blocker === "display" ? "前往發布操作" : "查看活動設定"}
+     </button>
+   </div>}
    {sale?.revision&&<button type="button" className="rounded-lg border px-3 py-2 disabled:opacity-40"
      disabled={busy||(!sale.enabled&&Boolean(sale.reason))} onClick={()=>void change()}>
      {sale.enabled?"停止販售":"開啟正式販售"}
