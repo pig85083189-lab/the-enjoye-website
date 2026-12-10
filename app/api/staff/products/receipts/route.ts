@@ -149,6 +149,38 @@ export async function POST(request: Request) {
   const scope = await authorize(body.organizationId);
   if (scope instanceof Response) return scope;
   const { db, organization, staff } = scope;
+  if (body.action === "prepareOilBag" || body.action === "confirmOilBag" || body.action === "quoteOilCart" || body.action === "settleOilCart") {
+    if (!isId(body.customerId) || typeof body.locationId !== "string" || body.locationId.length > 100
+      || !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) {
+      return reject("請核對會員、分店及購物車", 400);
+    }
+    if (staff.role !== "OWNER" && !staff.locationIds.includes(body.locationId)) return reject("沒有此分店的結帳權限", 403);
+    const location = await db.from("locations").select("id").eq("organization_id", organization)
+      .eq("app_id", body.locationId).eq("is_active", true).maybeSingle();
+    if (location.error || !location.data) return reject("無法確認正式分店", 409);
+    const common = { p_org: organization, p_member: body.customerId, p_items: body.items };
+    if (body.action === "quoteOilCart") {
+      if (!isId(body.awardId)) return reject("請核對中獎權益", 400);
+      const quote = await db.rpc("special_activity_oil_cart_quote", { ...common, p_award: body.awardId });
+      return quote.error ? reject("無法試算精油優惠，請核對原交易", 409) : reply(quote.data);
+    }
+    if (!isId(body.requestId) || typeof body.method !== "string" || !methods.has(body.method)) return reject("請核對付款編號及方式", 400);
+    const payment = { ...common, p_location: location.data.id, p_actor: staff.userId, p_request: body.requestId, p_method: body.method };
+    if (body.action === "settleOilCart") {
+      const received = body.amountMinor;
+      if (!isId(body.awardId) || body.paymentConfirmed !== true || typeof received !== "number"
+        || !Number.isSafeInteger(received) || received < 0 || received > 100000000) return reject("請確認商品實收金額", 400);
+      const settlement = await db.rpc("special_activity_settle_oil_cart", { ...payment, p_award: body.awardId, p_received: received });
+      return settlement.error ? reject("商品款項待核對，請以原交易編號續辦", 409) : reply({ transactionId: settlement.data });
+    }
+    const confirm = body.action === "confirmOilBag";
+    if (!isId(body.activityId) || (confirm && (body.paymentConfirmed !== true || body.amountMinor !== 500))) {
+      return reject("請核對活動及 NT$500 福袋實收金額", 400);
+    }
+    const bag = await db.rpc("special_activity_oil_cart_bag_payment", { ...payment, p_activity: body.activityId, p_confirm: confirm });
+    return bag.error ? reject("福袋交易待核對，請保留原交易編號", 409) : reply(bag.data);
+  }
+
   const isAwardQuote = body.action === "quoteAwards";
   const amount = isAwardQuote ? 0 : body.amountMinor;
   if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0 || amount > 100000000) {

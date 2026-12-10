@@ -93,7 +93,7 @@ export default function AwardPoolEditor({ activity, pool, onChange, locked }: {
                   const {topUpOnly: _topUp,oilPurchaseLimit: _oil,...remaining}=policy;
                   const revised = use==="topup"
                     ? {...remaining,topUpOnly:true as const,items:[],uses:1,minimum:0,stackable:false,addons:false,expiry:"never" as const}
-                    : use==="oil" ? {...remaining,oilPurchaseLimit:1,items:policy.items.filter(item=>item.kind==="product"),addons:false}
+                    : use==="oil" ? {...remaining,oilPurchaseLimit:null,uses:1,stackable:false,items:policy.items.filter(item=>item.kind==="product"),addons:false}
                     : remaining;
                   update(index,{...prize,policy:revised});
                 }}><option value="">一般優惠</option><option value="topup">儲值福袋折扣</option><option value="oil">精油福袋折扣</option></select>

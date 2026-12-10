@@ -620,6 +620,58 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("runs staffed and automatic participation
    expect(await (await post("/retail",paidBagPayload)).json()).toEqual(originalPaid);
    expect(await q(finance,`select count(*)::int value from special_activity_oil_bag_units u
      join special_activity_oil_bag_sales s using(organization_id,request_id) where s.receipt_id=$1`,[originalPaid.transactionId])).toBe(1);
+   for (const path of ["20261210153000_oil_bag_cart_discount.sql", "20261210154000_oil_bag_payment_phases.sql"]) {
+     await finance.query(await readFile("supabase/migrations/" + path, "utf8"));
+   }
+   const [cartEvent, cartBag, otherOil, otherProduct, bagRequest, cartRequest] = Array.from({length:6}, randomUUID);
+   for (const [id, price, category] of [[cartBag,500,"福袋"],[otherOil,400,"精油"],[otherProduct,300,"保養"]]) {
+     await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory,category) values($1,$2,$3,$4,'TWD',true,false,$3)",[id,org,category,price]);
+   }
+   const cartPool = [["幸福獎",20],["暖心獎",25],["豐盛獎",30],["金喜大獎",40]].map(([name,amount]) => ({
+     name,stock:1,weight:1,policy:{...oilPolicy,amount},
+   }));
+   const published = { rules:"隔離活動條款", prizePool:cartPool };
+   await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft,published_design) values($1,$2,'隔離整筆精油折扣','published',$3,$3)",[cartEvent,org,published]);
+   await finance.query("insert into special_activity_qualification_versions(activity_id,version,created_by,configuration) values($1,1,'manager',$2)",[cartEvent,{
+     runtimeVersion:2,validDays:30,checkoutActive:false,oilBag:{productId:cartBag,eligibleProducts:[oilProduct,otherOil]},
+   }]);
+   expect(await q(finance,`select special_activity_approve_oil_cart($1,$2,1,(select updated_at from special_activity_designs where id=$2),'staff-fixture') value`,[org,cartEvent])).toBe(true);
+   await finance.query("insert into special_activity_free_bag_releases values($1,1,$2,'oil',true)",[cartEvent,org]);
+   const cartItems = JSON.stringify([{productId:oilProduct,quantity:2},{productId:otherOil,quantity:3},{productId:otherProduct,quantity:2}]);
+   const checkoutBody = {organizationId:"org-the-enjoye",locationId:"test-branch",customerId:member,
+     activityId:cartEvent,requestId:bagRequest,method:"CASH",items:JSON.parse(cartItems)};
+   const confirmBody = {...checkoutBody,action:"confirmOilBag",paymentConfirmed:true,amountMinor:500};
+   expect((await post("/retail",confirmBody)).status).toBe(409);
+   const pending = await post("/retail",{...checkoutBody,action:"prepareOilBag"});
+   expect(pending.status,await pending.clone().text()).toBe(200);
+   expect(await pending.json()).toMatchObject({state:"pending",due:500});
+   expect(await q(finance,"select count(*)::int value from special_activity_oil_bag_units where request_id=$1",[bagRequest])).toBe(0);
+   await finance.query("update special_activity_free_bag_releases set enabled=false where activity_id=$1",[cartEvent]);
+   expect((await post("/retail",{...checkoutBody,requestId:randomUUID(),action:"prepareOilBag"})).status).toBe(409);
+   const confirmedBag = await post("/retail",confirmBody);
+   expect(confirmedBag.status,await confirmedBag.clone().text()).toBe(200);
+   const bagPaid = await confirmedBag.json();
+   expect(bagPaid).toMatchObject({state:"paid",bagPaid:500});
+   expect(await (await post("/retail",confirmBody)).json()).toEqual(bagPaid);
+   const readRights = () => q(finance,"select special_activity_free_bag_member_rights($1,$2,$3) value",[org,cartEvent,member]);
+   expect(await readRights()).toMatchObject({remaining:1,nextUnitId:bagPaid.unitId});
+   const drawBag = (conn:unknown) => q(conn,"select special_activity_free_bag_member_draw($1,$2,$3,$4) value",[org,cartEvent,member,bagPaid.unitId]);
+   const [drawn,replayedDraw] = await Promise.all([drawBag(finance),drawBag(second)]);
+   expect(replayedDraw).toEqual(drawn);
+   const cartBody = {...checkoutBody,requestId:cartRequest,awardId:bagPaid.unitId};
+   const quoted = await post("/retail",{...cartBody,action:"quoteOilCart"});
+   expect(quoted.status,await quoted.clone().text()).toBe(200);
+   const oilCartQuote = await quoted.json();
+   const awardRate = 100-Number(cartPool.find(p => p.name===drawn.prize)?.policy.amount);
+   expect(oilCartQuote).toMatchObject({rate:awardRate,eligibleSubtotal:3200,otherSubtotal:600,bagPaid:500,due:32*awardRate+600});
+   const closeCart = (amountMinor:number) => post("/retail",{...cartBody,action:"settleOilCart",paymentConfirmed:true,amountMinor});
+   expect((await closeCart(oilCartQuote.due+1)).status).toBe(409);
+   expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1",[bagPaid.unitId])).toBe(0);
+   const closed = await closeCart(oilCartQuote.due);
+   expect(closed.status,await closed.clone().text()).toBe(200);
+   expect(await (await closeCart(oilCartQuote.due)).json()).toEqual(await closed.json());
+   expect(await q(finance,"select count(*)::int value from special_activity_award_uses where draw_id=$1",[bagPaid.unitId])).toBe(1);
+   expect(await readRights()).toMatchObject({remaining:0,records:[{id:bagPaid.unitId,used:1}]});
    const [staffCourseEvent,staffCourseSku,staffCourseReceipt]=Array.from({length:3},randomUUID);
    await finance.query("insert into products(id,organization_id,name,price_minor,currency,is_active,tracks_inventory) values($1,$2,'隔離課程福袋',500,'TWD',true,false)",[staffCourseSku,org]);
    await finance.query("insert into special_activity_designs(id,organization_id,title,status,draft,published_design) values($1,$2,'隔離新課程活動','published',$3,'{}')",
