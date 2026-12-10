@@ -9,6 +9,7 @@ type Item = { productId: string; quantity: number };
 type Quote = { rate: number; eligibleSubtotal: number; otherSubtotal: number; savings: number; bagPaid: number; due: number };
 type Order = {
   requestId: string; activityId: string; unitId: string | null; items: Item[]; method: string;
+  refunds?: {id:string; amount:number; target:string; state:string; completedAt:string|null}[];
   state: string; bagReceiptNumber: string | null; productReceiptNumber: string | null;
   productRequestId: string | null; productMethod: string | null; quote: Quote | null; prize: string | null;
 };
@@ -34,6 +35,10 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,on
   const [estimate,setEstimate]=useState<{id:string;quote:Quote}|null>(null);
   const [confirmed,setConfirmed]=useState(false);
   const [busy,setBusy]=useState(false);
+  const [refundAmount,setRefundAmount]=useState("");
+  const [refundReason,setRefundReason]=useState("ordinary");
+  const [refundTarget,setRefundTarget]=useState("bag");
+  const [refundNote,setRefundNote]=useState("");
   const [error,setError]=useState("");
   const running=useRef(false);
   const pendingBag=useRef<{requestId:string;activityId:string;method:string;items:Item[]}|null>(null);
@@ -192,6 +197,29 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,on
         {order.state==="bag_pending"?"確認已收福袋款 NT$500":"確認已收商品款並核銷"}
       </Button>
     </div>}
+    {order?.bagReceiptNumber && <details className="space-y-2">
+      <summary>退款申請與紀錄</summary>
+      {order.refunds?.map(refund=><p key={refund.id}>
+        {({pending:"待主管審查",approved:"已核准・待退款",rejected:"不核准",completed:"已退款",exception:"退款異常"} as Record<string,string>)[refund.state]}
+        {" · "}{formatTwd(refund.amount)} · {refund.id}
+      </p>)}
+      {!order.refunds?.some(refund=>["pending","approved","exception"].includes(refund.state)) && order.state!=="product_pending" && <>
+        <label className="block">原收款<select className={field} value={refundTarget} onChange={e=>setRefundTarget(e.target.value)}>
+          <option value="bag">福袋收款</option>{order.productReceiptNumber && <option value="product">商品收款</option>}
+        </select></label>
+        <label className="block">申請原因<select className={field} value={refundReason} onChange={e=>setRefundReason(e.target.value)}>
+          <option value="ordinary">一般申請</option><option value="operator_error">操作錯誤</option><option value="legal_exception">依法應退款</option>
+        </select></label>
+        <label className="block">申請退款金額<input className={field} type="number" min={1} step={1} value={refundAmount} onChange={e=>setRefundAmount(e.target.value)}/></label>
+        <label className="block">交易及付款核對說明<textarea className={field} maxLength={500} value={refundNote} onChange={e=>setRefundNote(e.target.value)}/></label>
+        <Button type="button" disabled={busy||!Number.isSafeInteger(Number(refundAmount))||Number(refundAmount)<=0||!refundNote.trim()} onClick={()=>void run(async()=>{
+          await call("oilRefund",{refundAction:"request",bagRequestId:order.requestId,target:refundTarget,
+            reason:refundReason,amountMinor:Number(refundAmount),note:refundNote});
+          setRefundNote("");setRefundAmount("");
+          await readOrders();
+        })}>送主管審查</Button>
+      </>}
+    </details>}
     {error && <p role="alert" className="text-[#74243a]">{error}</p>}
   </section>;
 }

@@ -153,7 +153,7 @@ export async function POST(request: Request) {
   const scope = await authorize(body.organizationId);
   if (scope instanceof Response) return scope;
   const { db, organization, staff } = scope;
-  if (["oilCartOrders","prepareOilBag","confirmOilBag","quoteOilCart","prepareOilCart","settleOilCart"].includes(String(body.action))) {
+  if (["oilRefund","oilCartOrders","prepareOilBag","confirmOilBag","quoteOilCart","prepareOilCart","settleOilCart"].includes(String(body.action))) {
     if (!isId(body.customerId) || typeof body.locationId !== "string" || body.locationId.length > 100) {
       return reject("請核對會員、分店及購物車", 400);
     }
@@ -161,8 +161,26 @@ export async function POST(request: Request) {
     const location = await db.from("locations").select("id").eq("organization_id", organization)
       .eq("app_id", body.locationId).eq("is_active", true).maybeSingle();
     if (location.error || !location.data) return reject("無法確認正式分店", 409);
+    if (body.action === "oilRefund") {
+      const action = typeof body.refundAction === "string" ? body.refundAction : "";
+      if (!["request","approve","reject","complete","exception"].includes(action)) return reject("退款操作無效",400);
+      if (action!=="request" && !["OWNER","MANAGER"].includes(staff.role)) return reject("沒有主管退款權限",403);
+      if (!isId(body.bagRequestId) || (action!=="request" && !isId(body.refundId))
+        || typeof body.note!=="string" || !body.note.trim() || body.note.length>500) return reject("請核對退款交易及說明",400);
+      const amount = body.amountMinor;
+      if ((action==="request" || action==="complete") && (typeof amount!=="number" || !Number.isSafeInteger(amount) || amount<=0))
+        return reject("請核對退款金額",400);
+      const result = await db.rpc("special_activity_oil_refund_action",{
+        p_org:organization,p_location:location.data.id,p_member:body.customerId,p_bag:body.bagRequestId,
+        p_actor:staff.userId,p_action:action,p_refund:action==="request"?null:body.refundId,
+        p_target:typeof body.target==="string"?body.target:null,p_amount:typeof amount==="number"?amount:null,
+        p_reason:typeof body.reason==="string"?body.reason:null,p_note:body.note,
+        p_method:typeof body.method==="string"?body.method:null,p_evidence:typeof body.evidence==="string"?body.evidence:null,
+      });
+      return result.error ? reject("退款狀態未更新，請核對原交易、實收金額與審查狀態",409) : reply(result.data);
+    }
     if (body.action === "oilCartOrders") {
-      const result = await db.rpc("special_activity_oil_cart_orders", {p_org:organization,p_member:body.customerId,p_location:location.data.id});
+      const result = await db.rpc("special_activity_oil_refund_orders", {p_org:organization,p_member:body.customerId,p_location:location.data.id});
       return result.error ? reject("暫時無法查詢原交易", 503) : reply({orders:result.data});
     }
     if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) return reject("請核對購物車",400);
