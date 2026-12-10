@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { NextRequest } from "next/server";
 import { expect, it, vi } from "vitest";
+import * as analysis from "../../member-daily-card-analysis/route";
 import * as introduction from "./route";
 import * as designs from "../route";
 import * as media from "../../course-cms/media/route";
@@ -95,6 +96,7 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("isolates publication, verifies managed i
       const response = req.url?.startsWith("/media") ? await media.POST(request)
         : req.url?.startsWith("/designs") ? await (request.method === "PATCH" ? designs.PATCH(request)
           : request.method === "POST" ? designs.POST(request) : designs.GET())
+        : req.url?.startsWith("/analysis") ? await (request.method === "POST" ? analysis.POST(request) : analysis.GET(request))
         : await (request.method === "POST" ? introduction.POST(request) : introduction.GET(request));
       res.writeHead(response.status, { "content-type": "application/json" });
       res.end(await response.text());
@@ -127,6 +129,29 @@ it.skipIf(!process.env.TEST_PG_DRIVER)("isolates publication, verifies managed i
       await finance.query("insert into organizations(id,name,app_id) values($1,'other','other')", [otherOrg]);
       await finance.query("insert into special_activity_designs(id,organization_id,title,status,published_design) values($1,$3,'other','published','{}'),($2,$4,'another','draft',null)",
         [otherActivity,ownActivity,otherOrg,org]);
+      await finance.query(await readFile("supabase/member_campaign_popups.review.sql", "utf8"));
+      await finance.query(await readFile("supabase/member_daily_wellness.review.sql", "utf8"));
+      await finance.query(await readFile("supabase/migrations/20261210123000_member_analysis_and_campaign_button.sql", "utf8"));
+      const card = { id: "fixture-card", name: "測試心靈卡", detail: "今日提醒\n\n第二段", enabled: true };
+      await finance.query("insert into member_daily_card_settings(organization_id,cards) values ($1,$2)", [org, JSON.stringify([card])]);
+      const analysisUrl = origin + "/analysis?organizationId=org-the-enjoye&card=fixture-card";
+      const writeAnalysis = (payload: object) => fetch(analysisUrl, {
+        method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(payload),
+      });
+      expect((await read(await fetch(analysisUrl))).entry).toBeNull();
+      await read(await fetch(analysisUrl.replace("fixture-card", "missing-card")), 404);
+      const analysisDraft = (await read(await writeAnalysis({ action: "save", revision: null, title: card.name,
+        html: '<section style="display:grid;color:#81152f"><h1>今日心靈訊息</h1><p>第二段</p><script>bad()</script></section>' }))).entry;
+      expect(analysisDraft.published_at).toBeNull();
+      expect(analysisDraft.draft_html).toContain("display:grid");
+      expect(analysisDraft.draft_html).not.toContain("script");
+      await read(await writeAnalysis({ action: "publish", revision: randomUUID() }), 409);
+      await read(await writeAnalysis({ action: "publish", revision: analysisDraft.revision }));
+      const revised = (await read(await writeAnalysis({ action: "save", revision: analysisDraft.revision,
+        title: card.name, html: "<p>尚未發布的下一版</p>" }))).entry;
+      expect(revised.published_draft_revision).toBe(analysisDraft.revision);
+      expect((await finance.query("select published_html from member_daily_card_analysis")).rows[0].published_html).toBe(analysisDraft.draft_html);
+      expect((await finance.query("select cards from member_daily_card_settings")).rows[0].cards).toEqual([card]);
       const releaseBefore = (await finance.query("select * from course_bag_release_versions")).rows;
       const designBefore = (await finance.query("select * from special_activity_designs where id=$1",[activity])).rows;
       const prizeBefore = (await finance.query("select * from special_activity_prize_inventory")).rows;

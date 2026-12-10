@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 
 import IntroductionFrame, { introductionDocument } from "@/components/special-activities/IntroductionFrame";
 
+import { looksLikeHtml, plainTextIntroduction } from "@/lib/special-activities/introduction-plain-text";
+
 type Entry = {
   revision: string;
   draft_title: string;
@@ -43,8 +45,15 @@ function imageTemplate(html: string) {
   return template;
 }
 
-export default function ActivityIntroductionEditor({ activityId }: { activityId: string }) {
-  const endpoint = "/api/staff/special-activities/introduction?activity=" + encodeURIComponent(activityId);
+type Source = { activityId: string } | { cardId: string; organizationId: string; cardName: string; legacyText: string };
+
+export default function ActivityIntroductionEditor(props: Source) {
+  const card = "cardId" in props ? props : null;
+  const label = card ? "心靈分析" : "活動介紹";
+  const endpoint = "activityId" in props ? "/api/staff/special-activities/introduction?activity=" + encodeURIComponent(props.activityId)
+    : "/api/staff/member-daily-card-analysis?" + new URLSearchParams({ card: props.cardId, organizationId: props.organizationId });
+  const initialTitle = card?.cardName ?? "";
+  const initialHtml = card ? plainTextIntroduction(card.legacyText) : "";
   const [entry, setEntry] = useState<Entry | null>(null);
   const [title, setTitle] = useState("");
   const [html, setHtml] = useState("");
@@ -69,14 +78,14 @@ export default function ActivityIntroductionEditor({ activityId }: { activityId:
     void json(endpoint, { signal: abort.signal }).then(({ entry: stored }) => {
       if (abort.signal.aborted) return;
       setEntry(stored);
-      setTitle(stored?.draft_title ?? "");
-      setHtml(stored?.draft_html ?? "");
+      setTitle(stored?.draft_title ?? initialTitle);
+      setHtml(stored?.draft_html ?? initialHtml);
       setLoaded(true);
     }).catch(failure => {
       if (!abort.signal.aborted) setError(String(failure.message ?? failure));
     }).finally(() => { if (!abort.signal.aborted) setBusy(false); });
     return () => abort.abort();
-  }, [endpoint]);
+  }, [endpoint, initialTitle, initialHtml]);
 
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -100,7 +109,7 @@ export default function ActivityIntroductionEditor({ activityId }: { activityId:
     if (next === "html") { setMode(next); return; }
     if (isPreview && next !== "visual") { setMode(next); return; }
     await run(async () => {
-      const safe = await post({ action: "preview", html });
+      const safe = await post({ action: "preview", html: card && !looksLikeHtml(html) ? plainTextIntroduction(html) : html });
       setFrame(safe.html);
       selected.current = null;
       setMode(next);
@@ -109,15 +118,15 @@ export default function ActivityIntroductionEditor({ activityId }: { activityId:
 
   async function save(action: "save" | "publish") {
     await run(async () => {
-      const result = await post({ action, revision: entry?.revision ?? null, title, html });
+      const result = await post({ action, revision: entry?.revision ?? null, title, html: card && !looksLikeHtml(html) ? plainTextIntroduction(html) : html });
       setEntry(result.entry);
       setTitle(result.entry.draft_title);
       setHtml(result.entry.draft_html);
       if (action === "save") {
         setMode("html");
-        setNotice("已儲存活動介紹草稿。");
+        setNotice("已儲存" + label + "草稿。");
       } else {
-        setNotice("活動介紹已發布。");
+        setNotice(label + "已發布。");
       }
     });
   }
@@ -185,14 +194,14 @@ export default function ActivityIntroductionEditor({ activityId }: { activityId:
     ["項目符號", "insertUnorderedList"], ["編號清單", "insertOrderedList"],
   ];
 
-  return <section className={panel} aria-label="活動介紹設定">
+  return <section className={panel} aria-label={label + "設定"}>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-xl font-semibold text-[#81152F]">活動介紹設定</h2>
+      <h2 className="text-xl font-semibold text-[#81152F]">{label}設定</h2>
       <span className="rounded-full bg-[#EBDBB8] px-3 py-1 text-sm text-[#81152F]">{loaded ? status : "讀取中"}</span>
     </div>
     {entry?.published_at && <p className="text-sm">上次發布 {new Date(entry.published_at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</p>}
     {loaded && <fieldset disabled={busy} className="min-w-0 space-y-3">
-      <label className="block text-sm">介紹區塊標題
+      <label className="block text-sm">{card ? "心靈分析標題（後台用）" : "介紹區塊標題"}
         <input className={field} value={title} maxLength={120} onChange={event => setTitle(event.target.value)} />
       </label>
       <div className="flex flex-wrap gap-2">
@@ -231,7 +240,16 @@ export default function ActivityIntroductionEditor({ activityId }: { activityId:
       </details>}
       {mode === "html" && <label className="block text-sm">文章 HTML
         <textarea ref={source} className={field + " font-mono"} rows={12} spellCheck={false}
-          value={html} maxLength={150000} onChange={event => setHtml(event.target.value)} />
+          value={html} maxLength={150000} onChange={event => setHtml(event.target.value)} onPaste={event => {
+            if (!card) return;
+            const text = event.clipboardData.getData("text/plain");
+            if (!text.trim() || looksLikeHtml(text)) return;
+            const input = event.currentTarget;
+            const next = html.slice(0, input.selectionStart) + plainTextIntroduction(text) + html.slice(input.selectionEnd);
+            event.preventDefault();
+            if (next.length <= 150000) setHtml(next);
+            else setError("HTML 過長。");
+          }} />
       </label>}
       {mode === "visual" && <>
         <div className="flex flex-wrap items-center gap-2">
@@ -248,7 +266,7 @@ export default function ActivityIntroductionEditor({ activityId }: { activityId:
             if (address && /^https:\/\//i.test(address)) command("createLink", address);
           }}>插入超連結</button>
         </div>
-        <iframe ref={editor} title="活動介紹視覺化編輯" sandbox="allow-same-origin" className="h-80 w-full rounded-lg border border-[#C9AA70]"
+        <iframe ref={editor} title={label + "視覺化編輯"} sandbox="allow-same-origin" className="h-80 w-full rounded-lg border border-[#C9AA70]"
           srcDoc={introductionDocument(frame)} onLoad={() => {
             const doc = editor.current?.contentDocument;
             if (!doc) return;
@@ -265,14 +283,14 @@ export default function ActivityIntroductionEditor({ activityId }: { activityId:
       </>}
       {isPreview && <div style={{ maxWidth: mode === "mobile" ? 390 : 760 }}
         className="mx-auto w-full rounded-lg border border-[#C9AA70] bg-white p-2">
-        <h3 className="p-2 font-semibold text-[#81152F]">{title || "活動介紹"}</h3>
-        <IntroductionFrame title={mode === "mobile" ? "活動介紹手機預覽" : "活動介紹桌機預覽"} html={frame} />
+        <h3 className="p-2 font-semibold text-[#81152F]">{title || label}</h3>
+        <IntroductionFrame title={mode === "mobile" ? label + "手機預覽" : label + "桌機預覽"} html={frame} />
       </div>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={button} disabled={!dirty} onClick={() => void save("save")}>儲存介紹草稿</button>
+        <button type="button" className={button} disabled={!dirty} onClick={() => void save("save")}>{card ? "儲存心靈分析草稿" : "儲存介紹草稿"}</button>
         <button type="button" className={primary} disabled={!entry || dirty || !entry.draft_title || !entry.draft_html ||
-          entry.published_draft_revision === entry.revision} onClick={() => void save("publish")}>發布活動介紹</button>
-        {dirty && <p className="self-center text-sm">請先儲存變更，再發布介紹。</p>}
+          entry.published_draft_revision === entry.revision} onClick={() => void save("publish")}>{card ? "發布心靈分析" : "發布活動介紹"}</button>
+        {dirty && <p className="self-center text-sm">請先儲存變更，再發布{card ? "心靈分析" : "介紹"}。</p>}
       </div>
     </fieldset>}
     {busy && <p role="status">處理中…</p>}

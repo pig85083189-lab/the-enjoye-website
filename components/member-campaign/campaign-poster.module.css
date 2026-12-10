@@ -1,0 +1,40 @@
+.dialog {
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(92vw, 520px);
+  max-height: 94vh;
+  max-height: 94dvh;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  overflow: auto;
+  background: transparent;
+}
+.dialog[data-preview="mobile"] { max-width: min(92vw, 358px); }
+.dialog::backdrop { background: rgba(39, 25, 29, .66); }
+.card { position: relative; overflow: hidden; border-radius: 18px; background: #70243c; }
+.imageLink { display: block; }
+.image {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(92vw, 520px);
+  max-height: calc(94vh - 100px);
+  max-height: calc(94dvh - 100px);
+  object-fit: contain;
+  margin: 0;
+}
+.dialog[data-preview="mobile"] .image { max-width: min(92vw, 358px); }
+.close {
+  position: absolute; z-index: 1; top: 8px; right: 8px; display: grid; place-items: center;
+  width: 44px; height: 44px; border: 0; border-radius: 50%; padding: 0;
+  background: rgba(37, 19, 25, .75); color: #fff; font: 28px/1 system-ui, sans-serif; cursor: pointer;
+}
+.cta {
+  display: flex; align-items: center; justify-content: center; min-height: 48px; padding: 8px 12px;
+  color: #fff; background: #70243c; text-align: center; font: 600 .875rem/1.3 system-ui, sans-serif; text-decoration: none;
+}
+.dismiss { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; color: white; font-size: .8125rem; cursor: pointer; }
+.dismiss input { width: 14px; height: 14px; margin: 0; accent-color: #70243c; }
+.close:focus-visible, .cta:focus-visible, .imageLink:focus-visible, .dismiss input:focus-visible { outline: 2px solid #f9ddb9; outline-offset: -2px; }
+.fallback { margin: 0; padding: 60px 28px 32px; color: #684c43; background: #fcf3ea; text-align: center; }
