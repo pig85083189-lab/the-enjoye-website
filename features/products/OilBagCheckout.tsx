@@ -10,7 +10,7 @@ type Quote = { rate: number; eligibleSubtotal: number; otherSubtotal: number; sa
 type Order = {
   requestId: string; activityId: string; unitId: string | null; items: Item[]; method: string;
   refunds?: {id:string; amount:number; target:string; state:string; completedAt:string|null}[];
-  policy?: {amount:number;uses:number;items:{name:string}[]} | null;
+  policy?: {amount:number;uses:number;items:{id?:string;name:string}[]} | null;
   awardExpiresAt?: string | null;
   state: string; bagReceiptNumber: string | null; productReceiptNumber: string | null;
   productRequestId: string | null; productMethod: string | null; quote: Quote | null; prize: string | null;
@@ -34,6 +34,8 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
   const [method,setMethod]=useState("CASH");
   const [productId,setProductId]=useState("");
   const [cart,setCart]=useState<Record<string,number>>({});
+  const [edited,setEdited]=useState<Record<string,number>>({});
+  const [search,setSearch]=useState("");
   const [estimate,setEstimate]=useState<{id:string;quote:Quote}|null>(null);
   const [confirmed,setConfirmed]=useState(false);
   const [busy,setBusy]=useState(false);
@@ -52,7 +54,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
   const offerCount=orders?.filter(row=>row.state==="awaiting_product" && row.prize).length ?? null;
   useEffect(()=>{onOfferCount(offerCount);},[offerCount,onOfferCount]);
   function selectOrder(id:string) {
-    setSelected(id);setEstimate(null);setConfirmed(false);setRefundTarget("bag");
+    setSelected(id);setEdited({});setSearch("");setEstimate(null);setConfirmed(false);setRefundTarget("bag");
     setRefundNote("");setRefundAmount("");setRefundReason("ordinary");
   }
   const quote=order?.quote ?? (estimate?.id===order?.requestId ? estimate?.quote : null);
@@ -120,8 +122,22 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
       setCart({});
     }
   }
+  const checkoutItems=Object.entries(edited).map(([productId,quantity])=>({productId,quantity}));
+  const allowedProducts=new Set(order?.policy?.items?.map(item=>item.id)??[]);
+  const matchingProducts=products.filter(product=>product.isActive && product.currency==="TWD" &&
+    allowedProducts.has(product.id) && product.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+
+  function editItem(id:string,quantity:number) {
+    setEstimate(null);setConfirmed(false);
+    setEdited(current=>{
+      const next={...current};
+      if(quantity>0)next[id]=Math.min(999,Math.trunc(quantity));
+      else delete next[id];
+      return next;
+    });
+  }
   async function prepareProduct(entry:Order, amount:number) {
-    await call("prepareOilCart",{bagRequestId:entry.requestId,requestId:crypto.randomUUID(),method,items:entry.items,amountMinor:amount});
+    await call("prepareOilCart",{bagRequestId:entry.requestId,requestId:crypto.randomUUID(),method,items:checkoutItems,useEditedCart:true,amountMinor:amount});
     await readOrders();
   }
   async function confirmPayment(entry:Order) {
@@ -215,7 +231,20 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
       
       {order.productReceiptNumber && <p>商品收據 {order.productReceiptNumber}</p>}
     </div>}
-    {!buyMode && order && <ul className="rounded-lg border bg-white p-3">{order.items.map(item=><li className="break-words" key={item.productId}>{products.find(p=>p.id===item.productId)?.name ?? "原交易商品"} × {item.quantity}</li>)}</ul>}
+    {!buyMode && order?.state==="awaiting_product" && <div className="space-y-2 rounded-lg border bg-white p-3">
+      <label className="block">搜尋適用精油<input className={field} value={search} onChange={event=>setSearch(event.target.value)}/></label>
+      {matchingProducts.map(product=><div key={product.id} className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 break-words">{product.name} · {formatTwd(product.priceMinor)}</span>
+        <Button type="button" variant="secondary" disabled={busy||(!edited[product.id]&&checkoutItems.length>=30)} onClick={()=>editItem(product.id,(edited[product.id]??0)+1)}>加入</Button>
+      </div>)}
+      {checkoutItems.map(item=><div key={item.productId} className="flex flex-wrap items-center gap-2">
+        <span>{products.find(product=>product.id===item.productId)?.name}</span>
+        <label>數量 <input type="number" min={1} max={999} disabled={busy} className="w-20 rounded border p-1" value={item.quantity}
+          onChange={event=>editItem(item.productId,Number(event.target.value))}/></label>
+        <Button type="button" variant="secondary" disabled={busy} onClick={()=>editItem(item.productId,0)}>移除</Button>
+      </div>)}
+    </div>}
+    {!buyMode && order && order.state!=="awaiting_product" && <ul className="rounded-lg border bg-white p-3">{order.items.map(item=><li className="break-words" key={item.productId}>{products.find(p=>p.id===item.productId)?.name ?? "原交易商品"} × {item.quantity}</li>)}</ul>}
     {!buyMode && quote && <dl className="grid grid-cols-2 gap-2">
       <dt>指定精油原價</dt><dd>{formatTwd(quote.eligibleSubtotal)}</dd>
       <dt>其他商品原價</dt><dd>{formatTwd(quote.otherSubtotal)}</dd>
@@ -223,9 +252,9 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
       <dt>福袋已收</dt><dd>{formatTwd(quote.bagPaid)}</dd>
       <dt>{order?.state==="completed"?"商品實收":"商品應收"}</dt><dd className="text-2xl font-semibold text-[#74243a]">{formatTwd(quote.due)}</dd>
     </dl>}
-    {!buyMode && order?.state==="awaiting_product" && <Button type="button" disabled={busy} onClick={()=>void run(async()=>{
+    {!buyMode && order?.state==="awaiting_product" && <Button type="button" disabled={busy||!checkoutItems.length} onClick={()=>void run(async()=>{
       if(quote){await prepareProduct(order,quote.due);return;}
-      const current=await call<Quote>("quoteOilCart",{awardId:order.unitId,items:order.items});
+      const current=await call<Quote>("quoteOilCart",{awardId:order.unitId,items:checkoutItems});
       setEstimate({id:order.requestId,quote:current});
     })}>{quote?"建立商品付款":"試算整筆優惠"}</Button>}
     {order && (buyMode ? order.state==="bag_pending" : order.state==="product_pending") && <div className="space-y-2">

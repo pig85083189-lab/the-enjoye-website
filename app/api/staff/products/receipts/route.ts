@@ -251,6 +251,7 @@ export async function POST(request: Request) {
       const settlement = await db.rpc("special_activity_oil_cart_product_payment", {
         p_org: organization, p_location: location.data.id, p_member: body.customerId, p_actor: staff.userId,
         p_request: body.requestId, p_bag_request: body.bagRequestId, p_method: body.method, p_received: received, p_confirm: confirm,
+        ...(body.useEditedCart === true && !confirm ? {p_cart:body.items}:{}),
       });
       return settlement.error ? reject("商品款項待核對，請以原交易編號續辦", 409) : reply(settlement.data);
     }
