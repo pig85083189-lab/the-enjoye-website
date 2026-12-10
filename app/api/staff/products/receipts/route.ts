@@ -52,6 +52,10 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const scope = await authorize(params.get("organizationId"));
   if (scope instanceof Response) return scope;
+  if (params.get("oilCartOptions") === "1") {
+    const result = await scope.db.rpc("special_activity_oil_cart_options",{p_org:scope.organization});
+    return result.error ? reject("暫時無法查詢精油福袋",503) : reply({options:result.data});
+  }
   if (params.get("paidBagOptions")==="1") {
     if (process.env.SPECIAL_ACTIVITY_FREE_BAG_OPERATIONS_ENABLED!=="1") return reply({options:[]});
     const result=await scope.db.rpc("special_activity_paid_bag_staff_options",{p_org:scope.organization});

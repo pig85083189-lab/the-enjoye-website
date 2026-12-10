@@ -4,6 +4,7 @@ import { useRef, useState, useEffect, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { formatTwd } from "@/lib/commerce/money";
+import { OilBagCheckout } from "./OilBagCheckout";
 import type { Product } from "@/lib/products/domain";
 
 const path = "/api/staff/products/receipts";
@@ -364,6 +365,11 @@ export function ProductSalesPanel({
             {pending && !busy ? "用原交易編號重試" : "完成商品結帳"}
           </Button>
         </form>
+        {member.lineStatus === "verified" && locationId && <OilBagCheckout
+          key={organizationId + ":" + locationId + ":" + member.id}
+          organizationId={organizationId} locationId={locationId} customerId={member.id} products={products}
+          onSettled={()=>{onStockChanged();void run(()=>readHistory(member.id,0));}} />}
+
         <section className="space-y-2">
           <h3 className="font-semibold">會員商品購買紀錄</h3>
           <Button type="button" variant="secondary" disabled={busy} onClick={() => void run(() => readHistory(member.id, 0))}>更新紀錄</Button>
