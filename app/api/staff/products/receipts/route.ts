@@ -52,6 +52,13 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const scope = await authorize(params.get("organizationId"));
   if (scope instanceof Response) return scope;
+  if (params.has("oilReleaseActivity")) {
+    if (!["OWNER","MANAGER"].includes(scope.staff.role)) return reject("沒有活動核准權限",403);
+    const activity=params.get("oilReleaseActivity");
+    if (!isId(activity)) return reject("請核對活動",400);
+    const result=await scope.db.rpc("special_activity_oil_release_status",{p_org:scope.organization,p_activity:activity});
+    return result.error ? reject("暫時無法讀取販售狀態",503) : reply({release:result.data});
+  }
   if (params.has("oilRefundActivity")) {
     if (!["OWNER","MANAGER"].includes(scope.staff.role)) return reject("沒有主管退款權限",403);
     const activity=params.get("oilRefundActivity");
@@ -168,6 +175,16 @@ export async function POST(request: Request) {
   const scope = await authorize(body.organizationId);
   if (scope instanceof Response) return scope;
   const { db, organization, staff } = scope;
+  if (body.action==="oilRelease") {
+    if (!["OWNER","MANAGER"].includes(staff.role)) return reject("沒有活動核准權限",403);
+    if (!isId(body.activityId) || typeof body.version!=="number" || !Number.isSafeInteger(body.version) || body.version<1
+      || typeof body.updatedAt!=="string" || !Number.isFinite(Date.parse(body.updatedAt))
+      || !["lock","approve","enable","disable"].includes(String(body.releaseAction))) return reject("請重新讀取正式活動版本",400);
+    const result=await db.rpc("special_activity_oil_release_manage",{
+      p_org:organization,p_activity:body.activityId,p_version:body.version,p_updated:body.updatedAt,p_actor:staff.userId,p_action:body.releaseAction,
+    });
+    return result.error ? reject("活動狀態未更新，請核對發布版本、適用品項、獎池及販售狀態",409) : reply({release:result.data});
+  }
   if (["oilRefund","oilCartOrders","prepareOilBag","confirmOilBag","quoteOilCart","prepareOilCart","settleOilCart"].includes(String(body.action))) {
     if (!isId(body.customerId) || typeof body.locationId !== "string" || body.locationId.length > 100) {
       return reject("請核對會員、分店及購物車", 400);

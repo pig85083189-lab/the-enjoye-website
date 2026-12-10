@@ -123,7 +123,7 @@ begin
   select sum((p->>'stock')::int) into capacity from jsonb_array_elements(snapshot.pool_snapshot) p;
   select (select count(*) from public.special_activity_oil_cart_intents i where i.activity_id=p_activity and i.version=snapshot.version and i.receipt_id is null)+
    (select count(*) from public.special_activity_oil_bag_sales s join public.special_activity_oil_bag_units u using(organization_id,request_id)
-     where s.activity_id=p_activity and s.version=snapshot.version and u.revoked_at is null) into reserved;
+     where s.activity_id=p_activity and s.version=snapshot.version and (u.revoked_at is null or u.prize_slot is not null)) into reserved;
   if reserved>=capacity then raise exception 'oil_cart_sold_out'; end if;
   insert into public.special_activity_oil_cart_intents(organization_id,request_id,location_id,member_id,activity_id,version,cart,method,actor)
    values(p_org,p_request,p_location,p_member,p_activity,snapshot.version,p_items,p_method,p_actor);

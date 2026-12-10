@@ -10,6 +10,7 @@ import CourseBagSaleControl from "./CourseBagSaleControl";
 import TopUpReleaseReview from "./TopUpReleaseReview";
 import TopUpSaleControl from "./TopUpSaleControl";
 import ActivityOperations from "./ActivityOperations";
+import { OilReleaseControl } from "./OilReleaseControl";
 import { OilRefundReview } from "./OilRefundReview";
 import AwardPoolEditor from "./AwardPoolEditor";
 import { awardTypes, type PrizeDraft } from "@/lib/special-activities/award-policy";
@@ -220,6 +221,7 @@ export default function SpecialActivitiesPage(){
 <select aria-label="選擇雲端活動" value={selected} disabled={busy||uploading} onChange={e=>{const id=e.target.value;setSelected(id);const item=activities.find(a=>a.id===id);setD({...initial,...item?.draft});setOpened(-1);}} className="min-h-11 max-w-full rounded-xl border bg-white px-3"><option value="">新活動草稿</option>{activities.filter(a=>a.status!=="archived").map(a=><option key={a.id} value={a.id}>{a.title}</option>)}</select><button disabled={busy||uploading} onClick={()=>void saveCloud()} className="rounded-lg border px-4 py-2">{busy?"儲存中":"儲存雲端草稿"}</button><button id="activity-publish" disabled={busy||uploading} onClick={()=>void setStatus("published")} className="rounded-full bg-[#8d1927] px-4 py-2 text-white disabled:opacity-50">發布活動</button>
    </div>
  </header><nav aria-label="活動管理分頁" className="flex flex-wrap gap-2">{["活動總覽","活動設定","外觀設計","會員紀錄","活動報表"].map(t=><button key={t} type="button" aria-pressed={managementTab===t} onClick={()=>{setManagementTab(t);setPreview(false);}} className={"rounded-xl px-4 py-2 text-sm "+(managementTab===t?"bg-[#886652] text-white":"bg-[#f1e8df]")}>{t}</button>)}</nav>{selected!==courseBagId&&!topUp&&!currentActivity?.qualification_activated_at&&<p className="text-xs">展示模式・尚未啟用資格核發及抽獎</p>}{notice&&<p role="status">{notice}</p>}{managementTab==="活動總覽"&&<div className={panel}><h2 className="text-lg font-semibold text-[#81152f]">活動營運狀態</h2>
+ {canManage && selected && !topUp && <OilReleaseControl key={organization.id+":"+selected} organizationId={organization.id} activity={selected}/>}
  <ol aria-label="發布流程" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
    {[
      ["雲端草稿", currentActivity ? topUp ? `第 ${topUp.version} 版` : "已儲存" : "待儲存"],
