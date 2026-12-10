@@ -105,7 +105,9 @@ begin
   update public.special_activity_oil_refunds set state='completed',completed_by=p_actor,completed_at=clock_timestamp(),
    method=p_method,evidence=btrim(p_evidence) where id=p_refund returning * into entry;
   update public.special_activity_oil_bag_units
-   set review_required=false,revoked_at=coalesce(revoked_at,clock_timestamp()) where id=unit.id;
+   set review_required=drawn_at is not null,
+       revoked_at=case when drawn_at is null then coalesce(revoked_at,clock_timestamp()) else revoked_at end
+   where id=unit.id;
   update public.special_activity_draw_records set review_required=true where id=unit.id;
  end if;
  return jsonb_build_object('id',entry.id,'state',entry.state);
