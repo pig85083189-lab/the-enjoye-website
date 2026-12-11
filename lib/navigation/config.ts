@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Settings,
   ShoppingBag,
+  ShoppingCart,
   Sparkles,
   UserCog,
   Users,
@@ -97,6 +98,17 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     group: "sales",
     status: "ready",
     description: "服務結帳與付款",
+    requiredPermissions: ["checkout.create"],
+    roles: ["OWNER", "MANAGER", "RECEPTIONIST", "STAFF"],
+  },
+  {
+    id: "product-checkout",
+    label: "商品結帳",
+    href: "/staff/product-checkout",
+    icon: ShoppingCart,
+    group: "sales",
+    status: "ready",
+    description: "查詢會員並完成商品結帳",
     requiredPermissions: ["checkout.create"],
     roles: ["OWNER", "MANAGER", "RECEPTIONIST", "STAFF"],
   },
@@ -374,3 +386,4 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
 
 /** Mobile bottom bar — max 4 primary destinations + More is separate hub */
 export const MOBILE_MORE_HREF = "/staff/more";
+

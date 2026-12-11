@@ -51,10 +51,10 @@ async function request<T>(params: Record<string, string>, payload?: object): Pro
 }
 
 export function ProductSalesPanel({
-  organizationId, locationId, products, canRefund, onStockChanged, historyOnly = false,
+  organizationId, locationId, products, canRefund, onStockChanged, historyOnly = false, defaultOpen = false,
 }: {
   organizationId: string; locationId: string; products: readonly Product[];
-  canRefund: boolean; onStockChanged: () => void; historyOnly?: boolean;
+  canRefund: boolean; onStockChanged: () => void; historyOnly?: boolean; defaultOpen?: boolean;
 }) {
   const [tab,setTab]=useState<"general"|"buy"|"offer">("general");
   const [productSearch,setProductSearch]=useState("");
@@ -252,7 +252,7 @@ export function ProductSalesPanel({
   }
 
   return <Card padding="lg" className="space-y-4">
-    <details className="space-y-4">
+    <details className="space-y-4" open={defaultOpen}>
       <summary className="cursor-pointer font-semibold text-text">{historyOnly ? "商品及福袋交易管理" : "商品結帳"}</summary>
       <form onSubmit={search} className="flex flex-wrap items-end gap-2">
         <label className="min-w-40 flex-1 text-sm">會員姓名或手機號碼
@@ -445,4 +445,5 @@ export function ProductSalesPanel({
     </details>
   </Card>;
 }
+
 

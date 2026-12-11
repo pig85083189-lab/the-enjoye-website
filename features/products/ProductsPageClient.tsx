@@ -69,7 +69,7 @@ function selectFromPointer(event: SyntheticEvent<HTMLElement>) {
   event.preventDefault();
 }
 
-export function ProductsPageClient({ historyOnly = false }: { historyOnly?: boolean } = {}) {
+export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }: { historyOnly?: boolean; checkoutOnly?: boolean } = {}) {
   const { organization, currentLocation, locations, membership } = useOrganization();
   const isClient = useIsClient();
   const locationId = currentLocation?.id ?? locations[0]?.id ?? "";
@@ -248,6 +248,35 @@ export function ProductsPageClient({ historyOnly = false }: { historyOnly?: bool
     />;
   }
 
+  if (checkoutOnly) {
+    if (!canCheckout(membership)) return null;
+    if (!currentCatalog) return <p role={catalogError ? "alert" : "status"}>{catalogError || "正在載入商品結帳…"}</p>;
+    return (
+      <div className="min-w-0">
+        <header className="mb-3 flex items-start justify-between gap-4">
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[11px] tracking-[0.18em] text-secondary-text">
+              {PLATFORM_NAME}
+            </p>
+            <h1 className="text-xl font-semibold tracking-tight text-text sm:text-2xl">
+              商品結帳
+            </h1>
+            <p className="text-sm text-secondary-text">
+              查詢會員，選擇商品並完成結帳
+            </p>
+            {contextLabel ? (
+              <p className="text-[12px] text-secondary-text/80">{contextLabel}</p>
+            ) : null}
+          </div>
+        </header>
+        <ProductSalesPanel defaultOpen
+          key={organization.id + ":" + locationId} organizationId={organization.id} locationId={locationId}
+          products={products} canRefund={catalogManager} onStockChanged={() => setReload(value => value + 1)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       data-products-workspace
@@ -283,10 +312,6 @@ export function ProductsPageClient({ historyOnly = false }: { historyOnly?: bool
         ) : null}
       </header>
 
-      {currentCatalog && canCheckout(membership) && <ProductSalesPanel
-        key={organization.id} organizationId={organization.id} locationId={locationId}
-        products={products} canRefund={catalogManager} onStockChanged={() => setReload(value => value + 1)}
-      />}
       <section className="mb-2.5 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <SummaryCard
           label="目錄商品"
@@ -714,3 +739,4 @@ function MobileCard({
     </div>
   );
 }
+
