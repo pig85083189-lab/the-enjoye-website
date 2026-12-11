@@ -1,9 +1,9 @@
 /**
- * 活動遊戲設計（第二步串接，新增功能，不取代舊特殊活動）。
+ * 活動遊戲設計（唯一的活動系統）。
  *
  * 店家先在票券製作器做票，再在這裡設計活動：選玩法、填參加方式，
  * 從票券庫選獎品票並設定機率（權重）與庫存。客人付款後抽獎，
- * 抽中的票發到會員票券包。結帳核銷是下一步，這裡不碰結帳金額。
+ * 抽中的票發到會員票券包，結帳時在票券結帳核銷使用。
  */
 export type TicketGameType = "buy_bag_draw" | "wheel" | "scratch" | "direct";
 export type TicketGameStatus = "draft" | "active" | "paused";

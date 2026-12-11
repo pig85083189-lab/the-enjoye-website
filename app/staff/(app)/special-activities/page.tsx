@@ -2,17 +2,9 @@
 import ActivityCoverCarousel from "./ActivityCoverCarousel";
 import OverviewCarouselSettings from "./OverviewCarouselSettings";
 import CoverSlidesEditor from "./CoverSlidesEditor";
-import CourseBagAwardDraft from "./CourseBagAwardDraft";
 import PrizePresentationEditor from "./PrizePresentationEditor";
 import { courseWalletActivity } from "@/lib/special-activities/prize-presentation";
 import ActivityIntroductionEditor from "@/features/course-cms/ActivityIntroductionEditor";
-import CourseBagSaleControl from "./CourseBagSaleControl";
-import TopUpReleaseReview from "./TopUpReleaseReview";
-import TopUpSaleControl from "./TopUpSaleControl";
-import ActivityOperations from "./ActivityOperations";
-import { OilReleaseControl } from "./OilReleaseControl";
-import { OilRefundReview } from "./OilRefundReview";
-import AwardPoolEditor from "./AwardPoolEditor";
 import { awardTypes, type PrizeDraft } from "@/lib/special-activities/award-policy";
 import { useState, useEffect, useRef } from "react";
 import { ruleKinds, type Rule } from "@/lib/special-activities/qualification";
@@ -49,7 +41,7 @@ export default function SpecialActivitiesPage(){
  const [activities,setActivities]=useState<Activity[]>([]);
  const [selected,setSelected]=useState("");
  const [overview,setOverview]=useState(true);
- const [managementTab,setManagementTab]=useState("活動總覽");
+ const [managementTab,setManagementTab]=useState("外觀設計");
  const [memberQuery,setMemberQuery]=useState("");
  const [memberResults,setMemberResults]=useState<{id:string;name:string;phoneHint:string}[]>([]);
  const [memberCheck,setMemberCheck]=useState("");
@@ -175,34 +167,7 @@ export default function SpecialActivitiesPage(){
   <button type="button" className="ml-2 rounded-lg border px-3 py-2" disabled={busy} onClick={()=>setActivation(null)}>返回</button>
  </section>;
 
- if(overview)return <section className="mx-auto max-w-6xl space-y-5 text-[#654537]"><header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-semibold">特殊活動管理</h1><p className="text-sm text-[#937e70]">輕鬆建立與管理會員專屬活動</p></div><button className="rounded-xl bg-[#886652] px-4 py-3 text-white" onClick={()=>{setSelected("");setD({...initial});setManagementTab("活動設定");setOverview(false);}}>＋ 新增活動</button></header>{activationSummary}<OverviewCarouselSettings activities={activities}/><div className="grid grid-cols-3 gap-2 sm:gap-4">{[["活動總數",activities.filter(a=>a.status!=="archived").length],["展示已發布",activities.filter(a=>a.status==="published").length],["草稿",activities.filter(a=>a.status==="draft").length]].map(([label,n])=><div key={label} className="min-w-0 rounded-xl border border-[#e7dcd2] bg-white p-3 sm:p-4"><p className="text-xs sm:text-sm">{label}</p><p className="mt-1 text-2xl font-semibold">{n}</p></div>)}</div>{notice&&<p role="status">{notice}</p>}<h2 className="font-semibold">我的活動</h2>{activities.length===0&&<p className={panel}>尚無雲端活動，請建立新活動。</p>}<div className="grid gap-4 md:grid-cols-2">{activities.map(a=><article key={a.id} className="min-w-0 space-y-4 rounded-2xl border border-[#e7dcd2] bg-white p-4"><div className="flex items-start gap-3"><div className="flex h-20 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#f1e3d5]">{a.draft.cover?<img src={mediaUrl(a.draft.cover)} alt="" className="h-full w-full object-cover"/>:<Gift size={30}/>}</div><div className="min-w-0 flex-1"><h3 className="break-words text-lg font-semibold">{a.title}</h3><p className="mt-1 text-sm text-[#937e70]">{a.draft.subtitle}</p>{a.topUp&&<p className="mt-2 text-sm">第 {a.topUp.version} 版 · {a.topUp.approved?"已核准":"待核准"} · {a.topUp.salesEnabled?"販售中":"販售關閉"}</p>}<span className="mt-2 inline-block rounded-full bg-[#f1e8df] px-2 py-1 text-xs">{({draft:"草稿",published:"展示已發布",paused:"已暫停",archived:"已封存"} as Record<string,string>)[a.status]}</span></div></div><button disabled={a.status==="archived"} onClick={()=>{setSelected(a.id);setD({...initial,...a.draft});setOpened(-1);setManagementTab("活動總覽");setOverview(false);}} className="w-full rounded-xl bg-[#886652] px-3 py-3 text-white disabled:opacity-40">管理活動</button><details className="text-sm"><summary className="cursor-pointer text-[#937e70]">更多操作</summary><div className="mt-2 flex flex-wrap gap-2">{a.status==="published"&&a.id!==courseBagId&&!a.topUp&&!a.qualification_activated_at&&<button disabled={busy} className="rounded-lg border px-3 py-2 disabled:opacity-40" onClick={()=>void activatePool(a)}>初始化獎池及正式啟用</button>}<button onClick={()=>{setSelected("");setD({...initial,...a.draft});setOpened(-1);setManagementTab("活動設定");setOverview(false);}} className="rounded-lg border px-3 py-2">複製活動</button></div></details></article>)}</div>{canManage && <details className={panel} onToggle={event=>{if(event.currentTarget.open&&!manualLoaded)void loadManualActivities();}}>
-  <summary className="cursor-pointer font-semibold">進階活動管理</summary>
-  <div className="mt-4 grid min-w-0 gap-3 lg:grid-cols-2">
-    <section className={panel}><h3 className="font-semibold text-[#81152f]">會員抽獎資格查詢</h3>
-    <div className="flex flex-wrap gap-2"><input aria-label="搜尋顧客姓名或電話" className="min-w-0 flex-1 rounded-lg border p-2" placeholder="姓名或電話" value={memberQuery} disabled={memberBusy} onChange={e=>{setMemberQuery(e.target.value);setVerifiedMember(null);setMemberResults([]);setMemberCheck("");}}/><button disabled={memberBusy||memberQuery.trim().length<2} className="rounded-lg border px-3 py-2" onClick={()=>void searchMembers()}>搜尋</button></div>{memberResults.map(m=><div key={m.id} className="flex items-center justify-between gap-2 border-b py-2"><span>{m.name} {m.phoneHint?"（末四碼 "+m.phoneHint+"）":""}</span><button disabled={memberBusy} className="rounded-lg border p-2" onClick={()=>void checkMember(m.id,m.name)}>驗證資格</button></div>)}<p role="status">{memberBusy?"查詢中…":memberCheck}</p>
-    </section>
-    <section className={panel}><h3 className="font-semibold text-[#81152f]">手動贈送抽獎資格</h3>
-      <p>{verifiedMember ? "LINE 身分已驗證 · "+verifiedMember.name : "請先在查詢卡片選擇並驗證會員。"}</p>
-      <label className="block">免費活動<select className="block w-full rounded-lg border p-2" value={grantActivity} disabled={memberBusy} onChange={e=>setGrantActivity(e.target.value)}>
-        <option value="">{manualLoaded&&!manualActivities.length?"目前無可手動贈送的免費活動":"請選擇活動"}</option>
-        {manualActivities.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}
-      </select></label>
-      {manualChoice && <p className="text-sm">每人上限 {manualChoice.activityCap} 次 · 每次最多 {manualChoice.perGrant} 次</p>}
-      <label className="block">核發次數<input type="number" min={1} max={manualChoice?.perGrant??100} step={1} className="block w-full rounded-lg border p-2" value={grantCount} disabled={memberBusy} onChange={e=>setGrantCount(Number(e.target.value))}/></label>
-      <label className="block">核發原因<textarea className="block w-full rounded-lg border p-2" maxLength={500} value={grantReason} disabled={memberBusy} onChange={e=>setGrantReason(e.target.value)}/></label>
-      <button type="button" className="min-h-11 rounded-xl bg-[#81152f] px-4 text-white disabled:opacity-45"
-        disabled={memberBusy||!verifiedMember||!manualChoice||!grantReason.trim()||!Number.isInteger(grantCount)||grantCount<1||grantCount>manualChoice.perGrant}
-        onClick={()=>void grantMember()}>確認贈送</button>
-      {grantMessage && <p role="status">{grantMessage}</p>}
-    </section>
-    <section className={panel}><h3 className="font-semibold text-[#81152f]">資格核發紀錄</h3>
-      <ActivityOperations mode="history" activities={activities}/>
-    </section>
-    <details className={panel}><summary className="cursor-pointer font-semibold text-[#81152f]">開發與測試工具</summary>
-      <p>付費福袋測試只在隔離環境執行。</p>
-    </details>
-  </div>
-</details>}<button className="rounded-lg border px-3 py-2" onClick={()=>setOverview(false)}>返回目前編輯內容</button></section>;
+ if(overview)return <section className="mx-auto max-w-6xl space-y-5 text-[#654537]"><header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-semibold">外觀設計</h1><p className="text-sm text-[#937e70]">選擇活動編輯封面、主題色、素材與手機預覽。票券與活動請用票券製作器與活動遊戲設計區。</p></div></header><OverviewCarouselSettings activities={activities}/><div className="grid grid-cols-3 gap-2 sm:gap-4">{[["活動總數",activities.filter(a=>a.status!=="archived").length],["展示已發布",activities.filter(a=>a.status==="published").length],["草稿",activities.filter(a=>a.status==="draft").length]].map(([label,n])=><div key={label} className="min-w-0 rounded-xl border border-[#e7dcd2] bg-white p-3 sm:p-4"><p className="text-xs sm:text-sm">{label}</p><p className="mt-1 text-2xl font-semibold">{n}</p></div>)}</div>{notice&&<p role="status">{notice}</p>}<h2 className="font-semibold">我的活動</h2>{activities.length===0&&<p className={panel}>尚無雲端活動，請建立新活動。</p>}<div className="grid gap-4 md:grid-cols-2">{activities.map(a=><article key={a.id} className="min-w-0 space-y-4 rounded-2xl border border-[#e7dcd2] bg-white p-4"><div className="flex items-start gap-3"><div className="flex h-20 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#f1e3d5]">{a.draft.cover?<img src={mediaUrl(a.draft.cover)} alt="" className="h-full w-full object-cover"/>:<Gift size={30}/>}</div><div className="min-w-0 flex-1"><h3 className="break-words text-lg font-semibold">{a.title}</h3><p className="mt-1 text-sm text-[#937e70]">{a.draft.subtitle}</p><span className="mt-2 inline-block rounded-full bg-[#f1e8df] px-2 py-1 text-xs">{({draft:"草稿",published:"展示已發布",paused:"已暫停",archived:"已封存"} as Record<string,string>)[a.status]}</span></div></div><button disabled={a.status==="archived"} onClick={()=>{setSelected(a.id);setD({...initial,...a.draft});setOpened(-1);setManagementTab("外觀設計");setOverview(false);}} className="w-full rounded-xl bg-[#886652] px-3 py-3 text-white disabled:opacity-40">外觀設計</button></article>)}</div><button className="rounded-lg border px-3 py-2" onClick={()=>setOverview(false)}>返回目前編輯內容</button></section>;
  return <section className="space-y-4 text-[#654537]">
  <header className="space-y-4 rounded-2xl border border-[#e7dcd2] bg-[#fffaf6] p-4">
    <div className="flex flex-wrap items-start justify-between gap-3">
@@ -213,40 +178,19 @@ export default function SpecialActivitiesPage(){
      <details className="text-sm">
        <summary className="cursor-pointer rounded-xl border border-[#e7dcd2] px-3 py-2">更多操作</summary>
        <div className="mt-2 grid gap-1 rounded-xl bg-white p-2">
-<button className="rounded-full border px-4 py-2" onClick={()=>{try{localStorage.setItem("enjoye-special-activity-local-draft-v1",JSON.stringify(d));setNotice("已儲存至此瀏覽器");}catch{setNotice("儲存失敗，請縮小素材");}}}>儲存本機草稿</button><button disabled={busy||uploading} onClick={()=>{setSelected("");setNotice("已建立未儲存的活動副本");}} className="rounded-lg border px-4 py-2">複製目前活動</button><button className="rounded-full border px-4 py-2" onClick={()=>{setManagementTab("外觀設計");setPreview(!preview);}}>{preview?"返回編輯":"手機預覽"}</button>
+<button className="rounded-full border px-4 py-2" onClick={()=>{try{localStorage.setItem("enjoye-special-activity-local-draft-v1",JSON.stringify(d));setNotice("已儲存至此瀏覽器");}catch{setNotice("儲存失敗，請縮小素材");}}}>儲存本機草稿</button><button className="rounded-full border px-4 py-2" onClick={()=>{setManagementTab("外觀設計");setPreview(!preview);}}>{preview?"返回編輯":"手機預覽"}</button>
        </div>
      </details>
    </div>
    <div className="flex flex-wrap gap-2">
 <select aria-label="選擇雲端活動" value={selected} disabled={busy||uploading} onChange={e=>{const id=e.target.value;setSelected(id);const item=activities.find(a=>a.id===id);setD({...initial,...item?.draft});setOpened(-1);}} className="min-h-11 max-w-full rounded-xl border bg-white px-3"><option value="">新活動草稿</option>{activities.filter(a=>a.status!=="archived").map(a=><option key={a.id} value={a.id}>{a.title}</option>)}</select><button disabled={busy||uploading} onClick={()=>void saveCloud()} className="rounded-lg border px-4 py-2">{busy?"儲存中":"儲存雲端草稿"}</button><button id="activity-publish" disabled={busy||uploading} onClick={()=>void setStatus("published")} className="rounded-full bg-[#8d1927] px-4 py-2 text-white disabled:opacity-50">發布活動</button>
    </div>
- </header><nav aria-label="活動管理分頁" className="flex flex-wrap gap-2">{["活動總覽","活動設定","外觀設計","會員紀錄","活動報表"].map(t=><button key={t} type="button" aria-pressed={managementTab===t} onClick={()=>{setManagementTab(t);setPreview(false);}} className={"rounded-xl px-4 py-2 text-sm "+(managementTab===t?"bg-[#886652] text-white":"bg-[#f1e8df]")}>{t}</button>)}</nav>{selected!==courseBagId&&!topUp&&!currentActivity?.qualification_activated_at&&<p className="text-xs">展示模式・尚未啟用資格核發及抽獎</p>}{notice&&<p role="status">{notice}</p>}{managementTab==="活動總覽"&&<div className={panel}><h2 className="text-lg font-semibold text-[#81152f]">活動營運狀態</h2>
- {canManage && selected && !topUp && <OilReleaseControl key={organization.id+":"+selected} organizationId={organization.id} activity={selected}/>}
- <ol aria-label="發布流程" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-   {[
-     ["雲端草稿", currentActivity ? topUp ? `第 ${topUp.version} 版` : "已儲存" : "待儲存"],
-     ["活動發布", topUp ? topUpPublished ? "已發布" : "待發布本版" : currentActivity?.status === "published" ? "已發布" : "待發布"],
-     ...(topUp ? [["版本核准", topUp.approved ? "已核准" : "待核准"], ["正式販售", topUp.salesEnabled ? "販售中" : "關閉"]] : []),
-   ].map(([label, value])=><li key={label} className="rounded-xl border border-[#e8d8c6] bg-white p-3">
-     <span className="block text-xs text-[#72584b]">{label}</span><strong className="text-[#81152f]">{value}</strong>
-   </li>)}
- </ol>
- {selected && <button type="button" className="min-h-10 text-sm underline" onClick={()=>openSettings()}>前往資格與獎池設定</button>}
- {topUp ? <section className="space-y-4" aria-label="儲值福袋營運狀態">
-   <TopUpReleaseReview key={selected+":"+topUp.version+":"+currentActivity?.updated_at+":"+topUpPublished}
-     activity={selected} version={topUp.version} published={topUpPublished} approved={topUp.approved}
-     selling={topUp.salesEnabled} remaining={remaining} onChanged={loadActivities} onSettings={()=>openSettings()} />
-   <TopUpSaleControl key={selected+":"+topUp.version+":"+topUp.displayVersion+":"+topUp.approved}
-     activity={selected} onChanged={loadActivities} onResolve={resolveSale}/>
- </section> : selected==="1f394965-143c-4c0d-a24c-74ba09ecd90b"?<CourseBagSaleControl onReview={()=>openSettings("course-bag-awards")}/>:<><p>目前狀態：{currentActivity?.status==="published" ? (currentActivity.qualification_activated_at?"抽獎已啟用":"展示已發布") : "尚未開放抽獎"}</p>
-  {currentActivity?.status==="published"&&!currentActivity.qualification_activated_at&&<button type="button" disabled={busy}
-   className="rounded-xl bg-[#886652] px-4 py-2 text-white disabled:opacity-50" onClick={()=>void activatePool(currentActivity)}>初始化獎池及正式啟用</button>}{activationSummary}</>}</div>}{managementTab==="活動設定"&&<div className="space-y-3">
+ </header><nav aria-label="活動管理分頁" className="flex flex-wrap gap-2">{["活動設定","外觀設計"].map(t=><button key={t} type="button" aria-pressed={managementTab===t} onClick={()=>{setManagementTab(t);setPreview(false);}} className={"rounded-xl px-4 py-2 text-sm "+(managementTab===t?"bg-[#886652] text-white":"bg-[#f1e8df]")}>{t}</button>)}</nav>{notice&&<p role="status">{notice}</p>}{managementTab==="活動設定"&&<div className="space-y-3">
    <SettingsSection title="基本活動資訊">
     {field("活動名稱","title")}
     {field("活動副標題","subtitle")}
     <p className="text-sm">發布活動後，名稱及副標題會同步至會員總覽卡片、詳情頁與手機預覽。</p>
    </SettingsSection>
-   {selected===courseBagId&&<SettingsSection id="course-bag-awards" title="福袋優惠設定"><CourseBagAwardDraft/></SettingsSection>}
    <SettingsSection title="活動介紹設定">
     {selected ? <ActivityIntroductionEditor key={selected} activityId={selected}/> : <p className="text-sm">請先儲存活動草稿，再編輯活動介紹。</p>}
    </SettingsSection>
@@ -256,13 +200,8 @@ export default function SpecialActivitiesPage(){
     {field("獎項顯示（每行一項）","prizes")}
     <h2>遊戲版型設定</h2><p>福袋數量</p><div className="flex gap-2">{[6,9,12].map(n=><button key={n} onClick={()=>{change("count",n);setOpened(-1);}} className={"flex-1 rounded-lg border p-2 "+(d.count===n?"bg-[#f5dfc7]":"")}>{n} 個</button>)}</div><p>排列欄數</p><div className="flex gap-2">{[3,4].map(n=><button key={n} onClick={()=>change("columns",n)} className={"flex-1 rounded-lg border p-2 "+(d.columns===n?"bg-[#f5dfc7]":"")}>{n} 欄</button>)}</div>
    </SettingsSection>
-   <SettingsSection id="activity-qualification" title={topUp ? "資格發放及級距獎池" : "資格發放設定"}>{selected ? <ActivityOperations key={selected+":rules"} mode="rules" activities={activities.filter(a=>a.id===selected)} onRulesChanged={loadActivities}/> : <p>先儲存活動草稿，即可設定資格。</p>}</SettingsSection>
-   {selected!==courseBagId && !topUp && <SettingsSection title="獎池及中獎權益設定"><AwardPoolEditor key={selected} activity={selected} pool={d.prizePool} onChange={pool=>change("prizePool",pool)} locked={Boolean(currentActivity?.qualification_activated_at)}/></SettingsSection>}
    <SettingsSection id="activity-period" title="活動期間與狀態"><div className="space-y-3"><label className="block">開始時間（台灣）<input className="block w-full rounded-lg border p-2" type="datetime-local" value={d.startsAt} onChange={e=>change("startsAt",e.target.value)}/></label><label className="block">結束時間（台灣）<input className="block w-full rounded-lg border p-2" type="datetime-local" value={d.endsAt} onChange={e=>change("endsAt",e.target.value)}/></label><label className="block">顯示順序（數字越小越前）<input className="block w-full rounded-lg border p-2" type="number" min={0} max={9999} value={d.sortOrder} onChange={e=>change("sortOrder",Number(e.target.value))}/></label><p className="text-xs">時間留空代表不限期間。</p><p>發布會先儲存目前編輯內容。新活動需另外正式啟用才可核發資格及抽獎。</p><p>目前狀態：{currentActivity?.status||"未儲存"}</p><button disabled={!selected||busy||uploading} onClick={()=>void setStatus("paused")} className="rounded-lg border p-2">暫停活動</button><button disabled={!selected||busy||uploading} onClick={()=>void setStatus("archived")} className="rounded-lg border p-2">封存活動</button></div></SettingsSection>
   </div>}
-  {managementTab==="會員紀錄"&&<ActivityOperations key={selected+":members"} mode="members" activities={activities.filter(a=>a.id===selected)}/>}
-  {canManage && selected && managementTab==="活動報表" && <OilRefundReview key={organization.id+":"+selected} organizationId={organization.id} activity={selected}/>}
-  {managementTab==="活動報表"&&<ActivityOperations key={selected+":stats"} mode="stats" activities={activities.filter(a=>a.id===selected)}/>}
   <div hidden={managementTab!=="外觀設計"}><div className={preview?"mx-auto max-w-sm":"grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(280px,360px)]"}>
  {!preview&&<div className="space-y-3">
    {selected === courseWalletActivity && managementTab === "外觀設計" && <SettingsSection title="活動獎項展示設定">

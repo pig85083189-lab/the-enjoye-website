@@ -1,12 +1,12 @@
 /**
- * 自製票券（第一版，新增功能，不取代舊特殊活動）。
+ * 自製票券（唯一的活動票券模型）。
  *
  * 票券定義是乾淨的新模型，欄位刻意對應既有獎品政策
  * （lib/special-activities/award-policy.ts），方便下一步串接：
  * - 儲值折扣券 → percent_coupon + topUpOnly，amount = 100 - 實付%
  * - 產品折扣券 → percent_coupon + oilPurchaseLimit（null = 不限量）
  * - 課程折扣券 → fixed_price / package_price，amount = 單堂價格
- * 第一步只做製作器與票券庫，不寫入正式獎池、不接結帳。
+ * 結帳核銷見 ticket-redemption.ts；範例模板見 ticket-templates.ts。
  */
 export type TicketKind = "stored_value" | "product" | "course";
 
@@ -70,6 +70,12 @@ export const exampleTickets: TicketDefinition[] = [
   example("stored_value", "儲值 85 折券", 85, null, ["課程"], null, 60),
   example("stored_value", "儲值 82 折券", 82, null, ["課程"], null, 30),
   example("stored_value", "儲值 8 折券", 80, null, ["課程"], null, 10),
+  example("stored_value", "儲值 10,000・75 折券", 75, null, ["課程"], null, 60),
+  example("stored_value", "儲值 10,000・72 折券", 72, null, ["課程"], null, 30),
+  example("stored_value", "儲值 10,000・7 折券", 70, null, ["課程"], null, 10),
+  example("stored_value", "儲值 20,000・75 折券", 75, null, ["課程"], null, 60),
+  example("stored_value", "儲值 20,000・7 折券", 70, null, ["課程"], null, 30),
+  example("stored_value", "儲值 20,000・68 折券", 68, null, ["課程"], null, 10),
   example("product", "精油 8 折券", 80, null, ["精油全部"], null, 40),
   example("product", "精油 75 折券", 75, null, ["精油全部"], null, 30),
   example("product", "精油 7 折券", 70, null, ["精油全部"], null, 20),
