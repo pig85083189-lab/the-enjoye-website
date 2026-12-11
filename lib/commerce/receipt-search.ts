@@ -71,7 +71,7 @@ export async function readReceiptSearch(scope: Scope, f: Filter, options: {after
   const locations = scope.locations.filter(l => !f.location || l.app_id === f.location);
   if (!locations.length || Object.values(eventTypes).includes(f.type)) return { receipts: [], more: false, locations: scope.locations };
   const columns = [
-    "id", "app_id", "transaction_number", "location_id", "status", "completed_at", "total_minor",
+    "id", "app_id", "customer_id", "transaction_number", "location_id", "status", "completed_at", "total_minor",
     "member:customers!transactions_customer_id_fkey!inner(full_name)",
     f.method ? "tender:transaction_payments!inner()" : "",
     f.type ? "category:transaction_items!inner()" : "",
@@ -103,7 +103,7 @@ export async function readReceiptSearch(scope: Scope, f: Filter, options: {after
   return { receipts: data.slice(0, receiptPageSize), more: data.length > receiptPageSize, locations: scope.locations };
 }
 
-type EvidenceReceipt = { id: string; app_id: string | null; location_id: string; completed_at: string };
+type EvidenceReceipt = { id: string; app_id: string | null; customer_id: string; location_id: string; completed_at: string };
 type WalletProof = { transaction_id: string; effect_key: string; amount_delta_minor: number };
 
 export async function readBookingWalletOrigins(
@@ -214,7 +214,7 @@ export async function readFinanceEvents(scope: Scope, f: Filter, event: EventSou
   const {data,error}=await query.order(at,{ascending:false}).order(id).range(0,f.detail ? 0:receiptPageSize).returns<Row[]>();
   if (error || !data) throw error ?? new Error("finance_events_unavailable");
   const receipts:EventReceipt[]=data.slice(0,receiptPageSize).map(row=>({
-    id:row.id,app_id:null,completed_at:row.created_at,location_id:row.location_id,
+    id:row.id,app_id:null,customer_id:"",completed_at:row.created_at,location_id:row.location_id,
     status:"COMPLETED", member:row.member,
     event, eventType:row.type, delta:event==="wallet" ? row.amount_delta_minor : row.session_delta,
     originalReceipt:f.detail ? row.receipt?.transaction_number ?? null : null,
@@ -269,7 +269,7 @@ export async function readCombinedReceiptSearch(booking: Scope, finance: Scope, 
     scanned++;
     const original = source === "finance" ? proof?.originalIds.get(row.id) : undefined;
     if (original && matchingOriginals.has(original)) continue;
-    const {app_id: _appId,...visible}=row;
+    const {app_id: _appId,customer_id: _customerId,...visible}=row;
     receipts.push({
       ...visible,source,
       bookingWalletOrigin: source === "finance" ? proof?.origins.get(row.id) : undefined,
@@ -283,4 +283,5 @@ export async function readCombinedReceiptSearch(booking: Scope, finance: Scope, 
   return { receipts, more, nextCursor: more ? JSON.stringify(positions) : null,
     locations:[...locations.values()], evidenceUnavailable:proof===null };
 }
+
 

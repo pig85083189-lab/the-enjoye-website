@@ -47,7 +47,10 @@ export async function GET(request: Request) {
       const db = source === "booking" ? booking : finance;
       const scope = await resolveHistoryScope(db, organizationId, identity.membership.locationIds);
       const result = await readReceiptSearch(scope, filters);
-      const publicReceipt = ({ app_id: _appId, ...row }: (typeof result.receipts)[number]) => row;
+      const publicReceipt = ({ app_id, customer_id: _customerId, ...row }: (typeof result.receipts)[number]) => ({
+        ...row,
+        managementKey: filters.detail ? (source==="finance" ? "finance:"+row.id : app_id ?? row.id) : undefined,
+      });
       if (source === "booking" || !result.receipts.length) {
         return Response.json({...result, receipts: result.receipts.map(publicReceipt)}, {headers});
       }
@@ -59,8 +62,21 @@ export async function GET(request: Request) {
         // A receipt still needs to be visible when the other database is unavailable.
         console.error("[staff-transactions] wallet_evidence_unavailable");
       }
+      const receipt = filters.detail ? result.receipts[0] : undefined;
+      let refunds: unknown[] | undefined;
+      let refundUnavailable=false;
+      if (receipt && ["OWNER","MANAGER"].includes(identity.membership.role)) {
+        const lookup=await finance.rpc("staff_transaction_refunds",{
+          p_org:scope.organizationId,p_actor:identity.membership.userId,p_role:identity.membership.role,
+          p_locations:identity.membership.locationIds,p_receipt:receipt.id,p_member:receipt.customer_id,
+        });
+        if (!lookup.error && Array.isArray(lookup.data)) refunds=lookup.data;
+        else refundUnavailable=true;
+      }
       return Response.json({
         ...result,
+        refunds,
+        refundUnavailable,
         evidenceUnavailable: proof === null,
         receipts: result.receipts.map(row=>({
           ...publicReceipt(row),
@@ -81,6 +97,7 @@ export async function GET(request: Request) {
       {status:503,headers});
   }
 }
+
 
 
 

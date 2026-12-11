@@ -16,19 +16,23 @@ type Receipt = {
   eventType?: string;
   delta?: number;
   originalReceipt?: string | null;
+  managementKey?: string;
   bookingWalletOrigin?: string;
   bookingWalletPending?: boolean;
   member: { full_name: string | null } | null;
   lines?: { name_snapshot: string; quantity: number; line_total_minor: number }[];
   payments?: { method: string; amount_minor: number }[];
 };
-type Result = { nextCursor?: string | null; evidenceUnavailable?: boolean; receipts: Receipt[]; more: boolean; locations: { id: string; app_id: string | null; name: string }[] };
+type Refund = {source:string;status:string;amount:number|null;recordedAt:string|null;bagOrdinal:number|null};
+type Result = { refunds?: Refund[]; refundUnavailable?: boolean; nextCursor?: string | null; evidenceUnavailable?: boolean; receipts: Receipt[]; more: boolean; locations: { id: string; app_id: string | null; name: string }[] };
 const tenderLabels: Record<string, string> = {CASH:"現金", CARD:"信用卡", TRANSFER:"轉帳", STORED_VALUE:"儲值金扣款", OTHER:"其他"};
 function eventLabel(row:Receipt) {
   if (row.event==="package") return (row.eventType==="REDEMPTION" ? "套票扣堂" : "套票堂數沖銷")+" · "+(row.delta ?? 0)+" 堂";
   const label=row.eventType==="PAYMENT" ? "儲值金扣款" : row.eventType==="REVERSAL" ? "儲值金沖銷" : "儲值金入帳";
   return label+" · "+formatTwd(row.delta ?? 0);
 }
+const refundSources:Record<string,string>={oil:"精油福袋",course:"課程福袋",package:"套票",top_up:"儲值福袋"};
+const refundStatuses:Record<string,string>={pending:"待審查",review:"待審查",approved:"等待退款",reserved:"退款處理中",completed:"已退款",refunded:"已退款",recorded:"已記錄退款",rejected:"不核准",exception:"待核對"};
 const inputClass = "min-w-0 rounded border border-border bg-surface p-2";
 
 export function ReceiptSearch() {
@@ -122,6 +126,14 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
         {row.event ? <p>{row.originalReceipt ? "原收據 "+row.originalReceipt : "沒有可查閱的關聯收據。"}</p> : <p>收據編號 {row.transaction_number}</p>}
         {row.lines?.map((line,i)=><p key={i}>{line.name_snapshot} × {line.quantity} · {formatTwd(line.line_total_minor)}</p>)}
         {row.payments?.map((payment,i)=><p key={i}>{tenderLabels[payment.method] ?? payment.method} · {formatTwd(payment.amount_minor)}</p>)}
+        {row.managementKey && <Link href={"/staff/transactions?id="+encodeURIComponent(row.managementKey)}>開啟原交易管理</Link>}
+        {current?.result?.refundUnavailable && <p role="status">暫時無法查閱退款狀態。</p>}
+        {current?.result?.refunds?.map((refund,i)=><p key={i}>
+          {refundSources[refund.source] ?? "退款"} · {refundStatuses[refund.status] ?? refund.status}
+          {refund.bagOrdinal!==null && " · 第 "+refund.bagOrdinal+" 袋"}
+          {refund.amount!==null && " · "+formatTwd(refund.amount)}
+          {refund.recordedAt && " · "+new Date(refund.recordedAt).toLocaleDateString("zh-TW",{timeZone:"Asia/Taipei"})}
+        </p>)}
       </>}
     </article>)}
     {detail ? <button type="button" className={inputClass} onClick={()=>setDetail(null)}>返回收據清單</button> :
@@ -131,5 +143,6 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
       </nav>}
   </section>;
 }
+
 
 
