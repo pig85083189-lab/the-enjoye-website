@@ -45,6 +45,11 @@ export function TicketMakerClient() {
   const [draft, setDraft] = useState<TicketDefinition>(() => blankTicket("stored_value"));
   const [message, setMessage] = useState("");
   const [cloudReady, setCloudReady] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState(
+    "正在讀取雲端票券庫，讀好後就可以套用範例。",
+  );
+  const [exampleMessage, setExampleMessage] = useState("");
+  const [applyingSetId, setApplyingSetId] = useState<string | null>(null);
 
   useEffect(() => {
     let local: TicketDefinition[] = [];
@@ -61,13 +66,26 @@ export function TicketMakerClient() {
         const data = await response.json();
         if (response.ok && !data.setupRequired) {
           setCloudReady(true);
+          setCloudStatus("雲端票券庫已讀好，可以套用下方範例。");
           setTickets(data.tickets ?? []);
           setMessage("票券已存在雲端，換一台電腦也看得到。下一步去活動遊戲設計區選獎品票。");
         } else if (data.setupRequired) {
+          setCloudStatus(
+            data.message ??
+              "雲端票券表還沒建立。請先在 Finance SQL Editor 執行票券串接 SQL，再重新整理這一頁。",
+          );
           setMessage(data.message);
+        } else if (response.status === 403) {
+          setCloudStatus(
+            "目前帳號沒有套用範例的權限。請用 OWNER 或 MANAGER 帳號登入，再重新整理這一頁。",
+          );
+        } else {
+          setCloudStatus(
+            `雲端票券庫讀取失敗（${data.error ?? "請稍後再試"}）。請重新整理這一頁再套用範例。`,
+          );
         }
       } catch {
-        // 雲端讀不到時保留本機預覽，不影響舊系統
+        setCloudStatus("雲端票券庫讀取失敗。請檢查網路，重新整理這一頁再套用範例。");
       }
       setLoaded(true);
     })();
@@ -146,24 +164,48 @@ export function TicketMakerClient() {
   }
 
   async function applyExamples(setId: string, title: string) {
-    if (!cloudReady) {
-      setMessage("雲端票券表還沒建立，不能套用範例。請先執行票券串接 SQL。");
-      return;
-    }
+    if (applyingSetId) return;
+    setApplyingSetId(setId);
+    setExampleMessage(`正在套用${title}，請稍等，不要重複按。`);
     try {
+      // 不用前端的 cloudReady 先擋下：頁面剛打開、雲端還在讀取時按下去，
+      // 也要讓伺服器決定，並把成功或失敗原因直接顯示在範例按鈕旁邊。
       const response = await fetch("/api/staff/tickets", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "applyExamples", setId }),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? "套用範例失敗");
-      setMessage(data.message ?? `已套用${title}`);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (data.setupRequired) {
+          setCloudReady(false);
+          setCloudStatus(
+            "雲端票券表還沒建立。請先在 Finance SQL Editor 執行票券串接 SQL，再重新整理這一頁。",
+          );
+        }
+        throw new Error(
+          response.status === 403
+            ? "目前帳號沒有套用範例的權限。請用 OWNER 或 MANAGER 帳號登入，再按一次。"
+            : (data.error ?? "套用範例失敗，請重新整理這一頁再按一次。"),
+        );
+      }
+      setCloudReady(true);
+      setCloudStatus("雲端票券庫已讀好，可以套用下方範例。");
+      const done = data.message ?? `已套用${title}`;
+      setExampleMessage(done);
+      setMessage(done);
       const reload = await fetch("/api/staff/tickets", { cache: "no-store" });
-      const fresh = await reload.json();
+      const fresh = await reload.json().catch(() => ({}));
       if (reload.ok && !fresh.setupRequired) setTickets(fresh.tickets ?? []);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "套用範例失敗");
+      const text =
+        error instanceof Error
+          ? error.message
+          : "套用範例失敗，請檢查網路，重新整理這一頁再按一次。";
+      setExampleMessage(text);
+      setMessage(text);
+    } finally {
+      setApplyingSetId(null);
     }
   }
 
@@ -187,6 +229,13 @@ export function TicketMakerClient() {
           按下去會建立整組票券和活動草稿，數字都可以改；不會自動開始販售。
           檢查後去活動遊戲設計區按儲存並開始活動。
         </p>
+        <p
+          role="status"
+          aria-live="polite"
+          className="mt-3 rounded-xl bg-white px-4 py-3 text-sm font-medium text-stone-800"
+        >
+          {exampleMessage || cloudStatus}
+        </p>
         <div className="mt-3 grid gap-3 md:grid-cols-3">
           {ticketTemplateSets.map((set) => (
             <div key={set.id} className="rounded-xl bg-white p-4">
@@ -194,10 +243,11 @@ export function TicketMakerClient() {
               <p className="mt-1 text-xs text-stone-500">{set.description}</p>
               <button
                 type="button"
+                disabled={applyingSetId !== null}
                 onClick={() => void applyExamples(set.id, set.title)}
-                className="mt-3 w-full rounded-xl bg-pink-700 px-3 py-2 text-sm font-bold text-white"
+                className="mt-3 w-full rounded-xl bg-pink-700 px-3 py-2 text-sm font-bold text-white disabled:cursor-wait disabled:opacity-60"
               >
-                套用{set.title}
+                {applyingSetId === set.id ? `正在套用${set.title}…` : `套用${set.title}`}
               </button>
             </div>
           ))}
