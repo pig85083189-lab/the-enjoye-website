@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useEffect, type FormEvent } from "react";
+import { useRef, useState, useEffect, useMemo, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { formatTwd } from "@/lib/commerce/money";
@@ -69,7 +69,12 @@ export function ProductSalesPanel({
   // Product ids attached to a free-bag release. Finance rejects them in a standalone
   // settle (paid_bag_requires_dedicated_checkout), so they must never enter the
   // general cart; they are bought only through the OilBagCheckout flow below.
+  // The id list comes from GET bagProductIds, but a failed/empty read must NOT be
+  // treated as "no bag exists" (that is exactly how the bag slipped back into the
+  // cart in Production): the catalog product named 精油自由福袋 is therefore also
+  // protected by name from the very first render, with no server round-trip.
   const [bagProductIds,setBagProductIds]=useState<string[]>([]);
+  const [bagIdsState,setBagIdsState]=useState<"loading"|"ready"|"failed">("loading");
   useEffect(()=>{
     const controller=new AbortController();
     fetch(path+"?"+new URLSearchParams({organizationId,paidBagOptions:"1"}),{cache:"no-store",signal:controller.signal})
@@ -77,11 +82,18 @@ export function ProductSalesPanel({
       .then(r=>{if(!controller.signal.aborted)setPaidOptions(Array.isArray(r?.options)?r.options:[]);})
       .catch(()=>{if(!controller.signal.aborted)setPaidOptions([]);});
     fetch(path+"?"+new URLSearchParams({organizationId,bagProductIds:"1"}),{cache:"no-store",signal:controller.signal})
-      .then(r=>r.ok?r.json():null)
-      .then(r=>{if(!controller.signal.aborted)setBagProductIds(Array.isArray(r?.bagProductIds)?r.bagProductIds.filter((id:unknown):id is string=>typeof id==="string"):[]);})
-      .catch(()=>{if(!controller.signal.aborted)setBagProductIds([]);});
+      .then(r=>{if(!r.ok) throw new Error("bag ids unavailable"); return r.json();})
+      .then(r=>{if(!controller.signal.aborted){
+        setBagProductIds(Array.isArray(r?.bagProductIds)?r.bagProductIds.filter((id:unknown):id is string=>typeof id==="string"):[]);
+        setBagIdsState("ready");
+      }})
+      .catch(()=>{if(!controller.signal.aborted){setBagProductIds([]);setBagIdsState("failed");}});
     return ()=>controller.abort();
   },[organizationId]);
+  const protectedIds=useMemo(()=>new Set<string>([
+    ...bagProductIds,
+    ...products.filter(product=>product.name==="精油自由福袋").map(product=>product.id),
+  ]),[bagProductIds,products]);
   const legacyOptions=paidOptions.filter(row=>row.id!=="5dae009b-e979-4822-9d38-b282531e6e2b");
   const paidChoice=legacyOptions.find(row=>row.id===paidActivity);
   const [query, setQuery] = useState("");
@@ -113,8 +125,18 @@ export function ProductSalesPanel({
   }
 
   const active = products.filter(product => product.isActive && product.currency === "TWD"
-    && (paidChoice?.productId===product.id || !bagProductIds.includes(product.id))
+    && (paidChoice?.productId===product.id || !protectedIds.has(product.id))
     && (!paidOptions.some(option=>option.productId===product.id)||paidChoice?.productId===product.id));
+  // A bag added before the protected list finished loading must not linger in
+  // the cart: drop it (except the selected paid-bag activity product) and tell
+  // staff to use the bag purchase flow instead.
+  useEffect(()=>{
+    const removed=Object.keys(cart).filter(id=>protectedIds.has(id) && id!==paidChoice?.productId);
+    if(!removed.length) return;
+    setCart(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>!removed.includes(id))));
+    clearQuote();
+    setNotice("已將福袋商品移出一般購物車，請改用購買福袋流程單獨結帳。");
+  },[cart,protectedIds,paidChoice?.productId]);
   const lines = Object.entries(cart).map(([id, quantity]) => ({
     id, quantity, product: active.find(product => product.id === id),
   }));
@@ -189,7 +211,7 @@ export function ProductSalesPanel({
     if (!member || !locationId || running.current) return;
     let attempt = pending;
     if (!attempt) {
-      if (lines.some(line => bagProductIds.includes(line.id) && line.id !== paidChoice?.productId)) {
+      if (lines.some(line => protectedIds.has(line.id) && line.id !== paidChoice?.productId)) {
         setError("福袋商品請使用購買福袋流程單獨結帳，請先將福袋從購物車移除。");
         return;
       }
@@ -465,6 +487,7 @@ export function ProductSalesPanel({
                   已確認會員 {memberLabel(member)}，實收 {formatTwd(total)}
                 </label>
                 {error && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">{error}</p>}
+                {bagIdsState==="failed" && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋商品清單暫時無法讀取，福袋請改用購買福袋流程單獨結帳。</p>}
                 <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || (!pending && (!confirmed || !validSplit || !validPaid || !lines.length))}>
                   {pending && !busy ? "用原交易編號重試" : `完成商品結帳 · ${formatTwd(total)}`}
                 </Button>
