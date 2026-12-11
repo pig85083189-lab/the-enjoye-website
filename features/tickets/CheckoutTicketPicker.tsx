@@ -31,6 +31,8 @@ type WalletEntry = {
 
 export function CheckoutTicketPicker({
   customerId,
+  memberPhone = "",
+  memberName = "",
   kinds,
   lines,
   disabled = false,
@@ -38,6 +40,9 @@ export function CheckoutTicketPicker({
   onChange,
 }: {
   customerId: string;
+  /** 結帳畫面已知的會員電話／姓名，幫後端把發券時填的電話對到這位會員。 */
+  memberPhone?: string;
+  memberName?: string;
   kinds: TicketKind[];
   lines: RedemptionLine[];
   disabled?: boolean;
@@ -61,7 +66,10 @@ export function CheckoutTicketPicker({
     const controller = new AbortController();
     setWallet(null);
     setMessage("正在讀取會員票券…");
-    fetch("/api/staff/tickets?customerId=" + encodeURIComponent(customerId), {
+    const params = new URLSearchParams({ customerId });
+    if (memberPhone) params.set("memberPhone", memberPhone);
+    if (memberName) params.set("memberName", memberName);
+    fetch("/api/staff/tickets?" + params.toString(), {
       cache: "no-store",
       signal: controller.signal,
     })
@@ -80,7 +88,7 @@ export function CheckoutTicketPicker({
         }
         const rows = (Array.isArray(data.wallet) ? data.wallet : []) as WalletEntry[];
         setWallet(rows.filter((row) => kindsKey.split(",").includes(row.ticket.kind)));
-        setMessage("");
+        setMessage(typeof data.message === "string" ? data.message : "");
       })
       .catch(() => {
         if (!controller.signal.aborted) {
@@ -91,7 +99,7 @@ export function CheckoutTicketPicker({
     return () => controller.abort();
     // onChange 由父層傳入，不列入相依避免重複讀取
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customerId, kindsKey]);
+  }, [customerId, memberPhone, memberName, kindsKey]);
 
   const parsedLines = useMemo<RedemptionLine[]>(
     () => JSON.parse(linesKey) as RedemptionLine[],
