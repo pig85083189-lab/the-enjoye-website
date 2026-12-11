@@ -403,11 +403,42 @@ export async function POST(request: Request) {
         body.reason.length > 500 || body.refundConfirmed !== true) {
       return reject("請確認已完成整筆退款並填寫原因", 400);
     }
+    const receiptRow = await db.from("transactions").select("transaction_number")
+      .eq("organization_id", organization).eq("id", body.transactionId).maybeSingle();
     const reversal = await db.rpc("void_standalone_product_checkout", {
       p_org: organization, p_transaction: body.transactionId, p_actor: staff.userId,
       p_reason: body.reason, p_refunded_minor: amount,
     });
-    return reversal.error ? reject("退款回補未完成，請核對正式交易", 409) : reply({ transactionId: reversal.data });
+    if (reversal.error) return reject("退款回補未完成，請核對正式交易", 409);
+    // 結帳時用過票券的收據作廢後，自動退回票券（次數加回），不用再去核銷紀錄手動退。
+    let ticketReturned = false;
+    const receiptNumber = receiptRow.data?.transaction_number;
+    if (receiptNumber) {
+      const redemption = await db.from("ticket_redemptions").select("*")
+        .eq("organization_id", organization).eq("checkout_reference", receiptNumber)
+        .eq("status", "redeemed").maybeSingle();
+      if (redemption.data) {
+        const marked = await db.from("ticket_redemptions")
+          .update({ status: "returned", returned_by: staff.userId, returned_at: new Date().toISOString() })
+          .eq("organization_id", organization).eq("id", redemption.data.id).eq("status", "redeemed")
+          .select("id").maybeSingle();
+        if (marked.data) {
+          const wallet = await db.from("ticket_wallet_entries").select("*")
+            .eq("organization_id", organization).eq("id", redemption.data.wallet_entry_id).maybeSingle();
+          if (wallet.data) {
+            const values: Record<string, unknown> = { status: "available", used_at: null };
+            if (redemption.data.uses_consumed > 0 && wallet.data.remaining_uses != null)
+              values.remaining_uses = wallet.data.remaining_uses + redemption.data.uses_consumed;
+            if (redemption.data.balance_consumed > 0)
+              values.remaining_balance = (wallet.data.remaining_balance ?? 0) + redemption.data.balance_consumed;
+            const restored = await db.from("ticket_wallet_entries").update(values)
+              .eq("organization_id", organization).eq("id", wallet.data.id);
+            ticketReturned = !restored.error;
+          }
+        }
+      }
+    }
+    return reply({ transactionId: reversal.data, ticketReturned });
   }
 
   if (!isId(body.customerId) || !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30 ||
@@ -498,6 +529,26 @@ export async function POST(request: Request) {
     }
   } catch {
     console.error("[products/receipts] protected bag product lookup failed, falling back to Finance trigger");
+  }
+  // 結帳時用票券（產品折扣券）：收款、收據折扣、扣票在同一個資料庫交易完成，
+  // 一筆結帳只能用一個優惠來源，所以不能同時用舊福袋權益或付費福袋。
+  if (body.ticketWalletEntryId !== undefined) {
+    if (!isId(body.ticketWalletEntryId) || includesAward || includesCourseBag || body.payments !== undefined) {
+      return reject("票券結帳請單獨使用一張票，不要同時用福袋優惠或分開收款", 400);
+    }
+    const ticketSettlement = await db.rpc("settle_standalone_product_ticket_checkout", {
+      ...args, p_method: body.method, p_wallet_entry: body.ticketWalletEntryId,
+    });
+    if (ticketSettlement.error) {
+      const missing = ticketSettlement.error.code === "PGRST202" || ticketSettlement.error.code === "42883"
+        || /settle_standalone_product_ticket_checkout/.test(ticketSettlement.error.message ?? "");
+      if (missing) return reply({ error: "結帳用票券的後端還沒建立。請先在 Finance SQL Editor 執行「票券結帳-商品結帳核銷函式」SQL，再回來結帳；本次沒有收款、沒有扣票。", rolledBack: true }, 409);
+      if (ticketSettlement.error.code === "23514" || ticketSettlement.error.code === "22023") {
+        return reply({ error: "票券結帳未完成，請核對票券、價格、庫存與會員狀態；本次沒有收款、沒有扣票。", rolledBack: true }, 409);
+      }
+      return reject("票券結帳未確認，請核對交易紀錄，重試時請使用同一筆交易編號", 409);
+    }
+    return reply({ transactionId: ticketSettlement.data, ticketRedeemed: true });
   }
   const settlement = includesAward
     ? await db.rpc("settle_standalone_product_award_checkout", { ...args, p_payments: payments })

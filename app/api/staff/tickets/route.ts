@@ -58,6 +58,28 @@ async function authorizedOrg(db: Db, roles: string[] = DESIGN_ROLES) {
   return { orgId: found.data.id as string, actor: auth.membership.userId };
 }
 
+/**
+ * 結帳時用會員資料找票：發券時填的是會員姓名或電話（member_key），
+ * 結帳選的是正式會員（customerId），所以兩邊要對起來。
+ * 回傳這位會員可能的 member_key 清單（電話、姓名、會員編號）。
+ */
+async function memberKeysForCustomer(db: Db, orgId: string, customerId: string): Promise<string[] | null> {
+  if (!uuidPattern.test(customerId)) return null;
+  const found = await db
+    .from("customers")
+    .select("id,full_name,phone")
+    .eq("organization_id", orgId)
+    .eq("id", customerId)
+    .maybeSingle();
+  if (found.error || !found.data) return null;
+  const keys = new Set<string>([customerId]);
+  const phone = String(found.data.phone ?? "").replace(/\D/g, "");
+  if (phone) keys.add(phone);
+  if (found.data.phone) keys.add(String(found.data.phone).trim());
+  if (found.data.full_name) keys.add(String(found.data.full_name).trim());
+  return [...keys].filter(Boolean);
+}
+
 function isMissingRedemptionSetup(error: { code?: string; message?: string } | null): boolean {
   return Boolean(
     error &&
@@ -145,16 +167,22 @@ async function loadAll(db: Db, orgId: string) {
 export async function GET(req: Request) {
   const db = createBeautyOsFinanceClient();
   if (!db) return reply({ error: "資料庫無法使用" }, 503);
-  const memberKey = new URL(req.url).searchParams.get("memberKey")?.trim() ?? "";
-  if (memberKey) {
+  const params = new URL(req.url).searchParams;
+  const memberKey = params.get("memberKey")?.trim() ?? "";
+  const customerId = params.get("customerId")?.trim() ?? "";
+  if (memberKey || customerId) {
     const auth = await authorizedOrg(db, CHECKOUT_ROLES);
     if (!auth) return reply({ error: "無操作權限" }, 403);
     if (memberKey.length > 120) return reply({ error: "會員姓名或電話太長" }, 400);
+    const memberKeys = customerId
+      ? await memberKeysForCustomer(db, auth.orgId, customerId)
+      : [memberKey];
+    if (!memberKeys) return reply({ error: "找不到這位會員" }, 404);
     const wallet = await db
       .from("ticket_wallet_entries")
       .select("*")
       .eq("organization_id", auth.orgId)
-      .eq("member_key", memberKey)
+      .in("member_key", memberKeys)
       .eq("status", "available")
       .order("created_at", { ascending: false })
       .limit(100);
@@ -592,10 +620,11 @@ export async function POST(req: Request) {
 
   if (x.action === "redeem") {
     const walletEntryId = typeof x.walletEntryId === "string" ? x.walletEntryId : "";
-    const memberKey = typeof x.memberKey === "string" ? x.memberKey.trim() : "";
+    let memberKey = typeof x.memberKey === "string" ? x.memberKey.trim() : "";
+    const redeemCustomerId = typeof x.customerId === "string" ? x.customerId.trim() : "";
     const checkoutReference =
       typeof x.checkoutReference === "string" ? x.checkoutReference.trim() : "";
-    if (!uuidPattern.test(walletEntryId) || !memberKey || memberKey.length > 120)
+    if (!uuidPattern.test(walletEntryId) || (!memberKey && !redeemCustomerId) || memberKey.length > 120)
       return reply({ error: "請填會員姓名或電話，並選一張票" }, 400);
     if (!checkoutReference || checkoutReference.length > 120)
       return reply({ error: "請填收據編號或結帳備註，避免重複核銷" }, 400);
@@ -630,8 +659,14 @@ export async function POST(req: Request) {
       .eq("id", walletEntryId)
       .maybeSingle();
     if (wallet.error || !wallet.data) return reply({ error: "找不到這張會員票券" }, 404);
-    if (wallet.data.member_key !== memberKey)
+    if (redeemCustomerId) {
+      const keys = await memberKeysForCustomer(db, auth.orgId, redeemCustomerId);
+      if (!keys || !keys.includes(wallet.data.member_key))
+        return reply({ error: "這張票不是這位會員的，不能使用" }, 403);
+      memberKey = wallet.data.member_key;
+    } else if (wallet.data.member_key !== memberKey) {
       return reply({ error: "這張票不是這位會員的，不能使用" }, 403);
+    }
     if (wallet.data.status !== "available")
       return reply({ error: "這張票目前不能使用（已用完、已退回或已到期）" }, 409);
     const ticketRow = await db

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { formatTwd } from "@/lib/commerce/money";
 import { OilBagCheckout } from "./OilBagCheckout";
+import { CheckoutTicketPicker, type CheckoutTicketChoice } from "@/features/tickets/CheckoutTicketPicker";
 import type { Product } from "@/lib/products/domain";
 
 const path = "/api/staff/products/receipts";
@@ -27,6 +28,7 @@ type Sale = {
   action: "settle"; requestId: string; customerId: string; locationId: string;
   paymentConfirmed: true; method: keyof typeof methods; amountMinor: number;
   items: { productId: string; quantity: number; awardId?: string }[];
+  ticketWalletEntryId?: string;
   paidBag?: {activityId:string;bookingReceiptId?:string};
   payments?: {method: keyof typeof methods; amount: number}[];
 };
@@ -116,6 +118,7 @@ export function ProductSalesPanel({
   const [secondMethod, setSecondMethod] = useState<keyof typeof methods | "">("");
   const [firstAmount, setFirstAmount] = useState(0);
   const [awards, setAwards] = useState<Record<string,string>>({});
+  const [ticketChoice, setTicketChoice] = useState<CheckoutTicketChoice | null>(null);
   function clearQuote() {
     setChoices(null);
     setAwards({});
@@ -155,7 +158,8 @@ export function ProductSalesPanel({
 
   const saving = (choices ?? []).reduce((sum, choice) =>
     sum + (awards[choice.productId] === choice.awardId ? choice.saving : 0), 0);
-  const total = subtotal - saving;
+  const ticketSaving = ticketChoice && saving === 0 ? ticketChoice.quote.discountTotal : 0;
+  const total = subtotal - saving - ticketSaving;
   const splitMethod = saving > 0 && total > 1 ? secondMethod : "";
   const validPaid = !paidChoice || (lines.some(line=>line.id===paidChoice.productId)
     && (paidChoice.kind==="course" ? lines.length===1 && /^[0-9a-f-]{36}$/i.test(bookingReceipt.trim()) : lines.length>1));
@@ -197,6 +201,7 @@ export function ProductSalesPanel({
       setCart({});setPaidActivity("");setBookingReceipt("");setTab("general");setOfferCount(null);
     }
     setMember(customer);
+    setTicketChoice(null);
     clearQuote();
     setReceipts(null);
     setMore(false);
@@ -222,6 +227,7 @@ export function ProductSalesPanel({
         ...(paidChoice&&{paidBag:{activityId:paidChoice.id,...(paidChoice.kind==="course"&&{bookingReceiptId:bookingReceipt.trim()})}}),
         ...(splitMethod && {payments:[{method,amount:firstAmount},{method:splitMethod,amount:total-firstAmount}]}),
         items: lines.map(line => ({ productId: line.id, quantity: line.quantity, ...(awards[line.id] && { awardId: awards[line.id] }) })),
+        ...(ticketChoice && saving === 0 && { ticketWalletEntryId: ticketChoice.walletEntryId }),
       };
     }
     const sale = attempt;
@@ -244,7 +250,8 @@ export function ProductSalesPanel({
       clearQuote();
       
       setConfirmed(false);
-      setNotice("商品結帳已完成。");
+      setTicketChoice(null);
+      setNotice(sale.ticketWalletEntryId ? "商品結帳已完成，票券已在結帳時核銷扣次。" : "商品結帳已完成。");
       onStockChanged();
       if (historyOnly) await readHistory(sale.customerId, 0);
     });
@@ -432,9 +439,18 @@ export function ProductSalesPanel({
                   <p className="flex justify-between gap-2"><span>會員</span><span className="min-w-0 break-words text-right">{member.name}</span></p>
                   <p className="flex justify-between gap-2"><span>小計</span><span>{formatTwd(subtotal)}</span></p>
                   {saving>0 && <p className="flex justify-between gap-2"><span>福袋優惠省下</span><span>−{formatTwd(saving)}</span></p>}
+                  {ticketSaving>0 && <p className="flex justify-between gap-2"><span>票券省下（{ticketChoice?.ticket.name}）</span><span>−{formatTwd(ticketSaving)}</span></p>}
                   <p className="flex justify-between gap-2 text-base font-semibold"><span>合計</span><span>{formatTwd(total)}</span></p>
                 </div>
-                {!paidChoice && member.lineStatus === "verified" && lines.length > 0 && <section className="mt-3 space-y-2 rounded-lg border border-[#ebdbb8] bg-[#faf5ed] p-3">
+                {!paidChoice && lines.length > 0 && <CheckoutTicketPicker
+                  customerId={member.id}
+                  kinds={["product"]}
+                  lines={lines.filter(line=>line.product).map(line=>({name:line.product!.name,unitPrice:line.product!.priceMinor,quantity:line.quantity}))}
+                  disabled={busy || Boolean(pending)}
+                  blockedReason={saving>0 ? "已使用福袋優惠，一筆結帳只能用一個優惠來源；取消福袋優惠後才能選票券。" : ""}
+                  onChange={(choice)=>{setTicketChoice(choice);setConfirmed(false);}}
+                />}
+                {!paidChoice && !ticketChoice && member.lineStatus === "verified" && lines.length > 0 && <section className="mt-3 space-y-2 rounded-lg border border-[#ebdbb8] bg-[#faf5ed] p-3">
                   <Button type="button" variant="secondary" onClick={() => void run(async () => {
                     clearQuote();
                     const result = await request<{ choices: AwardChoice[] }>({ organizationId }, {

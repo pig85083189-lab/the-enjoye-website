@@ -7,6 +7,7 @@ import CourseBagPackagePurchase from "./CourseBagPackagePurchase";
 import Link from "next/link";
 import {OnsiteServiceAdjustment} from "@/features/calendar/OnsiteServiceAdjustment";
 import CheckoutVoucherList from "./CheckoutVoucherList";
+import { CheckoutTicketPicker, type CheckoutTicketChoice } from "@/features/tickets/CheckoutTicketPicker";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Crown, X } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
@@ -368,6 +369,21 @@ export function CheckoutPanel({
     });
 
   const [pendingVoucher,setPendingVoucher]=useState<{draftId:string;transactionId:string;tickets:string[]}|null>(null);
+  const [ticketChoice,setTicketChoice]=useState<CheckoutTicketChoice|null>(null);
+  const [ticketAppliedKey,setTicketAppliedKey]=useState("");
+  const [pendingTicket,setPendingTicket]=useState<{transactionId:string;transactionNumber:string;choice:CheckoutTicketChoice;lines:{name:string;unitPrice:number;quantity:number}[]}|null>(null);
+  async function finishTicketRedemption(p:{transactionId:string;transactionNumber:string;choice:CheckoutTicketChoice;lines:{name:string;unitPrice:number;quantity:number}[]}){
+    const response=await fetch("/api/staff/tickets",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+      action:"redeem",walletEntryId:p.choice.walletEntryId,customerId:checkoutCustomerId,
+      checkoutReference:p.transactionNumber,paymentConfirmed:true,lines:p.lines,
+    })});
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(data.error||"付款已完成，票券尚未扣堂。請重試票券核銷，勿再次付款。");
+    setPendingTicket(null);
+    setTicketChoice(null);
+    setTicketAppliedKey("");
+    onCompleted?.(p.transactionId);
+  }
   useEffect(()=>{
     if(!commerceRemoteWrite || !liveDraft?.id)return;
     const controller=new AbortController();
@@ -1399,7 +1415,27 @@ export function CheckoutPanel({
                   locked={activityAwardActive||courseWalletActive} onActive={setComponentActive} onCompleted={id=>onCompleted?.(id)}/>
               </>
             )}
-            {!readOnly && !activityAwardActive && !componentActive && !courseWalletActive && quote && !pendingVoucher && !selectedRemotePackageId && !selectedVouchers.length && (
+            {!readOnly && commerceRemoteWrite && liveDraft && checkoutCustomerId && !pendingVoucher && !pendingTicket && liveDraft.items.some(line=>line.type==="SERVICE"||line.type==="CUSTOM") && !liveDraft.items.some(line=>line.type==="PACKAGE_PURCHASE"||line.type==="PRODUCT") && (
+              <CheckoutTicketPicker
+                customerId={checkoutCustomerId}
+                kinds={["course","stored_value"]}
+                lines={liveDraft.items.filter(line=>line.type==="SERVICE"||line.type==="CUSTOM").map(line=>({name:line.nameSnapshot,unitPrice:line.unitPrice,quantity:line.quantity}))}
+                disabled={submitting}
+                blockedReason={hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption ? "已使用其他優惠，一筆結帳只能用一個優惠來源；取消其他優惠後才能選票券。" : liveDraft.discounts.length>0 && !ticketChoice ? "已套用其他折扣，一筆結帳只能用一個優惠來源；清除折扣後才能選票券。" : ""}
+                onChange={(choice)=>{
+                  setTicketChoice(choice);
+                  const key=choice?choice.walletEntryId+":"+choice.quote.discountTotal:"";
+                  if(choice && key!==ticketAppliedKey){
+                    void persistRemoteDiscounts([{id:"",type:"ORDER_FIXED",value:choice.quote.discountTotal,label:"票券 "+choice.ticket.name,createdByStaffId:staffId}])
+                      .then(()=>{setTicketAppliedKey(key);setError("");},(err:unknown)=>setError(toCommerceUserMessage(err)));
+                  } else if(!choice && ticketAppliedKey){
+                    setTicketAppliedKey("");
+                    void persistRemoteDiscounts([]).then(()=>setError(""),(err:unknown)=>setError(toCommerceUserMessage(err)));
+                  }
+                }}
+              />
+            )}
+            {!readOnly && !activityAwardActive && !componentActive && !courseWalletActive && !ticketChoice && quote && !pendingVoucher && !selectedRemotePackageId && !selectedVouchers.length && (
               <section className="space-y-2 rounded-2xl border border-border p-3 text-sm">
                 <h3 className="font-semibold">正式福袋優惠試算</h3>
                 {quote.courses.filter(course => course.awards.length).map((course, index) => (
@@ -1443,7 +1479,9 @@ export function CheckoutPanel({
 
         <div className="shrink-0 border-t border-border bg-surface px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <div ref={setWalletActionSlot} />
-          {pendingVoucher ? (
+          {pendingTicket ? (
+            <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-white" onClick={()=>{setSubmitting(true);void finishTicketRedemption(pendingTicket).catch((err:unknown)=>setError(err instanceof Error?err.message:"付款已完成，票券尚未扣堂，請重試。")).finally(()=>setSubmitting(false));}}>重試票券扣堂（不再付款）</button>
+          ) : pendingVoucher ? (
             <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-white" onClick={()=>{setSubmitting(true);void finishVoucherRedemption(pendingVoucher).catch(()=>setError("付款已完成，票券尚未核銷，請重試。")).finally(()=>setSubmitting(false));}}>重試票券核銷（不再付款）</button>
           ) : readOnly ? (
             <Link
@@ -1472,7 +1510,8 @@ export function CheckoutPanel({
               disabled={!canConfirm || submitting || activityAwardActive || componentActive || courseWalletActive || Boolean(selectedRemotePackageId) || Boolean(limitedFormalDraft && !limitedFormalDraft.settlementEnabled)}
               className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => {
-                if (!liveDraft || !canConfirm || submitting || selectedRemotePackageId || pendingVoucher) return;
+                if (!liveDraft || !canConfirm || submitting || selectedRemotePackageId || pendingVoucher || pendingTicket) return;
+                if (ticketChoice && ticketAppliedKey !== ticketChoice.walletEntryId+":"+ticketChoice.quote.discountTotal) { setError("票券折扣還沒套用到本次應收，請稍等折扣顯示後再結帳。"); return; }
                 if (limitedFormalDraft) {
                   if (!limitedFormalDraft.settlementEnabled || selectedVouchers.length || liveDraft.packageRedemption) return;
                   const selections = limitedFormalDraft.courses.flatMap(course => {
@@ -1530,7 +1569,11 @@ export function CheckoutPanel({
                       async (bundle) => {
                         setEditedRemoteDraft(bundle.draft);
                         setWalletNonce((nonce) => nonce + 1);
-                        if (bundle.transaction && selectedVouchers.length) {
+                        if (bundle.transaction && ticketChoice) {
+                          const pending={transactionId:bundle.transaction.id,transactionNumber:bundle.transaction.transactionNumber,choice:ticketChoice,lines:liveDraft.items.filter(line=>line.type==="SERVICE"||line.type==="CUSTOM").map(line=>({name:line.nameSnapshot,unitPrice:line.unitPrice,quantity:line.quantity}))};
+                          setPendingTicket(pending);
+                          try {await finishTicketRedemption(pending);} catch(err:unknown) {setError(err instanceof Error?err.message:"付款已完成，票券尚未扣堂，請重試票券扣堂。");}
+                        } else if (bundle.transaction && selectedVouchers.length) {
                           const pending={draftId:liveDraft.id,transactionId:bundle.transaction.id,tickets:[...selectedVouchers]};
                           setPendingVoucher(pending);
                           try {await finishVoucherRedemption(pending);} catch {setError("付款已完成，票券尚未核銷，請重試票券核銷。");}
