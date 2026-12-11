@@ -7,7 +7,7 @@ import CourseBagPackagePurchase from "./CourseBagPackagePurchase";
 import Link from "next/link";
 import {OnsiteServiceAdjustment} from "@/features/calendar/OnsiteServiceAdjustment";
 import CheckoutVoucherList from "./CheckoutVoucherList";
-import { CheckoutTicketPicker, type CheckoutCoursePurchaseAction, type CheckoutTicketChoice } from "@/features/tickets/CheckoutTicketPicker";
+import { CheckoutTicketPicker, type CheckoutCoursePurchaseAction, type CheckoutCoursePurchaseSubmitOptions, type CheckoutTicketChoice } from "@/features/tickets/CheckoutTicketPicker";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Crown, X } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
@@ -372,8 +372,10 @@ export function CheckoutPanel({
   const [ticketChoice,setTicketChoice]=useState<CheckoutTicketChoice|null>(null);
   // 「用這張票買堂數」選好時，最下方主按鈕改成購買確認（票券框內不再有第二顆確認按鈕）。
   const [coursePurchaseAction,setCoursePurchaseAction]=useState<CheckoutCoursePurchaseAction|null>(null);
-  const coursePurchaseSubmitRef=useRef<(()=>Promise<void>)|null>(null);
+  const coursePurchaseSubmitRef=useRef<((options?:CheckoutCoursePurchaseSubmitOptions)=>Promise<boolean>)|null>(null);
   const [ticketPurchaseFeedback,setTicketPurchaseFeedback]=useState("");
+  const [combinedPaymentMethod,setCombinedPaymentMethod]=useState<PaymentMethod|null>(null);
+  const [pendingCoursePurchase,setPendingCoursePurchase]=useState<{transactionId:string;transactionNumber:string;quantity:number;total:number;combinedTotal:number;paymentMethod:string}|null>(null);
   const [ticketAppliedKey,setTicketAppliedKey]=useState("");
   const [pendingTicket,setPendingTicket]=useState<{transactionId:string;transactionNumber:string;choice:CheckoutTicketChoice;lines:{name:string;unitPrice:number;quantity:number}[]}|null>(null);
   async function finishTicketRedemption(p:{transactionId:string;transactionNumber:string;choice:CheckoutTicketChoice;lines:{name:string;unitPrice:number;quantity:number}[]}){
@@ -387,6 +389,55 @@ export function CheckoutPanel({
     setTicketChoice(null);
     setTicketAppliedKey("");
     onCompleted?.(p.transactionId);
+  }
+  const combinedCourseTotal = total + (coursePurchaseAction?.total ?? 0);
+  const singlePaymentMethod = payments.length===1 ? payments[0].method : payments.length===0 && total===0 ? combinedPaymentMethod : null;
+  const combinedPaymentAllowed = singlePaymentMethod!=null && ["CASH","CARD","TRANSFER","OTHER"].includes(singlePaymentMethod);
+  async function submitCombinedCoursePurchase(){
+    if(!liveDraft || !coursePurchaseAction || submitting || pendingCoursePurchase) return;
+    if(coursePurchaseAction.setupRequired){setError("SQL 未執行，先不要收款。");return;}
+    if(!coursePurchaseAction.valid){setError("請先選要買幾堂。");return;}
+    if(!canConfirm){setError("請先選付款方式。");return;}
+    if(!combinedPaymentAllowed || !singlePaymentMethod){setError("買堂數請選現金、刷卡、轉帳或其他（單一付款）。");return;}
+    if(activityAwardActive || componentActive || courseWalletActive || selectedVouchers.length || selectedRemotePackageId || limitedFormalDraft){setError("已用其他優惠，取消後才能買堂數。");return;}
+    const quantity=coursePurchaseAction.quantity;
+    const purchaseTotal=coursePurchaseAction.total;
+    const combinedTotal=total+purchaseTotal;
+    if(!window.confirm(`確認收款 ${formatTwd(combinedTotal)}？今天療程 ${formatTwd(total)} + 買 ${quantity} 堂 ${formatTwd(purchaseTotal)}。`)) return;
+    setSubmitting(true); setError("");
+    try{
+      const bundle=await submitCommerceRemoteSettle({draftId:liveDraft.id,expectedUpdatedAt:liveDraft.updatedAt});
+      setEditedRemoteDraft(bundle.draft);
+      setWalletNonce((nonce)=>nonce+1);
+      if(!bundle.transaction) throw new Error("療程結帳待確認，勿再收款。請查交易紀錄。");
+      const pending={transactionId:bundle.transaction.id,transactionNumber:bundle.transaction.transactionNumber,quantity,total:purchaseTotal,combinedTotal,paymentMethod:singlePaymentMethod};
+      const credited=await coursePurchaseSubmitRef.current?.({checkoutReference:pending.transactionNumber,paymentMethod:singlePaymentMethod,skipConfirm:true});
+      if(credited){
+        setPendingCoursePurchase(null);
+        setTicketPurchaseFeedback(`已收款 ${formatTwd(combinedTotal)} · 買 ${quantity} 堂入帳`);
+        onCompleted?.(pending.transactionId);
+      }else{
+        setPendingCoursePurchase(pending);
+        setTicketPurchaseFeedback(`已收款 ${formatTwd(combinedTotal)} · 堂數未入帳，請重試，勿再收款`);
+      }
+    }catch(err:unknown){
+      setError(toCommerceUserMessage(err));
+    }finally{setSubmitting(false);}
+  }
+  async function retryCoursePurchaseCredit(){
+    if(!pendingCoursePurchase || submitting) return;
+    setSubmitting(true); setError("");
+    try{
+      const credited=await coursePurchaseSubmitRef.current?.({checkoutReference:pendingCoursePurchase.transactionNumber,paymentMethod:pendingCoursePurchase.paymentMethod,skipConfirm:true});
+      if(credited){
+        const done=pendingCoursePurchase;
+        setPendingCoursePurchase(null);
+        setTicketPurchaseFeedback(`已收款 ${formatTwd(done.combinedTotal)} · 買 ${done.quantity} 堂入帳`);
+        onCompleted?.(done.transactionId);
+      }else{
+        setTicketPurchaseFeedback(`已收款 ${formatTwd(pendingCoursePurchase.combinedTotal)} · 堂數未入帳，請重試，勿再收款`);
+      }
+    }finally{setSubmitting(false);}
   }
   useEffect(()=>{
     if(!commerceRemoteWrite || !liveDraft?.id)return;
@@ -529,6 +580,7 @@ export function CheckoutPanel({
 
   function applySinglePayment(method: PaymentMethod) {
     if (!liveDraft || readOnly) return;
+    setCombinedPaymentMethod(method);
     if (commerceRemoteWrite && REMOTE_DISABLED_PAYMENT_METHODS.includes(method)) {
       setError("此付款方式目前尚未開放");
       return;
@@ -1047,6 +1099,18 @@ export function CheckoutPanel({
                       {formatTwd(total)}
                     </dd>
                   </div>
+                  {coursePurchaseAction ? (
+                    <>
+                      <div className="flex justify-between">
+                        <dt className="text-secondary-text">買 {coursePurchaseAction.quantity} 堂</dt>
+                        <dd className="tabular-nums text-text">{formatTwd(coursePurchaseAction.total)}</dd>
+                      </div>
+                      <div className="flex items-baseline justify-between border-t border-border pt-2">
+                        <dt className="text-[13px] font-semibold text-text">合計</dt>
+                        <dd className="text-[22px] font-semibold tabular-nums tracking-tight text-[#C56B70]">{formatTwd(combinedCourseTotal)}</dd>
+                      </div>
+                    </>
+                  ) : null}
                 </dl>
 
                 {!readOnly ? (
@@ -1426,9 +1490,11 @@ export function CheckoutPanel({
                 memberName={item.customerName || customer?.name || ""}
                 kinds={["course","stored_value"]}
                 allowCoursePurchase
+                therapyTotal={total}
                 lines={liveDraft.items.filter(line=>line.type==="SERVICE"||line.type==="CUSTOM").map(line=>({name:line.nameSnapshot,unitPrice:line.unitPrice,quantity:line.quantity}))}
                 disabled={submitting}
-                blockedReason={hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption ? "已用其他優惠，取消後才能選票。" : liveDraft.discounts.length>0 && !ticketChoice ? "已套用折扣，清除後才能選票。" : ""}
+                blockedReason={hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption ? "已用其他優惠，取消後才能選票。" : ""}
+                todayTicketBlockedReason={liveDraft.discounts.length>0 && !ticketChoice ? "已套用折扣，今天不能再用票；可買堂數。" : ""}
                 onCoursePurchaseChange={setCoursePurchaseAction}
                 coursePurchaseSubmitRef={coursePurchaseSubmitRef}
                 onPurchaseFeedback={setTicketPurchaseFeedback}
@@ -1499,7 +1565,12 @@ export function CheckoutPanel({
               已用其他優惠，取消後才能買堂數。
             </p>
           ) : null}
-          {pendingTicket ? (
+          {pendingCoursePurchase ? (
+            <div className="space-y-2">
+              <p className="text-[12px] text-secondary-text">已收款 {formatTwd(pendingCoursePurchase.combinedTotal)} · 堂數未入帳</p>
+              <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:opacity-50" onClick={()=>{void retryCoursePurchaseCredit();}}>重試堂數入帳（不再付款）</button>
+            </div>
+          ) : pendingTicket ? (
             <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-white" onClick={()=>{setSubmitting(true);void finishTicketRedemption(pendingTicket).catch((err:unknown)=>setError(err instanceof Error?err.message:"付款已完成，票券尚未扣堂，請重試。")).finally(()=>setSubmitting(false));}}>重試票券扣堂（不再付款）</button>
           ) : pendingVoucher ? (
             <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-white" onClick={()=>{setSubmitting(true);void finishVoucherRedemption(pendingVoucher).catch(()=>setError("付款已完成，票券尚未核銷，請重試。")).finally(()=>setSubmitting(false));}}>重試票券核銷（不再付款）</button>
@@ -1525,22 +1596,25 @@ export function CheckoutPanel({
             </button></div>
           ) : courseWalletActive ? null : coursePurchaseAction ? (
             <div className="space-y-2">
-              <p className="text-[12px] text-secondary-text">
-                不含今天療程。
+              <p className="text-[13px] font-medium text-text">
+                今天療程 {formatTwd(total)} + 買 {coursePurchaseAction.quantity} 堂 {formatTwd(coursePurchaseAction.total)} = {formatTwd(combinedCourseTotal)}
               </p>
+              {!combinedPaymentAllowed ? (
+                <p className="text-[12px] text-secondary-text">請選現金、刷卡、轉帳或其他（單一付款）。</p>
+              ) : null}
               <button
                 type="button"
                 data-checkout-course-purchase-confirm
-                disabled={submitting || activityAwardActive || componentActive || coursePurchaseAction.setupRequired || coursePurchaseAction.purchasing || !coursePurchaseAction.valid}
+                disabled={submitting || activityAwardActive || componentActive || coursePurchaseAction.setupRequired || coursePurchaseAction.purchasing || !coursePurchaseAction.valid || !canConfirm || !combinedPaymentAllowed || Boolean(selectedVouchers.length) || Boolean(limitedFormalDraft)}
                 className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-                onClick={() => { void coursePurchaseSubmitRef.current?.(); }}
+                onClick={() => { void submitCombinedCoursePurchase(); }}
               >
-                {coursePurchaseAction.purchasing
-                  ? "購買中…"
+                {submitting || coursePurchaseAction.purchasing
+                  ? "處理中…"
                   : coursePurchaseAction.setupRequired
                     ? "SQL 還沒執行，先不要收款"
                     : coursePurchaseAction.valid
-                      ? `確認收款，購買 ${coursePurchaseAction.quantity} 堂 ${formatTwd(coursePurchaseAction.total)}`
+                      ? `確認收款 ${formatTwd(combinedCourseTotal)}`
                       : "請先選要買幾堂"}
               </button>
             </div>
