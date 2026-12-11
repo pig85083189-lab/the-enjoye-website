@@ -28,7 +28,7 @@ function blankTicket(kind: TicketKind): TicketDefinition {
     payRate: kind === "course" ? null : 85,
     sessionPrice: kind === "course" ? 1240 : null,
     appliesTo: kind === "stored_value" ? ["課程"] : [],
-    usageLimit: kind === "course" ? 20 : null,
+    usageLimit: kind === "course" ? 1 : null,
     expiresOn: null,
     stock: 20,
   };
@@ -307,7 +307,7 @@ export function TicketMakerClient() {
                   />
                 </label>
                 <label className={labelClass}>
-                  限買堂數
+                  一張票可以用幾堂（預設 1 堂）
                   <input
                     className={inputClass}
                     type="number"

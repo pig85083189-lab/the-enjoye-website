@@ -189,7 +189,9 @@ export function CheckoutTicketPicker({
                 >
                   {entry.ticket.name}
                   {entry.remainingUses != null
-                    ? ` · 剩 ${entry.remainingUses} ${entry.ticket.kind === "course" ? "堂" : "次"}`
+                    ? entry.ticket.kind === "course" && entry.remainingUses === 1
+                      ? " · 一張票用一堂、用完失效"
+                      : ` · 剩 ${entry.remainingUses} ${entry.ticket.kind === "course" ? "堂" : "次"}`
                     : ""}
                   {entry.remainingBalance != null
                     ? ` · 可用金額 ${formatTwd(entry.remainingBalance)}`
@@ -208,7 +210,7 @@ export function CheckoutTicketPicker({
               {formatTwd(selectedQuote.discountTotal)} · 應收{" "}
               {formatTwd(selectedQuote.payableTotal)}
               {selectedQuote.usesConsumed > 0
-                ? ` · 本次扣 ${selectedQuote.usesConsumed} ${selected.entry.ticket.kind === "course" ? "堂" : "次"}，剩 ${selectedQuote.remainingUsesAfter ?? 0}`
+                ? ` · 本次扣 ${selectedQuote.usesConsumed} ${selected.entry.ticket.kind === "course" ? "堂" : "次"}，剩 ${selectedQuote.remainingUsesAfter ?? 0}${selectedQuote.remainingUsesAfter === 0 ? "，用完失效" : ""}`
                 : ""}
               。結帳完成才會扣票。
             </p>

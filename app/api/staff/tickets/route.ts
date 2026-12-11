@@ -633,10 +633,29 @@ export async function POST(req: Request) {
     const byName = new Map(
       (existingTickets.data ?? []).map((row) => [`${row.kind}:${row.name}`, row.id as string]),
     );
+    const existingByKey = new Map(
+      (existingTickets.data ?? []).map((row) => [`${row.kind}:${row.name}`, row]),
+    );
     let createdTickets = 0;
+    let updatedTickets = 0;
     for (const template of set.tickets) {
       const key = `${template.kind}:${template.name}`;
-      if (byName.has(key)) continue;
+      const existing = existingByKey.get(key);
+      if (existing) {
+        // 重新套用範例時，同步範例的堂數／次數上限（例如課程券改一張一堂）；
+        // 只改 usage_limit，不覆寫店家改過的價格、庫存等其他欄位，
+        // 也不影響已發出票券的剩餘堂數。
+        if ((existing.usage_limit ?? null) !== template.usageLimit) {
+          const updated = await db
+            .from("ticket_definitions")
+            .update({ usage_limit: template.usageLimit, updated_at: new Date().toISOString() })
+            .eq("organization_id", auth.orgId)
+            .eq("id", existing.id);
+          if (updated.error) return reply({ error: "更新範例票券失敗" }, 503);
+          updatedTickets += 1;
+        }
+        continue;
+      }
       const inserted = await db
         .from("ticket_definitions")
         .insert({
@@ -697,8 +716,9 @@ export async function POST(req: Request) {
     }
     return reply({
       createdTickets,
+      updatedTickets,
       createdActivities,
-      message: `已套用「${set.title}」：新增 ${createdTickets} 張票、${createdActivities} 個活動草稿。請檢查數字後，在活動遊戲設計區按儲存並開始活動；不會自動開始販售。`,
+      message: `已套用「${set.title}」：新增 ${createdTickets} 張票、更新 ${updatedTickets} 張票的堂數／次數上限、${createdActivities} 個活動草稿。請檢查數字後，在活動遊戲設計區按儲存並開始活動；不會自動開始販售。已發出的票券剩餘堂數不會改變。`,
     });
   }
 
