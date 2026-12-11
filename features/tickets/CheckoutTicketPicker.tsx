@@ -26,6 +26,12 @@ export type CheckoutTicketChoice = {
  * 「用這張票買堂數」選好時，通知結帳面板把最下方主按鈕換成購買確認。
  * 票券框內不再放第二顆確認按鈕，避免兩個金額、兩顆按鈕讓人按錯。
  */
+export type CheckoutCoursePurchaseSubmitOptions = {
+  checkoutReference?: string;
+  paymentMethod?: string;
+  skipConfirm?: boolean;
+};
+
 export type CheckoutCoursePurchaseAction = {
   quantity: number;
   total: number;
@@ -52,8 +58,10 @@ export function CheckoutTicketPicker({
   kinds,
   lines,
   allowCoursePurchase = false,
+  therapyTotal = 0,
   disabled = false,
   blockedReason = "",
+  todayTicketBlockedReason = "",
   onChange,
   onCoursePurchaseChange,
   coursePurchaseSubmitRef,
@@ -67,14 +75,20 @@ export function CheckoutTicketPicker({
   lines: RedemptionLine[];
   /** 療程結帳開啟：課程價格券可以選買幾堂（付單堂價 × 堂數，堂數之後再扣）。 */
   allowCoursePurchase?: boolean;
+  /** 今天療程應收（已含既有折扣）；買堂數時與購買金額合併顯示。 */
+  therapyTotal?: number;
   disabled?: boolean;
   /** 有其他優惠已選時傳入原因，票券不能同時用（一筆結帳一個優惠來源）。 */
   blockedReason?: string;
+  /** 今天療程已套用其他折扣：今天不能再用票折抵，但仍可買堂數合併結帳。 */
+  todayTicketBlockedReason?: string;
   onChange: (choice: CheckoutTicketChoice | null) => void;
   /** 買堂數模式的狀態（null = 不是買堂數模式，下方按鈕維持一般療程結帳）。 */
   onCoursePurchaseChange?: (action: CheckoutCoursePurchaseAction | null) => void;
   /** 結帳面板最下方按鈕按下時，呼叫這裡登記的購買函式。 */
-  coursePurchaseSubmitRef?: { current: (() => Promise<void>) | null };
+  coursePurchaseSubmitRef?: {
+    current: ((options?: CheckoutCoursePurchaseSubmitOptions) => Promise<boolean>) | null;
+  };
   /** 購買結果／錯誤訊息，同步顯示在結帳面板下方按鈕附近，不用捲到遠處找。 */
   onPurchaseFeedback?: (message: string) => void;
 }) {
@@ -86,7 +100,7 @@ export function CheckoutTicketPicker({
   const [purchaseSetupMessage, setPurchaseSetupMessage] = useState("");
   const [courseMode, setCourseMode] = useState<"buy" | "today">("buy");
   const [purchaseQuantity, setPurchaseQuantity] = useState(1);
-  const [paymentMethod, setPaymentMethod] = useState("CASH");
+  const [paymentMethod] = useState("CASH");
   const [paymentReference, setPaymentReference] = useState("");
   const [purchasing, setPurchasing] = useState(false);
   const [purchaseMessage, setPurchaseMessage] = useState("");
@@ -193,31 +207,35 @@ export function CheckoutTicketPicker({
       ? purchaseQuote.maxPurchaseQuantity
       : (selectedTicket?.maxPurchaseQuantity ?? 20);
 
-  async function purchaseCourseSessions() {
-    if (!selected || !isCoursePriceTicket || purchasing) return;
+  async function purchaseCourseSessions(
+    options?: CheckoutCoursePurchaseSubmitOptions,
+  ): Promise<boolean> {
+    if (!selected || !isCoursePriceTicket || purchasing) return false;
     if (purchaseSetupRequired) {
       setPurchaseMessage(
         purchaseSetupMessage ||
           "SQL 未執行，先不要收款。",
       );
-      return;
+      return false;
     }
     if (typeof purchaseQuote === "string" || !purchaseQuote) {
       setPurchaseMessage(typeof purchaseQuote === "string" ? purchaseQuote : "選堂數");
-      return;
+      return false;
     }
     const reference =
+      options?.checkoutReference?.trim() ||
       paymentReference.trim() ||
       `課程票購買-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${Math.random()
         .toString(36)
         .slice(2, 8)
         .toUpperCase()}`;
     if (
+      !options?.skipConfirm &&
       !window.confirm(
-        `確認收款 ${formatTwd(purchaseQuote.total)}？買 ${purchaseQuote.quantity} 堂。`,
+        `確認收款 ${formatTwd(therapyTotal + purchaseQuote.total)}？今天療程 ${formatTwd(therapyTotal)} + 買 ${purchaseQuote.quantity} 堂 ${formatTwd(purchaseQuote.total)}。`,
       )
     )
-      return;
+      return false;
     setPurchasing(true);
     setPurchaseMessage("購買中…");
     try {
@@ -232,7 +250,7 @@ export function CheckoutTicketPicker({
           memberPhone,
           memberName,
           quantity: purchaseQuote.quantity,
-          paymentMethod,
+          paymentMethod: options?.paymentMethod || paymentMethod,
           checkoutReference: reference,
           paymentConfirmed: true,
         }),
@@ -240,21 +258,22 @@ export function CheckoutTicketPicker({
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         setPurchaseMessage(
-          data.error || "購買失敗，未扣票。勿重複收款。",
+          data.error || "堂數未入帳。勿再收款，請重試入帳。",
         );
-        return;
+        return false;
       }
       setPurchaseMessage(
-        data.message ||
-          `已買 ${purchaseQuote.quantity} 堂，${formatTwd(purchaseQuote.total)}。`,
+        `已買 ${purchaseQuote.quantity} 堂 · ${formatTwd(purchaseQuote.total)}`,
       );
       setSelectedId("");
       setPurchaseQuantity(1);
       setPaymentReference("");
       onChange(null);
       setReloadNonce((value) => value + 1);
+      return true;
     } catch {
-      setPurchaseMessage("結果待確認，先查票券紀錄。勿重複收款。");
+      setPurchaseMessage("結果待確認，先查票券紀錄。勿再收款。");
+      return false;
     } finally {
       setPurchasing(false);
     }
@@ -292,7 +311,7 @@ export function CheckoutTicketPicker({
   // 每次 render 都登記最新購買函式，讓最下方按鈕用到最新堂數與付款方式。
   useEffect(() => {
     if (coursePurchaseSubmitRef)
-      coursePurchaseSubmitRef.current = () => purchaseCourseSessions();
+      coursePurchaseSubmitRef.current = (options) => purchaseCourseSessions(options);
   });
   useEffect(
     () => () => {
@@ -316,7 +335,12 @@ export function CheckoutTicketPicker({
   useEffect(() => {
     if (!selectedId) return;
     if (isCoursePriceTicket && courseMode === "buy") {
-      // 買堂數是另外一筆購買，不折抵今天這筆療程結帳。
+      // 買堂數不折抵今天療程；金額在下方合併收款。
+      onChange(null);
+      return;
+    }
+    if (todayTicketBlockedReason) {
+      // 今天已套用其他折扣：不能再用票折抵今天療程（買堂數模式不受影響）。
       onChange(null);
       return;
     }
@@ -334,7 +358,7 @@ export function CheckoutTicketPicker({
       quote: selected.quote,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId, linesKey, wallet, courseMode, isCoursePriceTicket]);
+  }, [selectedId, linesKey, wallet, courseMode, isCoursePriceTicket, todayTicketBlockedReason]);
 
   if (!customerId) return null;
 
@@ -435,7 +459,7 @@ export function CheckoutTicketPicker({
               {courseMode === "buy" ? (
                 <>
                   <p className="text-sm">
-                    單堂 {formatTwd(selected.entry.ticket.sessionPrice ?? 0)} · 最多買 {maxBuy} 堂 · 不含今天療程
+                    單堂 {formatTwd(selected.entry.ticket.sessionPrice ?? 0)} · 最多買 {maxBuy} 堂
                   </p>
                   {purchaseSetupRequired ? (
                     <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
@@ -491,36 +515,12 @@ export function CheckoutTicketPicker({
                         </button>
                       </span>
                     </label>
-                    <label className="block text-sm font-medium">
-                      付款方式
-                      <select
-                        value={paymentMethod}
-                        disabled={disabled || purchasing}
-                        onChange={(event) => setPaymentMethod(event.target.value)}
-                        className="mt-1 block min-h-10 rounded-lg border border-border bg-surface px-3 py-2 text-sm"
-                      >
-                        <option value="CASH">現金</option>
-                        <option value="CARD">刷卡</option>
-                        <option value="TRANSFER">轉帳</option>
-                        <option value="OTHER">其他</option>
-                      </select>
-                    </label>
-                    <label className="block min-w-44 flex-1 text-sm font-medium">
-                      收據編號（可空白）
-                      <input
-                        value={paymentReference}
-                        disabled={disabled || purchasing}
-                        onChange={(event) => setPaymentReference(event.target.value)}
-                        className="mt-1 block min-h-10 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
-                        placeholder="例：收據編號"
-                      />
-                    </label>
                   </div>
                   <p role="status" className="text-base font-bold">
                     {typeof purchaseQuote === "string"
                       ? purchaseQuote
                       : purchaseQuote
-                        ? `${purchaseQuote.quantity} 堂 × ${formatTwd(purchaseQuote.unitPrice)} = ${formatTwd(purchaseQuote.total)}`
+                        ? `今天療程 ${formatTwd(therapyTotal)} + 買 ${purchaseQuote.quantity} 堂 ${formatTwd(purchaseQuote.total)} = ${formatTwd(therapyTotal + purchaseQuote.total)}`
                         : ""}
                   </p>
                   <p role="status" className="rounded-lg bg-[#faf5ed] px-3 py-2 text-sm font-medium">
@@ -533,6 +533,8 @@ export function CheckoutTicketPicker({
                           : "選堂數後按下方按鈕。"}
                   </p>
                 </>
+              ) : todayTicketBlockedReason ? (
+                <p className="text-sm">{todayTicketBlockedReason}</p>
               ) : (
                 <p className="text-sm">按下方按鈕確認收款。</p>
               )}
@@ -548,7 +550,10 @@ export function CheckoutTicketPicker({
               {purchaseMessage}
             </p>
           ) : null}
-          {selectedQuote && selected && !(isCoursePriceTicket && courseMode === "buy") ? (
+          {todayTicketBlockedReason && selected && !(isCoursePriceTicket && courseMode === "buy") && !isCoursePriceTicket ? (
+            <p role="status" className="text-sm font-medium">{todayTicketBlockedReason}</p>
+          ) : null}
+          {selectedQuote && selected && !todayTicketBlockedReason && !(isCoursePriceTicket && courseMode === "buy") ? (
             <p role="status" className="text-sm font-medium">
               已選「{selected.entry.ticket.name}」：原價{" "}
               {formatTwd(selectedQuote.originalTotal)} · 省{" "}
