@@ -34,11 +34,22 @@ export async function GET(request: Request) {
       if (filters.source === "booking" || !result.receipts.length) {
         return Response.json({...result, receipts: result.receipts.map(publicReceipt)}, {headers});
       }
-      const bookingScope = await resolveHistoryScope(booking, organizationId, identity.membership.locationIds);
-      const origins = await readBookingWalletOrigins(scope, bookingScope, result.receipts);
+      let proof: Awaited<ReturnType<typeof readBookingWalletOrigins>> | null = null;
+      try {
+        const bookingScope = await resolveHistoryScope(booking, organizationId, identity.membership.locationIds);
+        proof = await readBookingWalletOrigins(scope, bookingScope, result.receipts);
+      } catch {
+        // A receipt still needs to be visible when the other database is unavailable.
+        console.error("[staff-transactions] wallet_evidence_unavailable");
+      }
       return Response.json({
         ...result,
-        receipts: result.receipts.map(row=>({...publicReceipt(row), bookingWalletOrigin: origins.get(row.id)})),
+        evidenceUnavailable: proof === null,
+        receipts: result.receipts.map(row=>({
+          ...publicReceipt(row),
+          bookingWalletOrigin: proof?.origins.get(row.id),
+          bookingWalletPending: proof?.evidence.has(row.id) && !proof.origins.has(row.id),
+        })),
       }, {headers});
     }
     const [bookingScope,financeScope] = await Promise.all([

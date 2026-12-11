@@ -65,11 +65,24 @@ async function receipts(scope: Scope, finance=false) {
 }
 
 export function financeWalletMirrors(booking: readonly Receipt[], finance: readonly Receipt[], links: readonly LedgerLink[]) {
-  const bookingsByKey = new Map(booking.flatMap(r => r.draft?.app_id ? [[r.draft.app_id,r] as const] : []));
+  const bookingsByKey = new Map<string, Receipt>();
+  const ambiguousKeys = new Set<string>();
+  for (const row of booking) {
+    const key = row.draft?.app_id;
+    if (!key) continue;
+    if (bookingsByKey.has(key)) ambiguousKeys.add(key);
+    bookingsByKey.set(key, row);
+  }
+  const proofCount = new Map<string, number>();
+  for (const link of links) {
+    if (!link.transaction_id || !link.effect_key?.startsWith("booking-checkout:")) continue;
+    proofCount.set(link.transaction_id, (proofCount.get(link.transaction_id) ?? 0) + 1);
+  }
   const financeById = new Map(finance.map(r => [r.id,r]));
   return new Set(links.flatMap(link => {
     if (!link.effect_key?.startsWith("booking-checkout:") || !link.transaction_id) return [];
     const checkoutKey = link.effect_key.slice("booking-checkout:".length);
+    if (ambiguousKeys.has(checkoutKey) || proofCount.get(link.transaction_id) !== 1) return [];
     const receipt = bookingsByKey.get(checkoutKey);
     const mirror = financeById.get(link.transaction_id);
     const wallet = receipt?.payments.filter(p => p.method === "STORED_VALUE").reduce((sum,p) => sum+p.amount_minor,0);
@@ -165,3 +178,4 @@ export async function getProductionTransactionHistory(organizationId: string, bo
   }
   return {transactions, customers:[...customers.values()], locations:[...locations.values()]};
 }
+

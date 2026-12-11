@@ -77,30 +77,33 @@ export async function readBookingWalletOrigins(
   finance: Scope,
   booking: Scope,
   receipts: EvidenceReceipt[],
-): Promise<Map<string, string>> {
+): Promise<{origins: Map<string,string>; evidence: Set<string>}> {
   const prefix = "booking-checkout:";
-  const candidates = receipts.filter(row => row.app_id?.startsWith("stx-"));
-  if (!candidates.length || !booking.locations.length) return new Map();
+  const origins = new Map<string,string>();
+  const evidence = new Set<string>();
+  if (!receipts.length || !finance.locations.length) return {origins,evidence};
   const { data: entries, error: entryError } = await finance.db.from("stored_value_ledger_entries")
     .select("transaction_id,effect_key,amount_delta_minor")
     .eq("organization_id", finance.organizationId).eq("type", "PAYMENT")
     .in("location_id", finance.locations.map(row=>row.id))
-    .in("transaction_id", candidates.map(row=>row.id)).like("effect_key", prefix + "%")
+    .in("transaction_id", receipts.map(row=>row.id)).like("effect_key", prefix + "%")
     .returns<WalletProof[]>();
   if (entryError || !entries) throw entryError ?? new Error("wallet_evidence_unavailable");
 
   const proofByReceipt = new Map<string, WalletProof>();
   const ambiguous = new Set<string>();
-  const appIdByReceipt = new Map(candidates.map(row=>[row.id,row.app_id]));
+  const appIdByReceipt = new Map(receipts.map(row=>[row.id,row.app_id]));
   for (const entry of entries) {
-    if (!entry.effect_key.startsWith(prefix) || entry.amount_delta_minor >= 0 ||
+    if (!entry.effect_key.startsWith(prefix) || !appIdByReceipt.has(entry.transaction_id)) continue;
+    if (evidence.has(entry.transaction_id)) ambiguous.add(entry.transaction_id);
+    evidence.add(entry.transaction_id);
+    if (entry.amount_delta_minor >= 0 ||
         appIdByReceipt.get(entry.transaction_id) !== "stx-" + entry.effect_key.slice(prefix.length)) continue;
-    if (proofByReceipt.has(entry.transaction_id)) ambiguous.add(entry.transaction_id);
     proofByReceipt.set(entry.transaction_id, entry);
   }
   for (const id of ambiguous) proofByReceipt.delete(id);
   const keys = [...new Set([...proofByReceipt.values()].map(proof=>proof.effect_key.slice(prefix.length)))];
-  if (!keys.length) return new Map();
+  if (!keys.length || !booking.locations.length) return {origins,evidence};
 
   const { data: original, error: originalError } = await booking.db.from("transactions")
     .select("id,app_id,draft:checkout_drafts!transactions_checkout_draft_id_fkey!inner(app_id),payments:transaction_payments(amount_minor)")
@@ -115,14 +118,13 @@ export async function readBookingWalletOrigins(
     const key = row.draft.app_id;
     originalsByKey.set(key, [...(originalsByKey.get(key) ?? []),row]);
   }
-  const result = new Map<string,string>();
   for (const [id, proof] of proofByReceipt) {
     const matches = originalsByKey.get(proof.effect_key.slice(prefix.length));
     if (matches?.length !== 1) continue;
     const row = matches[0];
     if (row.payments.reduce((sum,payment)=>sum+payment.amount_minor,0) === -proof.amount_delta_minor) {
-      result.set(id, row.app_id ?? row.id);
+      origins.set(id, row.app_id ?? row.id);
     }
   }
-  return result;
+  return {origins,evidence};
 }
