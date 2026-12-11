@@ -1,0 +1,348 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  exampleTickets,
+  ticketKindHints,
+  ticketKindLabels,
+  ticketSummary,
+  validateTicket,
+  type TicketDefinition,
+  type TicketKind,
+} from "@/lib/tickets/ticket-definitions";
+
+const STORAGE_KEY = "ticket-maker-v1";
+const kinds: TicketKind[] = ["stored_value", "product", "course"];
+const scopePresets: Record<TicketKind, string[]> = {
+  stored_value: ["課程"],
+  product: ["精油全部", "保養品", "指定商品"],
+  course: ["臉部護理", "身體舒壓", "孕媽咪 SPA"],
+};
+
+function blankTicket(kind: TicketKind): TicketDefinition {
+  return {
+    id: `ticket-${Date.now()}`,
+    kind,
+    name: "",
+    payRate: kind === "course" ? null : 85,
+    sessionPrice: kind === "course" ? 1240 : null,
+    appliesTo: kind === "stored_value" ? ["課程"] : [],
+    usageLimit: kind === "course" ? 20 : null,
+    expiresOn: null,
+    stock: 20,
+  };
+}
+
+const inputClass =
+  "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900";
+const labelClass = "block text-sm font-medium text-stone-700";
+
+export function TicketMakerClient() {
+  const [tickets, setTickets] = useState<TicketDefinition[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [filter, setFilter] = useState<TicketKind | "all">("all");
+  const [draft, setDraft] = useState<TicketDefinition>(() => blankTicket("stored_value"));
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) setTickets(JSON.parse(raw) as TicketDefinition[]);
+    } catch {
+      // 讀不到就從空白開始，不影響舊系統
+    }
+    setLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (loaded) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(tickets));
+  }, [tickets, loaded]);
+
+  const visible = useMemo(
+    () => tickets.filter((t) => filter === "all" || t.kind === filter),
+    [tickets, filter],
+  );
+
+  function save() {
+    const error = validateTicket(draft);
+    if (error) {
+      setMessage(error);
+      return;
+    }
+    const clean = { ...draft, name: draft.name.trim(), isExample: undefined };
+    setTickets((prev) => {
+      const index = prev.findIndex((t) => t.id === clean.id);
+      if (index >= 0) return prev.map((t) => (t.id === clean.id ? clean : t));
+      return [clean, ...prev];
+    });
+    setMessage(`已儲存「${clean.name}」到我的票券。這一步還不會發給客人，也不會改到正式活動。`);
+    setDraft(blankTicket(clean.kind));
+  }
+
+  function copyExample(ticket: TicketDefinition) {
+    setDraft({ ...ticket, id: `ticket-${Date.now()}`, isExample: undefined });
+    setMessage("已複製範例到左邊表單，改成你們店的數字再按儲存票券。");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  const isCourseFixed = draft.kind === "course";
+
+  return (
+    <main className="mx-auto max-w-6xl px-4 py-6">
+      <h1 className="text-2xl font-bold text-stone-900">票券製作器</h1>
+      <p className="mt-1 text-sm text-stone-500">
+        先做票券，再設計活動讓客人拿到票券。這是新增功能，舊的特殊活動設計還在，不會被換掉。
+      </p>
+      <p className="mt-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        第一步先做票券庫：這裡儲存的票券先存在這台裝置上預覽，還不會發給客人、不會寫入正式獎池，
+        也不會改到正在販售的精油／儲值福袋。下一步才會把票券接到活動抽獎與結帳。
+      </p>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <section className="rounded-2xl border border-stone-200 bg-white p-5">
+          <h2 className="font-bold text-stone-900">做一張票</h2>
+          <p className="mt-1 text-xs text-stone-500">這張票是什麼功能？</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {kinds.map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                onClick={() => setDraft(blankTicket(kind))}
+                className={`rounded-full px-3 py-1.5 text-sm ${
+                  draft.kind === kind
+                    ? "bg-pink-700 font-bold text-white"
+                    : "border border-stone-300 text-stone-700"
+                }`}
+              >
+                {ticketKindLabels[kind]}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-stone-500">{ticketKindHints[draft.kind]}</p>
+
+          <div className="mt-4 grid gap-4">
+            <label className={labelClass}>
+              票券名稱
+              <input
+                className={inputClass}
+                value={draft.name}
+                placeholder={
+                  draft.kind === "stored_value"
+                    ? "例：儲值 8 折券"
+                    : draft.kind === "product"
+                      ? "例：精油 7 折券"
+                      : "例：課程單堂 $1,240 券"
+                }
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+              />
+            </label>
+
+            {isCourseFixed ? (
+              <div className="grid grid-cols-2 gap-3">
+                <label className={labelClass}>
+                  單堂價格（NT$）
+                  <input
+                    className={inputClass}
+                    type="number"
+                    value={draft.sessionPrice ?? ""}
+                    onChange={(e) =>
+                      setDraft({ ...draft, sessionPrice: e.target.value ? Number(e.target.value) : null })
+                    }
+                  />
+                </label>
+                <label className={labelClass}>
+                  限買堂數
+                  <input
+                    className={inputClass}
+                    type="number"
+                    value={draft.usageLimit ?? ""}
+                    placeholder="不限"
+                    onChange={(e) =>
+                      setDraft({ ...draft, usageLimit: e.target.value ? Number(e.target.value) : null })
+                    }
+                  />
+                </label>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <label className={labelClass}>
+                  折扣（實付 %，85 = 85 折）
+                  <input
+                    className={inputClass}
+                    type="number"
+                    value={draft.payRate ?? ""}
+                    onChange={(e) =>
+                      setDraft({ ...draft, payRate: e.target.value ? Number(e.target.value) : null })
+                    }
+                  />
+                </label>
+                <label className={labelClass}>
+                  使用上限（次，空白 = 不限）
+                  <input
+                    className={inputClass}
+                    type="number"
+                    value={draft.usageLimit ?? ""}
+                    placeholder="不限"
+                    onChange={(e) =>
+                      setDraft({ ...draft, usageLimit: e.target.value ? Number(e.target.value) : null })
+                    }
+                  />
+                </label>
+              </div>
+            )}
+
+            <div>
+              <span className={labelClass}>適用{draft.kind === "product" ? "產品" : "課程"}（可複選，店家自己選）</span>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {scopePresets[draft.kind].map((item) => {
+                  const active = draft.appliesTo.includes(item);
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          appliesTo: active
+                            ? draft.appliesTo.filter((x) => x !== item)
+                            : [...draft.appliesTo, item],
+                        })
+                      }
+                      className={`rounded-full px-3 py-1 text-xs ${
+                        active ? "bg-pink-100 font-bold text-pink-900" : "border border-stone-300 text-stone-600"
+                      }`}
+                    >
+                      {item}
+                      {active ? " ✓" : ""}
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                className={`${inputClass} mt-2`}
+                value={draft.appliesTo.join("、")}
+                placeholder="也可以自己打，用、分隔；空白 = 全部適用"
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    appliesTo: e.target.value.split(/[、,]/).map((x) => x.trim()).filter(Boolean),
+                  })
+                }
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className={labelClass}>
+                到期日（空白 = 無期限）
+                <input
+                  className={inputClass}
+                  type="date"
+                  value={draft.expiresOn ?? ""}
+                  onChange={(e) => setDraft({ ...draft, expiresOn: e.target.value || null })}
+                />
+              </label>
+              <label className={labelClass}>
+                庫存（可發行張數）
+                <input
+                  className={inputClass}
+                  type="number"
+                  value={draft.stock}
+                  onChange={(e) => setDraft({ ...draft, stock: Number(e.target.value) })}
+                />
+              </label>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={save}
+            className="mt-5 w-full rounded-xl bg-pink-700 px-4 py-3 font-bold text-white"
+          >
+            儲存票券
+          </button>
+          {message ? <p className="mt-3 text-sm text-stone-600">{message}</p> : null}
+        </section>
+
+        <section className="rounded-2xl border border-stone-200 bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-stone-900">我的票券</h2>
+            <div className="flex gap-1 text-xs">
+              {(["all", ...kinds] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => setFilter(kind)}
+                  className={`rounded-full px-2.5 py-1 ${
+                    filter === kind ? "bg-stone-900 font-bold text-white" : "border border-stone-300"
+                  }`}
+                >
+                  {kind === "all" ? "全部" : ticketKindLabels[kind]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {visible.length === 0 ? (
+            <p className="mt-4 text-sm text-stone-500">
+              還沒有票券。左邊做一張，或從下面範例複製一張來改。
+            </p>
+          ) : (
+            <ul className="mt-4 grid gap-3">
+              {visible.map((ticket) => (
+                <li key={ticket.id} className="rounded-xl border border-dashed border-pink-300 bg-pink-50 p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-bold text-stone-900">🎟 {ticket.name}</p>
+                      <p className="mt-1 text-xs text-stone-500">
+                        {ticketKindLabels[ticket.kind]} · {ticketSummary(ticket)}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 gap-2 text-xs">
+                      <button type="button" className="underline" onClick={() => setDraft(ticket)}>
+                        編輯
+                      </button>
+                      <button
+                        type="button"
+                        className="underline"
+                        onClick={() => setTickets((prev) => prev.filter((t) => t.id !== ticket.id))}
+                      >
+                        刪除
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <h3 className="mt-6 font-bold text-stone-900">範例票券（可複製修改）</h3>
+          <p className="mt-1 text-xs text-stone-500">
+            這些只是範例，金額與折扣都可以改成你們店的數字，不會寫入正式活動或獎池。
+          </p>
+          <ul className="mt-3 grid gap-2">
+            {exampleTickets
+              .filter((t) => filter === "all" || t.kind === filter)
+              .map((ticket) => (
+                <li
+                  key={ticket.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-stone-200 px-3 py-2 text-sm"
+                >
+                  <span>
+                    🎟 {ticket.name}
+                    <span className="block text-xs text-stone-500">{ticketSummary(ticket)}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyExample(ticket)}
+                    className="shrink-0 rounded-lg border border-pink-700 px-3 py-1.5 text-xs font-bold text-pink-700"
+                  >
+                    複製來改
+                  </button>
+                </li>
+              ))}
+          </ul>
+        </section>
+      </div>
+    </main>
+  );
+}
