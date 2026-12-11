@@ -3,7 +3,7 @@ import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { getProductionTransactionHistory, resolveHistoryScope } from "@/lib/commerce/production-transaction-history";
 
-import { parseReceiptSearch, readReceiptSearch, readBookingWalletOrigins, readCombinedReceiptSearch, readFinanceEvents } from "@/lib/commerce/receipt-search";
+import { parseReceiptSearch, readReceiptSearch, readBookingWalletOrigins, readCombinedReceiptSearch, readFinanceEvents, readReceiptWorkspaceSummary, resolveBookingReceiptId } from "@/lib/commerce/receipt-search";
 
 const headers = { "Cache-Control": "private, no-store" };
 const readers = new Set(["OWNER","MANAGER","RECEPTIONIST","ACCOUNTANT"]);
@@ -35,7 +35,24 @@ export async function GET(request: Request) {
           resolveHistoryScope(booking,organizationId,identity.membership.locationIds),
           resolveHistoryScope(finance,organizationId,identity.membership.locationIds),
         ]);
-        return Response.json(await readCombinedReceiptSearch(bookingScope,financeScope,filters),{headers});
+        const result = await readCombinedReceiptSearch(bookingScope,financeScope,filters);
+        // The workspace header needs today / this-month totals, which cannot
+        // be computed from one page. The summary is computed from bounded
+        // date windows; a null summary means a window exceeded its cap and
+        // the UI shows "—" instead of a wrong total. A failed summary must
+        // never hide the receipt list.
+        if (params.get("summary") === "workspace") {
+          try {
+            const summary = await readReceiptWorkspaceSummary(
+              organizationId, bookingScope, financeScope, filters.location, new Date(),
+            );
+            return Response.json({ ...result, summary }, { headers });
+          } catch (summaryError) {
+            console.error("[staff-transactions] receipt_summary_unavailable", summaryError);
+            return Response.json({ ...result, summary: null }, { headers });
+          }
+        }
+        return Response.json(result,{headers});
       }
       if (filters.source === "all" && filters.detail &&
           (filters.detailSource === "wallet" || filters.detailSource === "package")) {
@@ -46,6 +63,18 @@ export async function GET(request: Request) {
       const source = filters.source === "all" ? filters.detailSource : filters.source;
       const db = source === "booking" ? booking : finance;
       const scope = await resolveHistoryScope(db, organizationId, identity.membership.locationIds);
+      // A Booking receipt can be addressed by app id (?id=<app id> deep
+      // link); resolve it to its uuid, scoped to the staff member's
+      // branches, before the detail read. An unknown app id reads as an
+      // empty result, the same as an unknown uuid.
+      if (source === "booking" && filters.detail &&
+          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(filters.detail)) {
+        const resolved = await resolveBookingReceiptId(scope, filters.detail);
+        if (!resolved) {
+          return Response.json({ receipts: [], more: false, locations: scope.locations }, { headers });
+        }
+        filters.detail = resolved;
+      }
       const result = await readReceiptSearch(scope, filters);
       const publicReceipt = ({ app_id, customer_id: _customerId, ...row }: (typeof result.receipts)[number]) => ({
         ...row,
@@ -85,6 +114,11 @@ export async function GET(request: Request) {
         })),
       }, {headers});
     }
+    // Legacy full-pull history (no view=receipts). The transaction workspace
+    // no longer calls this: it reads the merged, paged receipt search above.
+    // Kept for compatibility until no other caller is confirmed, then remove
+    // it together with getProductionTransactionHistory; do not add new
+    // callers — a full pull of up to 250 x 80 rows is what STEP 2 removed.
     const [bookingScope,financeScope] = await Promise.all([
       resolveHistoryScope(booking,organizationId,identity.membership.locationIds),
       resolveHistoryScope(finance,organizationId,identity.membership.locationIds),
@@ -97,6 +131,7 @@ export async function GET(request: Request) {
       {status:503,headers});
   }
 }
+
 
 
 

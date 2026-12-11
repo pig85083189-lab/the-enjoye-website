@@ -1,5 +1,14 @@
 "use client";
 
+/**
+ * @deprecated The transactions workspace no longer uses this hook. It called
+ * the no-view branch of /api/staff/transactions, which full-pulls the whole
+ * history (getProductionTransactionHistory, 250 rows x up to 80 pages) in one
+ * response. The workspace now reads the merged, paged receipt search through
+ * usePagedReceiptTransactions (use-paged-receipt-transactions.ts). This hook
+ * is kept only because the legacy full-pull API branch is still exercised by
+ * the route isolation test; do not add new callers.
+ */
 import { useEffect, useState } from "react";
 import type { Transaction } from "@/lib/commerce/domain";
 

@@ -3,7 +3,9 @@
 import Link from "next/link";
 import {
   Suspense,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
@@ -15,7 +17,13 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { TransactionQuickView } from "@/features/transactions/TransactionQuickView";
-import { useCommerceRemoteTransactions } from "@/features/transactions/use-commerce-remote-transactions";
+import {
+  fetchPagedReceiptDetail,
+  fetchReceiptByManagementKey,
+  usePagedReceiptTransactions,
+  type PagedReceiptFilters,
+} from "@/features/transactions/use-paged-receipt-transactions";
+import type { Transaction } from "@/lib/commerce/domain";
 import { listAppointments } from "@/lib/appointments/store";
 import {
   getCommerceRevision,
@@ -68,6 +76,44 @@ const SUMMARY_VALUE: Record<"default" | "primary" | "warning" | "success", strin
   warning: "text-[#C08A3E]",
   success: "text-[#5C7F66]",
 };
+
+/** Asia/Taipei calendar day, for the server-side date window. */
+function taipeiYmd(date: Date): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+function dateFilterRange(
+  date: TransactionDateFilter,
+  now: Date,
+): { from?: string; to?: string } {
+  const today = taipeiYmd(now);
+  const dayMs = 86400000;
+  const at = (offsetDays: number) => taipeiYmd(new Date(now.getTime() + offsetDays * dayMs));
+  if (date === "today") return { from: today, to: today };
+  if (date === "yesterday") return { from: at(-1), to: at(-1) };
+  if (date === "7d") return { from: at(-6), to: today };
+  if (date === "month") return { from: `${today.slice(0, 8)}01`, to: today };
+  return {};
+}
+
+/**
+ * The workspace has one search box for member name, phone, and receipt
+ * number; the receipts API has separate member and receipt filters. A query
+ * containing a letter (e.g. TX-20261210-0001) is a receipt number; anything
+ * else (a name, or digits-only phone) is a member search. The client-side
+ * query filter is skipped in paged mode because the server already applied
+ * it — the page rows have no phone number to match against.
+ */
+function queryToServerParams(query: string): { member?: string; receipt?: string } {
+  const trimmed = query.trim();
+  if (!trimmed) return {};
+  return /[A-Za-z]/.test(trimmed) ? { receipt: trimmed } : { member: trimmed };
+}
 
 function ListSkeleton() {
   return (
@@ -127,9 +173,34 @@ function TransactionsInner({
   const [voidBusy, setVoidBusy] = useState(false);
   const [voidError, setVoidError] = useState("");
 
-  const remoteTransactionState = useCommerceRemoteTransactions({
+  // Paged receipt search (STEP 2). The old hook pulled the whole history in
+  // one response; this one reads the merged, paged receipt search
+  // (view=receipts, source=all, 20 a page) with the workspace filters
+  // applied server-side.
+  const [page, setPage] = useState(1);
+  const [cursors, setCursors] = useState<string[]>([""]);
+  const [enriched, setEnriched] = useState<Record<string, Transaction>>({});
+  const [deepLinked, setDeepLinked] = useState<Transaction | null>(null);
+  const deepLinkAttempted = useRef<string | null>(null);
+
+  const serverFilters: PagedReceiptFilters = useMemo(() => {
+    const range = dateFilterRange(filters.date, now);
+    return {
+      ...queryToServerParams(filters.query),
+      status: filters.status,
+      from: range.from,
+      to: range.to,
+      method: filters.payment,
+      location: branch || undefined,
+    };
+  }, [filters, branch, now]);
+
+  const pagedState = usePagedReceiptTransactions({
     organizationId: organization.id,
     enabled: commerceRemoteReadPilot,
+    filters: serverFilters,
+    page,
+    cursor: cursors[page - 1] ?? "",
   });
   const customers = useCrmJson(
     () =>
@@ -143,33 +214,37 @@ function TransactionsInner({
     [commerceRemoteReadPilot, organization.id],
   );
   const locations = useMemo(
-    () => commerceRemoteReadPilot && remoteTransactionState.status==="data"
-      ? remoteTransactionState.locations ?? []
+    () => commerceRemoteReadPilot && pagedState.status === "data"
+      ? pagedState.locations
       : listLocations(organization.id).map(row=>({id:row.id,name:row.name})),
-    [commerceRemoteReadPilot,organization.id,remoteTransactionState],
+    [commerceRemoteReadPilot,organization.id,pagedState],
   );
 
   const transactions = useMemo(() => {
     void commerceRev;
     if (!isClient) return [];
     if (commerceRemoteReadPilot) {
-      return remoteTransactionState.status === "data"
-        ? remoteTransactionState.transactions
-        : [];
+      if (pagedState.status !== "data") return [];
+      const merged = pagedState.transactions.map((row) => enriched[row.id] ?? row);
+      return deepLinked && !merged.some((row) => row.id === deepLinked.id)
+        ? [deepLinked, ...merged]
+        : merged;
     }
     return listTransactions(organization.id);
   }, [
     commerceRemoteReadPilot,
     commerceRev,
+    deepLinked,
+    enriched,
     isClient,
     organization.id,
-    remoteTransactionState,
+    pagedState,
   ]);
 
   const remoteCustomers = useMemo(
     () =>
-      remoteTransactionState.status === "data" ? remoteTransactionState.customers : [],
-    [remoteTransactionState],
+      pagedState.status === "data" ? pagedState.customers : [],
+    [pagedState],
   );
 
   const appointments = useMemo(() => {
@@ -240,19 +315,83 @@ function TransactionsInner({
     () =>
       filterTransactionRows(branchRows, {
         status: statusFilter,
-        query,
+        // In paged mode the server already applied the search box (member /
+        // receipt); re-applying it here would drop phone matches, because
+        // page rows carry no phone number.
+        query: commerceRemoteReadPilot ? "" : query,
         date: dateFilter,
         payment: paymentFilter,
         now,
       }),
-    [branchRows,dateFilter, now, paymentFilter, query, statusFilter],
+    [branchRows, commerceRemoteReadPilot, dateFilter, now, paymentFilter, query, statusFilter],
   );
 
-  const summary = useMemo(() => countTransactionSummary(branchRows, now), [branchRows,now]);
-  const breakdown = useMemo(
-    () => countTodayPaymentBreakdown(branchRows, now),
-    [branchRows,now],
+  // In paged mode the header totals come from the server summary (bounded
+  // today / this-month windows), not from the current page. A null server
+  // summary means the totals are unavailable and the UI shows "—" instead
+  // of a wrong total.
+  const serverSummary = commerceRemoteReadPilot && pagedState.status === "data"
+    ? pagedState.summary
+    : null;
+  const serverBreakdown = commerceRemoteReadPilot && pagedState.status === "data"
+    ? pagedState.breakdown
+    : null;
+  const summary = useMemo(
+    () => (commerceRemoteReadPilot ? serverSummary : countTransactionSummary(branchRows, now)),
+    [branchRows, commerceRemoteReadPilot, now, serverSummary],
   );
+  const breakdown = useMemo(
+    () => (commerceRemoteReadPilot ? serverBreakdown : countTodayPaymentBreakdown(branchRows, now)),
+    [branchRows, commerceRemoteReadPilot, now, serverBreakdown],
+  );
+  const summaryReady = Boolean(summary);
+
+  // Detail on demand: list rows carry lines and payments, but a row selected
+  // from a deep link (or a row whose lines were not returned) is enriched
+  // with its receipt detail so the quick view shows the full lines,
+  // payments, and the Booking customer profile link.
+  useEffect(() => {
+    if (!commerceRemoteReadPilot || !selectedTransactionId) return;
+    const row = rows.find((candidate) => candidate.transactionId === selectedTransactionId);
+    if (!row || row.transaction.ledgerOnly || row.transaction.items.length > 0) return;
+    if (enriched[selectedTransactionId]) return;
+    let cancelled = false;
+    const isFinance = row.transaction.id.startsWith("finance:");
+    const source = isFinance ? ("finance" as const) : ("booking" as const);
+    const detail = isFinance
+      ? row.transaction.id.slice("finance:".length)
+      : row.transaction.id;
+    void fetchPagedReceiptDetail(organization.id, source, detail).then((detailResult) => {
+      if (cancelled || !detailResult) return;
+      if (detailResult.bookingCustomerAppId) {
+        detailResult.transaction.bookingCustomerAppId = detailResult.bookingCustomerAppId;
+      }
+      setEnriched((previous) => ({ ...previous, [selectedTransactionId]: detailResult.transaction }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [commerceRemoteReadPilot, enriched, organization.id, rows, selectedTransactionId]);
+
+  // Deep link (?id=<managementKey>): the linked receipt may live on a later
+  // page, so fetch it directly once the first page has loaded and prepend
+  // it to the list. This is the transaction-continuation path (including
+  // resuming a verified oil bag payment from a receipt link).
+  useEffect(() => {
+    if (!commerceRemoteReadPilot || !inboundId) return;
+    if (deepLinkAttempted.current === inboundId) return;
+    if (rows.some((candidate) => candidate.transactionId === inboundId)) return;
+    if (pagedState.status !== "data") return;
+    deepLinkAttempted.current = inboundId;
+    let cancelled = false;
+    void fetchReceiptByManagementKey(organization.id, inboundId).then((detailResult) => {
+      if (cancelled || !detailResult) return;
+      setDeepLinked(detailResult.transaction);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [commerceRemoteReadPilot, deepLinkAttempted, inboundId, organization.id, pagedState, rows]);
 
   const selectedFromAll = resolveSelectedTransactionRow(rows, selectedTransactionId);
   const selectedStillVisible = !shouldResetTransactionSelection({
@@ -293,9 +432,12 @@ function TransactionsInner({
       query: next.query ?? filters.query,
     };
     setFilters(merged);
+    // A filter change restarts the paged search from page 1.
+    setPage(1);
+    setCursors([""]);
     const nextVisible = filterTransactionRows(branchRows, {
       status: merged.status,
-      query: merged.query,
+      query: commerceRemoteReadPilot ? "" : merged.query,
       date: merged.date,
       payment: merged.payment,
       now,
@@ -308,6 +450,17 @@ function TransactionsInner({
     ) {
       setSelectedTransactionId(null);
     }
+  }
+
+  function goPage(nextPage: number) {
+    if (nextPage < 1 || nextPage === page) return;
+    if (nextPage > page) {
+      const cursor = pagedState.status === "data" ? pagedState.nextCursor : null;
+      if (!cursor) return;
+      setCursors((previous) => [...previous.slice(0, page), cursor]);
+    }
+    setPage(nextPage);
+    setSelectedTransactionId(null);
   }
 
   function handleRowKeyDown(event: KeyboardEvent<HTMLElement>, id: string) {
@@ -336,10 +489,16 @@ function TransactionsInner({
     }
   }
 
-  const loaded = isClient && (!commerceRemoteReadPilot || ["data","empty"].includes(remoteTransactionState.status));
+  const loaded = isClient && (!commerceRemoteReadPilot || pagedState.status === "data");
   const canRefund = membership?.role === "OWNER" || membership?.role === "MANAGER";
-  const emptyAll = isClient && rows.length === 0;
-  const emptyFiltered = isClient && rows.length > 0 && visible.length === 0;
+  const hasActiveFilter =
+    statusFilter !== "all" || dateFilter !== "all" || paymentFilter !== "all" ||
+    query.trim() !== "" || branch !== "";
+  const emptyAll = isClient && rows.length === 0 && (!commerceRemoteReadPilot || !hasActiveFilter);
+  const emptyFiltered =
+    isClient &&
+    ((rows.length === 0 && commerceRemoteReadPilot && hasActiveFilter) ||
+      (rows.length > 0 && visible.length === 0));
   const contextLabel = [organization.name, currentLocation?.name]
     .filter(Boolean)
     .join(" · ");
@@ -368,25 +527,25 @@ function TransactionsInner({
       <section className="mb-2.5 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <SummaryCard
           label="今日實收"
-          value={loaded ? formatTwd(summary.todayExternalInflowMinor) : "—"}
+          value={loaded && summaryReady ? formatTwd(summary!.todayExternalInflowMinor) : "—"}
           accent="success"
           emphasis="amount"
         />
         <SummaryCard
           label="今日交易"
-          value={loaded ? `${summary.todayTransactionCount} 筆` : "—"}
+          value={loaded && summaryReady ? `${summary!.todayTransactionCount} 筆` : "—"}
           emphasis="count"
         />
         <SummaryCard
           label="本月實收"
-          value={loaded ? formatTwd(summary.monthExternalInflowMinor) : "—"}
+          value={loaded && summaryReady ? formatTwd(summary!.monthExternalInflowMinor) : "—"}
           hint="外部付款"
           accent="primary"
           emphasis="amount"
         />
         <SummaryCard
           label="已作廢"
-          value={loaded ? `${summary.voidedCount} 筆` : "—"}
+          value={loaded && summaryReady ? `${summary!.voidedCount} 筆` : "—"}
           emphasis="count"
         />
       </section>
@@ -397,7 +556,7 @@ function TransactionsInner({
       >
         <BreakdownRow
           title="今日收款方式"
-          items={breakdown.external.map((row) => ({
+          items={(breakdown?.external ?? []).map((row) => ({
             key: String(row.method),
             label: row.label,
             amountMinor: isClient ? row.amountMinor : 0,
@@ -409,18 +568,18 @@ function TransactionsInner({
           items={[
             {
               key: "PACKAGE_REDEMPTION",
-              label: isClient
+              label: isClient && summary
                 ? `套票 ${summary.todayPackageSessions} 堂`
                 : "套票",
-              amountMinor: isClient ? summary.todayPackageRedeemedMinor : 0,
-              count: isClient ? summary.todayPackageSessions : 0,
+              amountMinor: isClient && summary ? summary.todayPackageRedeemedMinor : 0,
+              count: isClient && summary ? summary.todayPackageSessions : 0,
               unit: "堂",
             },
             {
               key: "STORED_VALUE",
               label:"儲值金抵用",
-              amountMinor:breakdown.nonCash.find(row=>row.method==="STORED_VALUE")?.amountMinor ?? 0,
-              count:breakdown.nonCash.find(row=>row.method==="STORED_VALUE")?.count ?? 0,
+              amountMinor:breakdown?.nonCash.find(row=>row.method==="STORED_VALUE")?.amountMinor ?? 0,
+              count:breakdown?.nonCash.find(row=>row.method==="STORED_VALUE")?.count ?? 0,
               unit: "筆",
             },
           ]}
@@ -495,7 +654,7 @@ function TransactionsInner({
               {locations.length>1 && (
                 <select aria-label="分店" value={branch}
                   className="h-7 rounded-full border border-border bg-surface px-2 text-[11px]"
-                  onChange={event=>{setBranch(event.target.value);setSelectedTransactionId(null);}}>
+                  onChange={event=>{setBranch(event.target.value);setPage(1);setCursors([""]);setSelectedTransactionId(null);}}>
                   <option value="">全部分店</option>
                   {locations.map(location=><option key={location.id} value={location.id}>{location.name}</option>)}
                 </select>
@@ -519,9 +678,9 @@ function TransactionsInner({
             </div>
           </div>
 
-          {commerceRemoteReadPilot && remoteTransactionState.status==="error" ? (
+          {commerceRemoteReadPilot && pagedState.status==="error" ? (
             <Card padding="lg" className="text-center">
-              <p role="alert">{remoteTransactionState.message}</p>
+              <p role="alert">{pagedState.message}</p>
               <Button className="mt-3" onClick={()=>window.location.reload()}>重新載入</Button>
             </Card>
           ) : !loaded ? (
@@ -590,6 +749,28 @@ function TransactionsInner({
                 ))}
               </div>
             </>
+          )}
+          {commerceRemoteReadPilot && loaded && !emptyAll && !emptyFiltered && (
+            <nav className="mt-3 flex flex-wrap gap-2" aria-label="交易分頁">
+              {page > 1 && (
+                <button
+                  type="button"
+                  className="h-9 min-h-9 rounded-xl border border-border bg-surface px-4 text-[13px] text-text"
+                  onClick={() => goPage(page - 1)}
+                >
+                  上一頁
+                </button>
+              )}
+              {pagedState.status === "data" && pagedState.more && (
+                <button
+                  type="button"
+                  className="h-9 min-h-9 rounded-xl border border-border bg-surface px-4 text-[13px] text-text"
+                  onClick={() => goPage(page + 1)}
+                >
+                  下一頁
+                </button>
+              )}
+            </nav>
           )}
         </div>
 
