@@ -10,6 +10,7 @@ import {
   type TicketDefinition,
   type TicketKind,
 } from "@/lib/tickets/ticket-definitions";
+import { ticketTemplateSets } from "@/lib/tickets/ticket-templates";
 
 const STORAGE_KEY = "ticket-maker-v1";
 const kinds: TicketKind[] = ["stored_value", "product", "course"];
@@ -144,19 +145,64 @@ export function TicketMakerClient() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  async function applyExamples(setId: string, title: string) {
+    if (!cloudReady) {
+      setMessage("雲端票券表還沒建立，不能套用範例。請先執行票券串接 SQL。");
+      return;
+    }
+    try {
+      const response = await fetch("/api/staff/tickets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "applyExamples", setId }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "套用範例失敗");
+      setMessage(data.message ?? `已套用${title}`);
+      const reload = await fetch("/api/staff/tickets", { cache: "no-store" });
+      const fresh = await reload.json();
+      if (reload.ok && !fresh.setupRequired) setTickets(fresh.tickets ?? []);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "套用範例失敗");
+    }
+  }
+
   const isCourseFixed = draft.kind === "course";
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-6">
       <h1 className="text-2xl font-bold text-stone-900">票券製作器</h1>
       <p className="mt-1 text-sm text-stone-500">
-        先做票券，再設計活動讓客人拿到票券。這是新增功能，舊的特殊活動設計還在，不會被換掉。
+        先做票券，再設計活動讓客人拿到票券，結帳時在票券結帳核銷使用。這是唯一的活動系統。
       </p>
       <p className="mt-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
         票券會存到雲端票券庫（雲端表還沒建立時先存在這台裝置預覽）。
         做好票之後，去<a className="font-bold underline" href="/staff/ticket-games">活動遊戲設計區</a>
-        選獎品票設計活動。這裡不會改到正在販售的精油／儲值福袋。
+        選獎品票設計活動。也可以先套用下方範例，一次建立整組票券與活動草稿。
       </p>
+
+      <section className="mt-6 rounded-2xl border border-pink-200 bg-pink-50 p-5">
+        <h2 className="font-bold text-stone-900">一鍵套用範例（可編輯）</h2>
+        <p className="mt-1 text-sm text-stone-600">
+          按下去會建立整組票券和活動草稿，數字都可以改；不會自動開始販售。
+          檢查後去活動遊戲設計區按儲存並開始活動。
+        </p>
+        <div className="mt-3 grid gap-3 md:grid-cols-3">
+          {ticketTemplateSets.map((set) => (
+            <div key={set.id} className="rounded-xl bg-white p-4">
+              <p className="font-bold text-stone-900">{set.title}</p>
+              <p className="mt-1 text-xs text-stone-500">{set.description}</p>
+              <button
+                type="button"
+                onClick={() => void applyExamples(set.id, set.title)}
+                className="mt-3 w-full rounded-xl bg-pink-700 px-3 py-2 text-sm font-bold text-white"
+              >
+                套用{set.title}
+              </button>
+            </div>
+          ))}
+        </div>
+      </section>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <section className="rounded-2xl border border-stone-200 bg-white p-5">

@@ -11,6 +11,11 @@ import {
   validateTicketGame,
   type TicketGameActivity,
 } from "@/lib/tickets/ticket-game";
+import { ticketTemplateSets } from "@/lib/tickets/ticket-templates";
+import {
+  quoteTicketRedemption,
+  validateRedemptionLines,
+} from "@/lib/tickets/ticket-redemption";
 
 export const dynamic = "force-dynamic";
 
@@ -30,12 +35,15 @@ function isMissingTable(error: { code?: string; message?: string } | null): bool
   );
 }
 
-async function authorizedOrg(db: Db) {
+const DESIGN_ROLES = ["OWNER", "MANAGER"];
+const CHECKOUT_ROLES = ["OWNER", "MANAGER", "RECEPTIONIST", "STAFF"];
+
+async function authorizedOrg(db: Db, roles: string[] = DESIGN_ROLES) {
   const auth = await getAuthenticatedStaffMembership();
   if (
     auth.status !== "ok" ||
     !auth.membership.isActive ||
-    !["OWNER", "MANAGER"].includes(auth.membership.role)
+    !roles.includes(auth.membership.role)
   ) {
     return null;
   }
@@ -48,6 +56,29 @@ async function authorizedOrg(db: Db) {
     .maybeSingle();
   if (found.error || !found.data) return null;
   return { orgId: found.data.id as string, actor: auth.membership.userId };
+}
+
+function isMissingRedemptionSetup(error: { code?: string; message?: string } | null): boolean {
+  return Boolean(
+    error &&
+      (error.code === "42P01" ||
+        error.code === "PGRST205" ||
+        error.code === "PGRST204" ||
+        error.code === "42703" ||
+        /ticket_redemptions|remaining_balance/.test(error.message ?? "")),
+  );
+}
+
+const redemptionSetupMessage =
+  "票券核銷表還沒建立。請先在 Finance SQL Editor 執行「票券核銷-餘額與紀錄表」SQL，再回來結帳核銷。";
+
+async function insertWalletEntry(db: Db, values: Record<string, unknown>) {
+  const select =
+    "id,member_key,ticket_definition_id,activity_id,status,remaining_uses,payment_reference,created_at";
+  const first = await db.from("ticket_wallet_entries").insert(values).select(select).single();
+  if (!first.error || !isMissingRedemptionSetup(first.error)) return first;
+  const { remaining_balance: _ignored, ...rest } = values;
+  return db.from("ticket_wallet_entries").insert(rest).select(select).single();
 }
 
 function ticketFromRow(row: Record<string, unknown>): TicketDefinition {
@@ -111,9 +142,45 @@ async function loadAll(db: Db, orgId: string) {
   };
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   const db = createBeautyOsFinanceClient();
   if (!db) return reply({ error: "資料庫無法使用" }, 503);
+  const memberKey = new URL(req.url).searchParams.get("memberKey")?.trim() ?? "";
+  if (memberKey) {
+    const auth = await authorizedOrg(db, CHECKOUT_ROLES);
+    if (!auth) return reply({ error: "無操作權限" }, 403);
+    if (memberKey.length > 120) return reply({ error: "會員姓名或電話太長" }, 400);
+    const wallet = await db
+      .from("ticket_wallet_entries")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("member_key", memberKey)
+      .eq("status", "available")
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (wallet.error) {
+      return isMissingTable(wallet.error)
+        ? reply({ setupRequired: true, message: redemptionSetupMessage, wallet: [] })
+        : reply({ error: "讀取會員票券失敗" }, 503);
+    }
+    const ticketIds = [...new Set((wallet.data ?? []).map((row) => row.ticket_definition_id))];
+    const tickets = ticketIds.length
+      ? await db.from("ticket_definitions").select("*").eq("organization_id", auth.orgId).in("id", ticketIds)
+      : { data: [], error: null };
+    if (tickets.error) return reply({ error: "讀取會員票券失敗" }, 503);
+    const byId = new Map((tickets.data ?? []).map((row) => [row.id, ticketFromRow(row)]));
+    return reply({
+      setupRequired: false,
+      wallet: (wallet.data ?? []).map((row) => ({
+        id: row.id,
+        memberKey: row.member_key,
+        status: row.status,
+        remainingUses: row.remaining_uses,
+        remainingBalance: row.remaining_balance ?? null,
+        ticket: byId.get(row.ticket_definition_id) ?? null,
+      })).filter((entry) => entry.ticket),
+    });
+  }
   const auth = await authorizedOrg(db);
   if (!auth) return reply({ error: "無操作權限" }, 403);
   const data = await loadAll(db, auth.orgId);
@@ -139,8 +206,6 @@ export async function POST(req: Request) {
   }
   const db = createBeautyOsFinanceClient();
   if (!db) return reply({ error: "資料庫無法使用" }, 503);
-  const auth = await authorizedOrg(db);
-  if (!auth) return reply({ error: "無操作權限" }, 403);
 
   let x: Record<string, unknown>;
   try {
@@ -150,6 +215,11 @@ export async function POST(req: Request) {
   } catch {
     return reply({ error: "格式錯誤" }, 400);
   }
+  const checkoutAction = ["redeem", "returnRedemption", "listRedemptions"].includes(
+    String(x.action ?? ""),
+  );
+  const auth = await authorizedOrg(db, checkoutAction ? CHECKOUT_ROLES : DESIGN_ROLES);
+  if (!auth) return reply({ error: "無操作權限" }, 403);
 
   const setupReply = () =>
     reply(
@@ -326,20 +396,17 @@ export async function POST(req: Request) {
       .maybeSingle();
     if (ticketRow.error || !ticketRow.data) return reply({ error: "找不到獎品票" }, 503);
     const ticket = ticketFromRow(ticketRow.data);
-    const inserted = await db
-      .from("ticket_wallet_entries")
-      .insert({
-        organization_id: auth.orgId,
-        member_key: memberKey,
-        ticket_definition_id: ticket.id,
-        activity_id: activityId,
-        status: "available",
-        remaining_uses: ticket.usageLimit,
-        payment_reference: paymentReference,
-        issued_by: auth.actor,
-      })
-      .select("id,member_key,ticket_definition_id,activity_id,status,remaining_uses,payment_reference,created_at")
-      .single();
+    const inserted = await insertWalletEntry(db, {
+      organization_id: auth.orgId,
+      member_key: memberKey,
+      ticket_definition_id: ticket.id,
+      activity_id: activityId,
+      status: "available",
+      remaining_uses: ticket.usageLimit,
+      remaining_balance: ticket.kind === "stored_value" ? activity.topUpAmount : null,
+      payment_reference: paymentReference,
+      issued_by: auth.actor,
+    });
     if (inserted.error) return reply({ error: "發票到會員票券包失敗" }, 503);
     return reply({ ticket, walletEntry: inserted.data, gameType: activity.gameType });
   }
@@ -409,22 +476,287 @@ export async function POST(req: Request) {
       .maybeSingle();
     if (ticketRow.error || !ticketRow.data) return reply({ error: "找不到這張票" }, 503);
     const ticket = ticketFromRow(ticketRow.data);
-    const inserted = await db
-      .from("ticket_wallet_entries")
-      .insert({
-        organization_id: auth.orgId,
-        member_key: memberKey,
-        ticket_definition_id: ticket.id,
-        activity_id: activityId,
-        status: "available",
-        remaining_uses: ticket.usageLimit,
-        payment_reference: paymentReference,
-        issued_by: auth.actor,
-      })
-      .select("id,member_key,ticket_definition_id,activity_id,status,remaining_uses,payment_reference,created_at")
-      .single();
+    const inserted = await insertWalletEntry(db, {
+      organization_id: auth.orgId,
+      member_key: memberKey,
+      ticket_definition_id: ticket.id,
+      activity_id: activityId,
+      status: "available",
+      remaining_uses: ticket.usageLimit,
+      remaining_balance: ticket.kind === "stored_value" ? activity.topUpAmount : null,
+      payment_reference: paymentReference,
+      issued_by: auth.actor,
+    });
     if (inserted.error) return reply({ error: "發票到會員票券包失敗" }, 503);
     return reply({ ticket, walletEntry: inserted.data, gameType: activity.gameType });
+  }
+
+  if (x.action === "applyExamples") {
+    const set = ticketTemplateSets.find((item) => item.id === x.setId);
+    if (!set) return reply({ error: "請選擇要套用的範例" }, 400);
+    const existingTickets = await db
+      .from("ticket_definitions")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .limit(500);
+    if (existingTickets.error)
+      return isMissingTable(existingTickets.error)
+        ? setupReply()
+        : reply({ error: "讀取票券庫失敗" }, 503);
+    const byName = new Map(
+      (existingTickets.data ?? []).map((row) => [`${row.kind}:${row.name}`, row.id as string]),
+    );
+    let createdTickets = 0;
+    for (const template of set.tickets) {
+      const key = `${template.kind}:${template.name}`;
+      if (byName.has(key)) continue;
+      const inserted = await db
+        .from("ticket_definitions")
+        .insert({
+          organization_id: auth.orgId,
+          kind: template.kind,
+          name: template.name,
+          pay_rate: template.payRate,
+          session_price: template.sessionPrice,
+          applies_to: template.appliesTo,
+          usage_limit: template.usageLimit,
+          expires_on: template.expiresOn,
+          stock: template.stock,
+          created_by: auth.actor,
+          updated_at: new Date().toISOString(),
+        })
+        .select("id")
+        .single();
+      if (inserted.error) return reply({ error: "建立範例票券失敗" }, 503);
+      byName.set(key, inserted.data.id as string);
+      createdTickets += 1;
+    }
+    const existingActivities = await db
+      .from("ticket_game_activities")
+      .select("id,name")
+      .eq("organization_id", auth.orgId)
+      .limit(200);
+    if (existingActivities.error) return reply({ error: "讀取活動失敗" }, 503);
+    const activityNames = new Set((existingActivities.data ?? []).map((row) => row.name));
+    let createdActivities = 0;
+    for (const template of set.activities) {
+      if (activityNames.has(template.name)) continue;
+      const prizes = template.prizes.map((prize) => {
+        const ticket = set.tickets.find((item) => item.name === prize.ticketName);
+        return {
+          ticketId: byName.get(`${ticket?.kind}:${prize.ticketName}`) ?? "",
+          weight: prize.weight,
+          stock: prize.stock,
+        };
+      });
+      if (prizes.some((prize) => !uuidPattern.test(prize.ticketId)))
+        return reply({ error: "範例票券對應失敗，請重新套用" }, 503);
+      const inserted = await db.from("ticket_game_activities").insert({
+        organization_id: auth.orgId,
+        name: template.name,
+        game_type: template.gameType,
+        status: "draft",
+        participation: template.participation,
+        bag_price: template.bagPrice,
+        top_up_amount: template.topUpAmount,
+        starts_on: null,
+        ends_on: null,
+        prizes,
+        created_by: auth.actor,
+        updated_at: new Date().toISOString(),
+      });
+      if (inserted.error) return reply({ error: "建立範例活動失敗" }, 503);
+      createdActivities += 1;
+    }
+    return reply({
+      createdTickets,
+      createdActivities,
+      message: `已套用「${set.title}」：新增 ${createdTickets} 張票、${createdActivities} 個活動草稿。請檢查數字後，在活動遊戲設計區按儲存並開始活動；不會自動開始販售。`,
+    });
+  }
+
+  if (x.action === "listRedemptions") {
+    const rows = await db
+      .from("ticket_redemptions")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .order("created_at", { ascending: false })
+      .limit(50);
+    if (rows.error) {
+      return isMissingRedemptionSetup(rows.error)
+        ? reply({ setupRequired: true, message: redemptionSetupMessage, redemptions: [] })
+        : reply({ error: "讀取核銷紀錄失敗" }, 503);
+    }
+    return reply({ setupRequired: false, redemptions: rows.data ?? [] });
+  }
+
+  if (x.action === "redeem") {
+    const walletEntryId = typeof x.walletEntryId === "string" ? x.walletEntryId : "";
+    const memberKey = typeof x.memberKey === "string" ? x.memberKey.trim() : "";
+    const checkoutReference =
+      typeof x.checkoutReference === "string" ? x.checkoutReference.trim() : "";
+    if (!uuidPattern.test(walletEntryId) || !memberKey || memberKey.length > 120)
+      return reply({ error: "請填會員姓名或電話，並選一張票" }, 400);
+    if (!checkoutReference || checkoutReference.length > 120)
+      return reply({ error: "請填收據編號或結帳備註，避免重複核銷" }, 400);
+    if (x.paymentConfirmed !== true)
+      return reply({ error: "核銷前請確認客人已依折扣後金額付款" }, 400);
+    const lines = validateRedemptionLines(x.lines);
+    if (typeof lines === "string") return reply({ error: lines }, 400);
+
+    const existing = await db
+      .from("ticket_redemptions")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("checkout_reference", checkoutReference)
+      .maybeSingle();
+    if (existing.error) {
+      return isMissingRedemptionSetup(existing.error)
+        ? reply({ setupRequired: true, error: redemptionSetupMessage }, 409)
+        : reply({ error: "核銷失敗，請稍後再試" }, 503);
+    }
+    if (existing.data) {
+      return reply({
+        alreadyRedeemed: true,
+        redemption: existing.data,
+        message: "這筆結帳已經核銷過了，不會重複扣票。",
+      });
+    }
+
+    const wallet = await db
+      .from("ticket_wallet_entries")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("id", walletEntryId)
+      .maybeSingle();
+    if (wallet.error || !wallet.data) return reply({ error: "找不到這張會員票券" }, 404);
+    if (wallet.data.member_key !== memberKey)
+      return reply({ error: "這張票不是這位會員的，不能使用" }, 403);
+    if (wallet.data.status !== "available")
+      return reply({ error: "這張票目前不能使用（已用完、已退回或已到期）" }, 409);
+    const ticketRow = await db
+      .from("ticket_definitions")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("id", wallet.data.ticket_definition_id)
+      .maybeSingle();
+    if (ticketRow.error || !ticketRow.data) return reply({ error: "找不到票券內容" }, 503);
+    const ticket = ticketFromRow(ticketRow.data);
+    const quote = quoteTicketRedemption({
+      ticket,
+      remainingUses: wallet.data.remaining_uses,
+      remainingBalance: wallet.data.remaining_balance ?? null,
+      lines,
+      today: new Date().toISOString().slice(0, 10),
+    });
+    if (typeof quote === "string") return reply({ error: quote }, 400);
+
+    const inserted = await db
+      .from("ticket_redemptions")
+      .insert({
+        organization_id: auth.orgId,
+        wallet_entry_id: walletEntryId,
+        member_key: memberKey,
+        checkout_reference: checkoutReference,
+        kind: ticket.kind,
+        lines: quote.lines,
+        original_total: quote.originalTotal,
+        discount_total: quote.discountTotal,
+        payable_total: quote.payableTotal,
+        uses_consumed: quote.usesConsumed,
+        balance_consumed: quote.balanceConsumed,
+        status: "redeemed",
+        created_by: auth.actor,
+      })
+      .select("*")
+      .single();
+    if (inserted.error) {
+      return isMissingRedemptionSetup(inserted.error)
+        ? reply({ setupRequired: true, error: redemptionSetupMessage }, 409)
+        : reply({ error: "核銷失敗，不會扣票，請稍後再試" }, 503);
+    }
+
+    const exhausted =
+      (quote.remainingUsesAfter != null && quote.remainingUsesAfter <= 0) ||
+      (quote.remainingBalanceAfter != null && quote.remainingBalanceAfter <= 0);
+    const walletValues: Record<string, unknown> = {
+      remaining_uses: quote.remainingUsesAfter,
+      status: exhausted ? "used" : "available",
+      used_at: new Date().toISOString(),
+    };
+    if (quote.remainingBalanceAfter != null)
+      walletValues.remaining_balance = quote.remainingBalanceAfter;
+    let walletUpdate = db
+      .from("ticket_wallet_entries")
+      .update(walletValues)
+      .eq("organization_id", auth.orgId)
+      .eq("id", walletEntryId)
+      .eq("status", "available");
+    walletUpdate =
+      wallet.data.remaining_uses == null
+        ? walletUpdate.is("remaining_uses", null)
+        : walletUpdate.eq("remaining_uses", wallet.data.remaining_uses);
+    const updated = await walletUpdate.select("id").maybeSingle();
+    if (updated.error || !updated.data) {
+      await db
+        .from("ticket_redemptions")
+        .update({ status: "returned", returned_by: auth.actor, returned_at: new Date().toISOString() })
+        .eq("organization_id", auth.orgId)
+        .eq("id", inserted.data.id);
+      return reply({ error: "這張票剛被使用或狀態改變，本次沒有扣票，請重新讀取" }, 409);
+    }
+    return reply({ redemption: inserted.data, quote, ticket });
+  }
+
+  if (x.action === "returnRedemption") {
+    const redemptionId = typeof x.redemptionId === "string" ? x.redemptionId : "";
+    if (!uuidPattern.test(redemptionId)) return reply({ error: "請選要退回的核銷紀錄" }, 400);
+    if (x.confirmed !== true)
+      return reply({ error: "退回前請確認這筆結帳已退款或作廢" }, 400);
+    const found = await db
+      .from("ticket_redemptions")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("id", redemptionId)
+      .maybeSingle();
+    if (found.error) {
+      return isMissingRedemptionSetup(found.error)
+        ? reply({ setupRequired: true, error: redemptionSetupMessage }, 409)
+        : reply({ error: "讀取核銷紀錄失敗" }, 503);
+    }
+    if (!found.data) return reply({ error: "找不到這筆核銷紀錄" }, 404);
+    if (found.data.status === "returned")
+      return reply({ alreadyReturned: true, message: "這筆已經退回過了，不會重複加回。" });
+    const wallet = await db
+      .from("ticket_wallet_entries")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("id", found.data.wallet_entry_id)
+      .maybeSingle();
+    if (wallet.error || !wallet.data) return reply({ error: "找不到原會員票券" }, 404);
+    const marked = await db
+      .from("ticket_redemptions")
+      .update({ status: "returned", returned_by: auth.actor, returned_at: new Date().toISOString() })
+      .eq("organization_id", auth.orgId)
+      .eq("id", redemptionId)
+      .eq("status", "redeemed")
+      .select("id")
+      .maybeSingle();
+    if (marked.error || !marked.data)
+      return reply({ error: "這筆狀態剛改變，請重新讀取" }, 409);
+    const walletValues: Record<string, unknown> = { status: "available", used_at: null };
+    if (found.data.uses_consumed > 0 && wallet.data.remaining_uses != null)
+      walletValues.remaining_uses = wallet.data.remaining_uses + found.data.uses_consumed;
+    if (found.data.balance_consumed > 0)
+      walletValues.remaining_balance =
+        (wallet.data.remaining_balance ?? 0) + found.data.balance_consumed;
+    const restored = await db
+      .from("ticket_wallet_entries")
+      .update(walletValues)
+      .eq("organization_id", auth.orgId)
+      .eq("id", wallet.data.id);
+    if (restored.error) return reply({ error: "退回失敗，請稍後再試" }, 503);
+    return reply({ returned: true, message: "票券已退回，堂數／次數／儲值金額已加回。" });
   }
 
   return reply({ error: "操作無效" }, 400);

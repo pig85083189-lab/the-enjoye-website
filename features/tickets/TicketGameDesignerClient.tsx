@@ -228,12 +228,12 @@ export function TicketGameDesignerClient() {
       <h1 className="text-2xl font-bold text-stone-900">活動遊戲設計區</h1>
       <p className="mt-1 text-sm text-stone-500">
         先在<a className="font-bold text-pink-700 underline" href="/staff/tickets">票券製作器</a>
-        做票，再回來設計活動讓客人拿到票券。舊的特殊活動設計還在，不會被換掉。
+        做票，再回來設計活動讓客人拿到票券；客人結帳時去票券結帳核銷使用。這是唯一的活動系統。
       </p>
       <p className="mt-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">{message}</p>
       {setupRequired ? (
         <p className="mt-2 text-sm text-stone-600">
-          雲端表建立前，這頁只能看設計，不能儲存活動或抽獎，也不會改到正在販售的精油／儲值福袋。
+          雲端表建立前，這頁只能看設計，不能儲存活動或抽獎。
         </p>
       ) : null}
 
@@ -428,7 +428,7 @@ export function TicketGameDesignerClient() {
           <p className="mt-2 text-xs text-stone-500">
             狀態：
             {draft.status === "active" ? "活動進行中" : draft.status === "paused" ? "已暫停" : "草稿"}
-            。不用再去舊頁面發布、核准、初始化獎池。
+            。
           </p>
         </section>
 
