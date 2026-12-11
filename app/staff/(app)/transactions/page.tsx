@@ -4,15 +4,15 @@ import { TransactionsPageClient } from "@/features/transactions/TransactionsPage
 import { ProductsPageClient } from "@/features/products/ProductsPageClient";
 import { ReceiptSearch } from "@/features/transactions/ReceiptSearch";
 
-export default async function TransactionsPage({ searchParams }: { searchParams: Promise<{ view?: string }> }) {
+export default async function TransactionsPage({ searchParams }: { searchParams: Promise<{ view?: string; id?: string }> }) {
   await connection();
-  const { view } = await searchParams;
+  const { view, id } = await searchParams;
   return <>
     <nav className="mb-3 flex flex-wrap gap-4">
       <Link href="/staff/transactions">正式收據搜尋</Link>
       <Link href="/staff/transactions?view=workspace">交易總覽與作廢</Link>
     </nav>
-    {view === "workspace" ? <TransactionsPageClient commerceRemoteReadPilot /> : <ReceiptSearch />}
+    {view === "workspace" || id ? <TransactionsPageClient commerceRemoteReadPilot /> : <ReceiptSearch />}
     <ProductsPageClient historyOnly />
   </>;
 }
