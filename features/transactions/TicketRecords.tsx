@@ -13,6 +13,9 @@ type Redemption = {
   payable_total: number;
   uses_consumed: number;
   balance_consumed: number;
+  purchase_quantity?: number | null;
+  purchase_unit_price?: number | null;
+  purchase_payment_method?: string | null;
   status: string;
   created_at: string;
   returned_at?: string | null;
@@ -80,8 +83,9 @@ export function TicketRecords() {
     <section className="rounded-2xl border border-stone-200 bg-white p-5">
       <h2 className="text-lg font-bold text-stone-900">票券紀錄</h2>
       <p className="mt-1 text-sm text-stone-500">
-        客人結帳時使用的票券會記錄在這裡。核銷在結帳時完成，這裡只看紀錄；
-        這筆結帳退款或作廢時，按「退回票券」，堂數、次數或儲值金額會加回。
+        客人結帳時使用的票券會記錄在這裡。課程票買堂數也會記錄買幾堂、每堂多少、總額與收據編號。
+        這筆結帳退款或作廢時，按「退回票券」；買堂數的退回會把抽到的票退回、買到的未用堂數收回
+        （已用過堂數不能整筆退回）。
         退回票券只有 OWNER／MANAGER 可以操作。
       </p>
       {message ? (
@@ -97,17 +101,36 @@ export function TicketRecords() {
                   🎟 {row.ticket_name ?? kindLabels[row.kind] ?? "票券"}
                 </span>
                 <span className="rounded-full bg-stone-100 px-2 py-0.5 text-xs">
-                  {row.status === "returned" ? "已退回" : "已使用"}
+                  {row.status === "returned"
+                    ? "已退回"
+                    : row.purchase_quantity
+                      ? "已購買堂數"
+                      : "已使用"}
                 </span>
               </div>
               <p className="mt-1 text-stone-600">
-                收據 {row.checkout_reference} · 原價 ${row.original_total.toLocaleString()} ·
-                票券省下 ${row.discount_total.toLocaleString()} · 應付 $
-                {row.payable_total.toLocaleString()}
-                {row.uses_consumed ? ` · 扣 ${row.uses_consumed} 堂／次` : ""}
-                {row.balance_consumed
-                  ? ` · 扣儲值金額 $${row.balance_consumed.toLocaleString()}`
-                  : ""}
+                {row.purchase_quantity ? (
+                  <>
+                    購買 {row.purchase_quantity} 堂 · 每堂 $
+                    {(row.purchase_unit_price ?? 0).toLocaleString()} · 總額 $
+                    {row.payable_total.toLocaleString()} · 收據／付款編號{" "}
+                    {row.checkout_reference}
+                    {row.purchase_payment_method
+                      ? ` · 付款方式 ${({ CASH: "現金", CARD: "刷卡", TRANSFER: "轉帳", OTHER: "其他" } as Record<string, string>)[row.purchase_payment_method] ?? row.purchase_payment_method}`
+                      : ""}
+                    {" "}· 抽到的票已用完，買到的堂數已入帳
+                  </>
+                ) : (
+                  <>
+                    收據 {row.checkout_reference} · 原價 ${row.original_total.toLocaleString()} ·
+                    票券省下 ${row.discount_total.toLocaleString()} · 應付 $
+                    {row.payable_total.toLocaleString()}
+                    {row.uses_consumed ? ` · 扣 ${row.uses_consumed} 堂／次` : ""}
+                    {row.balance_consumed
+                      ? ` · 扣儲值金額 $${row.balance_consumed.toLocaleString()}`
+                      : ""}
+                  </>
+                )}
               </p>
               <p className="mt-0.5 text-xs text-stone-500">
                 使用時間 {new Date(row.created_at).toLocaleString("zh-TW")}
@@ -118,7 +141,9 @@ export function TicketRecords() {
               {row.status === "redeemed" ? (
                 returnConfirmId === row.id ? (
                   <p className="mt-2">
-                    確定這筆結帳已退款或作廢，要把票退回客人？
+                    {row.purchase_quantity
+                      ? "確定這筆購買已退款？抽到的票會退回客人，買到的未用堂數會收回；已用過堂數會被拒絕。"
+                      : "確定這筆結帳已退款或作廢，要把票退回客人？"}
                     <button
                       type="button"
                       disabled={busy}
@@ -141,7 +166,7 @@ export function TicketRecords() {
                     className="mt-2 font-bold text-pink-700 underline"
                     onClick={() => setReturnConfirmId(row.id)}
                   >
-                    退回票券
+                    {row.purchase_quantity ? "退回購買" : "退回票券"}
                   </button>
                 )
               ) : null}

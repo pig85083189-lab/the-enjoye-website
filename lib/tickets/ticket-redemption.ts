@@ -162,3 +162,44 @@ export function quoteTicketRedemption(input: {
     lines: resultLines,
   };
 }
+
+export type CourseTicketPurchaseQuote = {
+  quantity: number;
+  unitPrice: number;
+  total: number;
+  maxPurchaseQuantity: number;
+};
+
+/**
+ * 課程價格券購買堂數試算（白話）：
+ * 抽到單堂價券後，結帳時選要買幾堂（1 到最多可以買幾堂，預設 20），
+ * 總額 = 單堂價 × 堂數。付款後這張抽到的票用完，
+ * 買到的堂數另外入帳，之後上課一堂一堂扣。
+ */
+export function quoteCourseTicketPurchase(input: {
+  ticket: TicketDefinition;
+  quantity: number;
+  today: string;
+}): CourseTicketPurchaseQuote | string {
+  const { ticket, quantity } = input;
+  if (ticket.kind !== "course" || ticket.sessionPrice == null || ticket.sessionPrice <= 0)
+    return "這張票不是課程單堂價格券，不能用來買堂數";
+  if (ticket.expiresOn && input.today > ticket.expiresOn)
+    return "這張票已經到期，不能使用";
+  const maxPurchaseQuantity =
+    ticket.maxPurchaseQuantity != null &&
+    Number.isInteger(ticket.maxPurchaseQuantity) &&
+    ticket.maxPurchaseQuantity >= 1
+      ? ticket.maxPurchaseQuantity
+      : 20;
+  if (!Number.isInteger(quantity) || quantity < 1)
+    return "請選要買幾堂（至少 1 堂）";
+  if (quantity > maxPurchaseQuantity)
+    return `這張票最多可以買 ${maxPurchaseQuantity} 堂，請選 ${maxPurchaseQuantity} 堂以內`;
+  return {
+    quantity,
+    unitPrice: ticket.sessionPrice,
+    total: ticket.sessionPrice * quantity,
+    maxPurchaseQuantity,
+  };
+}

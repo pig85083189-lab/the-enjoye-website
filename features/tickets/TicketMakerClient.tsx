@@ -29,6 +29,7 @@ function blankTicket(kind: TicketKind): TicketDefinition {
     sessionPrice: kind === "course" ? 1240 : null,
     appliesTo: kind === "stored_value" ? ["課程"] : [],
     usageLimit: kind === "course" ? 1 : null,
+    maxPurchaseQuantity: kind === "course" ? 20 : null,
     expiresOn: null,
     stock: 20,
   };
@@ -122,7 +123,11 @@ export function TicketMakerClient() {
           if (index >= 0) return prev.map((t) => (t.id === saved.id ? saved : t));
           return [saved, ...prev];
         });
-        setMessage(`已儲存「${saved.name}」到雲端票券庫。再去活動遊戲設計區選這張票當獎品。`);
+        setMessage(
+          data.setupRequired
+            ? `已儲存「${saved.name}」，但${data.message}`
+            : `已儲存「${saved.name}」到雲端票券庫。再去活動遊戲設計區選這張票當獎品。`,
+        );
         setDraft(blankTicket(clean.kind));
         return;
       } catch (saveError) {
@@ -317,6 +322,26 @@ export function TicketMakerClient() {
                       setDraft({ ...draft, usageLimit: e.target.value ? Number(e.target.value) : null })
                     }
                   />
+                </label>
+                <label className={labelClass}>
+                  最多可以買幾堂（預設 20 堂）
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min={1}
+                    max={999}
+                    value={draft.maxPurchaseQuantity ?? ""}
+                    placeholder="20"
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        maxPurchaseQuantity: e.target.value ? Number(e.target.value) : null,
+                      })
+                    }
+                  />
+                  <span className="mt-1 block text-xs font-normal text-stone-500">
+                    客人抽到這張票後，結帳時選要買幾堂，付單堂價 × 堂數；買到的堂數之後一堂一堂扣。
+                  </span>
                 </label>
               </div>
             ) : (

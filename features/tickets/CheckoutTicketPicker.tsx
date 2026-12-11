@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import { formatTwd } from "@/lib/commerce/money";
 import type { TicketDefinition, TicketKind } from "@/lib/tickets/ticket-definitions";
 import {
+  quoteCourseTicketPurchase,
   quoteTicketRedemption,
   type RedemptionLine,
   type RedemptionQuote,
@@ -35,6 +36,7 @@ export function CheckoutTicketPicker({
   memberName = "",
   kinds,
   lines,
+  allowCoursePurchase = false,
   disabled = false,
   blockedReason = "",
   onChange,
@@ -45,6 +47,8 @@ export function CheckoutTicketPicker({
   memberName?: string;
   kinds: TicketKind[];
   lines: RedemptionLine[];
+  /** 療程結帳開啟：課程價格券可以選買幾堂（付單堂價 × 堂數，堂數之後再扣）。 */
+  allowCoursePurchase?: boolean;
   disabled?: boolean;
   /** 有其他優惠已選時傳入原因，票券不能同時用（一筆結帳一個優惠來源）。 */
   blockedReason?: string;
@@ -53,6 +57,15 @@ export function CheckoutTicketPicker({
   const [wallet, setWallet] = useState<WalletEntry[] | null>(null);
   const [message, setMessage] = useState("");
   const [selectedId, setSelectedId] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [purchaseSetupRequired, setPurchaseSetupRequired] = useState(false);
+  const [purchaseSetupMessage, setPurchaseSetupMessage] = useState("");
+  const [courseMode, setCourseMode] = useState<"buy" | "today">("buy");
+  const [purchaseQuantity, setPurchaseQuantity] = useState(1);
+  const [paymentMethod, setPaymentMethod] = useState("CASH");
+  const [paymentReference, setPaymentReference] = useState("");
+  const [purchasing, setPurchasing] = useState(false);
+  const [purchaseMessage, setPurchaseMessage] = useState("");
   const kindsKey = kinds.join(",");
   const linesKey = JSON.stringify(lines);
 
@@ -86,6 +99,12 @@ export function CheckoutTicketPicker({
           setMessage(data.message || "票券表還沒建立，請先執行票券 SQL。");
           return;
         }
+        setPurchaseSetupRequired(data.coursePurchaseSetupRequired === true);
+        setPurchaseSetupMessage(
+          typeof data.coursePurchaseSetupMessage === "string"
+            ? data.coursePurchaseSetupMessage
+            : "",
+        );
         const rows = (Array.isArray(data.wallet) ? data.wallet : []) as WalletEntry[];
         setWallet(rows.filter((row) => kindsKey.split(",").includes(row.ticket.kind)));
         setMessage(typeof data.message === "string" ? data.message : "");
@@ -99,7 +118,7 @@ export function CheckoutTicketPicker({
     return () => controller.abort();
     // onChange 由父層傳入，不列入相依避免重複讀取
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customerId, memberPhone, memberName, kindsKey]);
+  }, [customerId, memberPhone, memberName, kindsKey, reloadNonce]);
 
   const parsedLines = useMemo<RedemptionLine[]>(
     () => JSON.parse(linesKey) as RedemptionLine[],
@@ -127,9 +146,100 @@ export function CheckoutTicketPicker({
   const selectedQuote =
     selected && typeof selected.quote !== "string" ? selected.quote : null;
 
+  const selectedTicket = selected?.entry.ticket ?? null;
+  const isCoursePriceTicket =
+    allowCoursePurchase &&
+    selectedTicket?.kind === "course" &&
+    selectedTicket.sessionPrice != null &&
+    selectedTicket.sessionPrice > 0;
+  const purchaseQuote =
+    isCoursePriceTicket && selectedTicket
+      ? quoteCourseTicketPurchase({
+          ticket: selectedTicket,
+          quantity: purchaseQuantity,
+          today: new Date().toISOString().slice(0, 10),
+        })
+      : null;
+  const maxBuy =
+    purchaseQuote && typeof purchaseQuote !== "string"
+      ? purchaseQuote.maxPurchaseQuantity
+      : (selectedTicket?.maxPurchaseQuantity ?? 20);
+
+  async function purchaseCourseSessions() {
+    if (!selected || !isCoursePriceTicket || purchasing) return;
+    if (purchaseSetupRequired) {
+      setPurchaseMessage(
+        purchaseSetupMessage ||
+          "課程票購買堂數的 SQL 還沒執行，請先執行後再購買。執行前請不要收款、也不要扣票。",
+      );
+      return;
+    }
+    if (typeof purchaseQuote === "string" || !purchaseQuote) {
+      setPurchaseMessage(typeof purchaseQuote === "string" ? purchaseQuote : "請選要買幾堂");
+      return;
+    }
+    const reference =
+      paymentReference.trim() ||
+      `課程票購買-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${Math.random()
+        .toString(36)
+        .slice(2, 8)
+        .toUpperCase()}`;
+    if (
+      !window.confirm(
+        `確認已收 ${formatTwd(purchaseQuote.total)}（${purchaseQuote.quantity} 堂 × ${formatTwd(purchaseQuote.unitPrice)}）？付款後抽到的票會用完，買到的 ${purchaseQuote.quantity} 堂會放入會員票券包。`,
+      )
+    )
+      return;
+    setPurchasing(true);
+    setPurchaseMessage("正在購買堂數，請稍等，不要重複按…");
+    try {
+      const response = await fetch("/api/staff/tickets", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "purchaseCourseSessions",
+          walletEntryId: selected.entry.id,
+          customerId,
+          memberPhone,
+          memberName,
+          quantity: purchaseQuote.quantity,
+          paymentMethod,
+          checkoutReference: reference,
+          paymentConfirmed: true,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setPurchaseMessage(
+          data.error || "購買失敗，沒有扣票也沒有入帳，請確認後再試。不要重複收款。",
+        );
+        return;
+      }
+      setPurchaseMessage(
+        data.message ||
+          `已購買 ${purchaseQuote.quantity} 堂，總額 ${formatTwd(purchaseQuote.total)}，已放入會員票券包。`,
+      );
+      setSelectedId("");
+      setPurchaseQuantity(1);
+      setPaymentReference("");
+      onChange(null);
+      setReloadNonce((value) => value + 1);
+    } catch {
+      setPurchaseMessage("購買結果無法確認，請先到交易紀錄 → 票券紀錄查看，不要重複收款。");
+    } finally {
+      setPurchasing(false);
+    }
+  }
+
   // 購物車／明細改變時，重新通知父層最新試算；不適用就自動取消選票。
   useEffect(() => {
     if (!selectedId) return;
+    if (isCoursePriceTicket && courseMode === "buy") {
+      // 買堂數是另外一筆購買，不折抵今天這筆療程結帳。
+      onChange(null);
+      return;
+    }
     if (!selected || typeof selected.quote === "string") {
       setSelectedId("");
       onChange(null);
@@ -144,7 +254,7 @@ export function CheckoutTicketPicker({
       quote: selected.quote,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId, linesKey, wallet]);
+  }, [selectedId, linesKey, wallet, courseMode, isCoursePriceTicket]);
 
   if (!customerId) return null;
 
@@ -176,6 +286,10 @@ export function CheckoutTicketPicker({
               disabled={disabled}
               onChange={(event) => {
                 setMessage("");
+                setPurchaseMessage("");
+                setCourseMode("buy");
+                setPurchaseQuantity(1);
+                setPaymentReference("");
                 setSelectedId(event.target.value);
                 if (!event.target.value) onChange(null);
               }}
@@ -196,14 +310,181 @@ export function CheckoutTicketPicker({
                   {entry.remainingBalance != null
                     ? ` · 可用金額 ${formatTwd(entry.remainingBalance)}`
                     : ""}
-                  {typeof quote === "string"
-                    ? `（${quote}）`
-                    : ` · 省下 ${formatTwd(quote.discountTotal)}`}
+                  {entry.ticket.kind === "course" &&
+                  entry.ticket.sessionPrice != null &&
+                  entry.ticket.sessionPrice > 0 &&
+                  allowCoursePurchase
+                    ? ` · 每堂 ${formatTwd(entry.ticket.sessionPrice)} · 最多可以買 ${entry.ticket.maxPurchaseQuantity ?? 20} 堂`
+                    : entry.ticket.kind === "course" && entry.ticket.sessionPrice === 0
+                      ? " · 已付款堂數，本次不用再付"
+                      : typeof quote === "string"
+                        ? `（${quote}）`
+                        : ` · 省下 ${formatTwd(quote.discountTotal)}`}
                 </option>
               ))}
             </select>
           </label>
-          {selectedQuote && selected ? (
+          {isCoursePriceTicket && selected ? (
+            <div className="space-y-3 rounded-lg border border-[#d9c39a] bg-white/70 p-3">
+              <div className="flex flex-wrap gap-2" role="group" aria-label="課程票使用方式">
+                <button
+                  type="button"
+                  disabled={disabled || purchasing}
+                  onClick={() => setCourseMode("buy")}
+                  className={
+                    courseMode === "buy"
+                      ? "rounded-full bg-[#74243a] px-3 py-1.5 text-sm font-bold text-white"
+                      : "rounded-full border border-border px-3 py-1.5 text-sm"
+                  }
+                >
+                  用這張票買堂數（之後用）
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled || purchasing}
+                  onClick={() => setCourseMode("today")}
+                  className={
+                    courseMode === "today"
+                      ? "rounded-full bg-[#74243a] px-3 py-1.5 text-sm font-bold text-white"
+                      : "rounded-full border border-border px-3 py-1.5 text-sm"
+                  }
+                >
+                  今天用這張票付 1 堂
+                </button>
+              </div>
+              {courseMode === "buy" ? (
+                <>
+                  <p className="text-sm">
+                    抽到的單堂價 {formatTwd(selected.entry.ticket.sessionPrice ?? 0)}，
+                    最多可以買 {maxBuy} 堂。選要買幾堂，總額 = 單堂價 × 堂數；
+                    付款後抽到的票用完，買到的堂數放入會員票券包，之後上課一堂扣一張、不用再付。
+                    這筆購買不會折抵今天的療程結帳。
+                  </p>
+                  {purchaseSetupRequired ? (
+                    <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
+                      {purchaseSetupMessage ||
+                        "課程票購買堂數的 SQL 還沒執行。請先在 Finance SQL Editor 執行「課程票購買堂數-2026-12-11.sql」，執行前請不要收款、也不要扣票。"}
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap items-end gap-3">
+                    <label className="block text-sm font-medium">
+                      要買幾堂（1–{maxBuy} 堂）
+                      <span className="mt-1 flex items-center gap-2">
+                        <button
+                          type="button"
+                          aria-label="少買一堂"
+                          disabled={disabled || purchasing || purchaseQuantity <= 1}
+                          onClick={() => setPurchaseQuantity((value) => Math.max(1, value - 1))}
+                          className="min-h-10 min-w-10 rounded-lg border border-border bg-surface text-lg disabled:opacity-50"
+                        >
+                          −
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          max={maxBuy}
+                          step={1}
+                          value={purchaseQuantity}
+                          disabled={disabled || purchasing}
+                          onChange={(event) =>
+                            setPurchaseQuantity(
+                              Math.max(1, Math.min(maxBuy, Number(event.target.value) || 1)),
+                            )
+                          }
+                          className="min-h-10 w-20 rounded-lg border border-border bg-surface px-3 py-2 text-center text-base font-bold"
+                        />
+                        <button
+                          type="button"
+                          aria-label="多買一堂"
+                          disabled={disabled || purchasing || purchaseQuantity >= maxBuy}
+                          onClick={() =>
+                            setPurchaseQuantity((value) => Math.min(maxBuy, value + 1))
+                          }
+                          className="min-h-10 min-w-10 rounded-lg border border-border bg-surface text-lg disabled:opacity-50"
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disabled || purchasing}
+                          onClick={() => setPurchaseQuantity(maxBuy)}
+                          className="min-h-10 rounded-lg border border-border bg-surface px-3 text-sm"
+                        >
+                          買滿 {maxBuy} 堂
+                        </button>
+                      </span>
+                    </label>
+                    <label className="block text-sm font-medium">
+                      付款方式
+                      <select
+                        value={paymentMethod}
+                        disabled={disabled || purchasing}
+                        onChange={(event) => setPaymentMethod(event.target.value)}
+                        className="mt-1 block min-h-10 rounded-lg border border-border bg-surface px-3 py-2 text-sm"
+                      >
+                        <option value="CASH">現金</option>
+                        <option value="CARD">刷卡</option>
+                        <option value="TRANSFER">轉帳</option>
+                        <option value="OTHER">其他</option>
+                      </select>
+                    </label>
+                    <label className="block min-w-44 flex-1 text-sm font-medium">
+                      收據／付款編號（可空白，系統會產生）
+                      <input
+                        value={paymentReference}
+                        disabled={disabled || purchasing}
+                        onChange={(event) => setPaymentReference(event.target.value)}
+                        className="mt-1 block min-h-10 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
+                        placeholder="例：收據編號"
+                      />
+                    </label>
+                  </div>
+                  <p role="status" className="text-base font-bold">
+                    {typeof purchaseQuote === "string"
+                      ? purchaseQuote
+                      : purchaseQuote
+                        ? `${purchaseQuote.quantity} 堂 × ${formatTwd(purchaseQuote.unitPrice)} = 總額 ${formatTwd(purchaseQuote.total)}`
+                        : ""}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={
+                      disabled ||
+                      purchasing ||
+                      purchaseSetupRequired ||
+                      typeof purchaseQuote === "string" ||
+                      !purchaseQuote
+                    }
+                    onClick={() => void purchaseCourseSessions()}
+                    className="min-h-11 w-full rounded-lg bg-[#74243a] px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {purchasing
+                      ? "正在購買堂數…"
+                      : purchaseSetupRequired
+                        ? "SQL 還沒執行，先不要收款"
+                        : purchaseQuote && typeof purchaseQuote !== "string"
+                          ? `確認已收款，購買 ${purchaseQuote.quantity} 堂 ${formatTwd(purchaseQuote.total)}`
+                          : "確認已收款，購買堂數"}
+                  </button>
+                </>
+              ) : (
+                <p className="text-sm">
+                  今天這堂用抽到的單堂價付，結帳完成後這張票用完，不會另外買堂數。
+                </p>
+              )}
+              {purchaseMessage ? (
+                <p role="status" className="rounded-lg bg-[#faf5ed] px-3 py-2 text-sm font-medium">
+                  {purchaseMessage}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {purchaseMessage && !isCoursePriceTicket ? (
+            <p role="status" className="rounded-lg bg-white/70 px-3 py-2 text-sm font-medium">
+              {purchaseMessage}
+            </p>
+          ) : null}
+          {selectedQuote && selected && !(isCoursePriceTicket && courseMode === "buy") ? (
             <p role="status" className="text-sm font-medium">
               已選「{selected.entry.ticket.name}」：原價{" "}
               {formatTwd(selectedQuote.originalTotal)} · 票券省下{" "}

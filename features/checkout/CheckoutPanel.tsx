@@ -1421,6 +1421,7 @@ export function CheckoutPanel({
                 memberPhone={item.customerPhone || customer?.phone || ""}
                 memberName={item.customerName || customer?.name || ""}
                 kinds={["course","stored_value"]}
+                allowCoursePurchase
                 lines={liveDraft.items.filter(line=>line.type==="SERVICE"||line.type==="CUSTOM").map(line=>({name:line.nameSnapshot,unitPrice:line.unitPrice,quantity:line.quantity}))}
                 disabled={submitting}
                 blockedReason={hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption ? "已使用其他優惠，一筆結帳只能用一個優惠來源；取消其他優惠後才能選票券。" : liveDraft.discounts.length>0 && !ticketChoice ? "已套用其他折扣，一筆結帳只能用一個優惠來源；清除折扣後才能選票券。" : ""}
