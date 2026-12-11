@@ -7,7 +7,7 @@ create function public.member_oil_history_page(
   p_state text default null
 )
 returns jsonb
-language sql stable security invoker set search_path = ''
+language sql stable security definer set search_path = ''
 as $function$
 with receipts as (
   select b.request_id as "requestId",b.created_at as "orderedAt",b.activity_id as "activityId",b.version,b.bag_quantity as "bagQuantity",u.ordinal as "bagOrdinal",coalesce(p.checkout_cart,b.cart) as items,b.method,
