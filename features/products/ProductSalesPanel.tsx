@@ -110,7 +110,7 @@ export function ProductSalesPanel({
     id, quantity, product: active.find(product => product.id === id),
   }));
   const subtotal = lines.reduce((sum, line) => sum + (line.product?.priceMinor ?? 0) * line.quantity, 0);
-  const categories = [...new Set(active.map(product => product.category).filter(Boolean))];
+  const categories = [...new Set(active.map(product => product.category).filter((value): value is string => Boolean(value)))];
   const visibleProducts = active.filter(product => (!category || product.category === category)
     && `${product.name} ${product.sku ?? ""} ${product.category ?? ""}`.toLocaleLowerCase().includes(productSearch.trim().toLocaleLowerCase()));
   function changeQty(productId: string, next: number) {
