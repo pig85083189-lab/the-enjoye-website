@@ -106,7 +106,7 @@ export function CheckoutTicketPicker({
     }
     const controller = new AbortController();
     setWallet(null);
-    setMessage("正在讀取會員票券…");
+    setMessage("讀取票券…");
     const params = new URLSearchParams({ customerId });
     if (memberPhone) params.set("memberPhone", memberPhone);
     if (memberName) params.set("memberName", memberName);
@@ -119,12 +119,12 @@ export function CheckoutTicketPicker({
         if (controller.signal.aborted) return;
         if (!response.ok) {
           setWallet([]);
-          setMessage(data.error || "讀取會員票券失敗，請重新整理再試。");
+          setMessage(data.error || "讀取失敗，請重新整理。");
           return;
         }
         if (data.setupRequired) {
           setWallet([]);
-          setMessage(data.message || "票券表還沒建立，請先執行票券 SQL。");
+          setMessage(data.message || "票券表未建立，請先執行 SQL。");
           return;
         }
         setPurchaseSetupRequired(data.coursePurchaseSetupRequired === true);
@@ -140,7 +140,7 @@ export function CheckoutTicketPicker({
       .catch(() => {
         if (!controller.signal.aborted) {
           setWallet([]);
-          setMessage("讀取會員票券失敗，請重新整理再試。");
+          setMessage("讀取失敗，請重新整理。");
         }
       });
     return () => controller.abort();
@@ -164,7 +164,7 @@ export function CheckoutTicketPicker({
               lines: parsedLines,
               today: new Date().toISOString().slice(0, 10),
             })
-          : "先加入商品或課程，才能試算這張票";
+          : "先加入商品／課程";
         return { entry, quote };
       }),
     [wallet, parsedLines],
@@ -198,12 +198,12 @@ export function CheckoutTicketPicker({
     if (purchaseSetupRequired) {
       setPurchaseMessage(
         purchaseSetupMessage ||
-          "課程票購買堂數的 SQL 還沒執行，請先執行後再購買。執行前請不要收款、也不要扣票。",
+          "SQL 未執行，先不要收款。",
       );
       return;
     }
     if (typeof purchaseQuote === "string" || !purchaseQuote) {
-      setPurchaseMessage(typeof purchaseQuote === "string" ? purchaseQuote : "請選要買幾堂");
+      setPurchaseMessage(typeof purchaseQuote === "string" ? purchaseQuote : "選堂數");
       return;
     }
     const reference =
@@ -214,12 +214,12 @@ export function CheckoutTicketPicker({
         .toUpperCase()}`;
     if (
       !window.confirm(
-        `確認已收 ${formatTwd(purchaseQuote.total)}（${purchaseQuote.quantity} 堂 × ${formatTwd(purchaseQuote.unitPrice)}）？付款後抽到的票會用完，買到的 ${purchaseQuote.quantity} 堂會放入會員票券包。`,
+        `確認收款 ${formatTwd(purchaseQuote.total)}？買 ${purchaseQuote.quantity} 堂。`,
       )
     )
       return;
     setPurchasing(true);
-    setPurchaseMessage("正在購買堂數，請稍等，不要重複按…");
+    setPurchaseMessage("購買中…");
     try {
       const response = await fetch("/api/staff/tickets", {
         method: "POST",
@@ -240,13 +240,13 @@ export function CheckoutTicketPicker({
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         setPurchaseMessage(
-          data.error || "購買失敗，沒有扣票也沒有入帳，請確認後再試。不要重複收款。",
+          data.error || "購買失敗，未扣票。勿重複收款。",
         );
         return;
       }
       setPurchaseMessage(
         data.message ||
-          `已購買 ${purchaseQuote.quantity} 堂，總額 ${formatTwd(purchaseQuote.total)}，已放入會員票券包。`,
+          `已買 ${purchaseQuote.quantity} 堂，${formatTwd(purchaseQuote.total)}。`,
       );
       setSelectedId("");
       setPurchaseQuantity(1);
@@ -254,7 +254,7 @@ export function CheckoutTicketPicker({
       onChange(null);
       setReloadNonce((value) => value + 1);
     } catch {
-      setPurchaseMessage("購買結果無法確認，請先到交易紀錄 → 票券紀錄查看，不要重複收款。");
+      setPurchaseMessage("結果待確認，先查票券紀錄。勿重複收款。");
     } finally {
       setPurchasing(false);
     }
@@ -350,16 +350,16 @@ export function CheckoutTicketPicker({
         </p>
       ) : wallet === null ? (
         <p role="status" className="text-sm">
-          {message || "正在讀取會員票券…"}
+          {message || "讀取票券…"}
         </p>
       ) : options.length === 0 ? (
         <p role="status" className="text-sm">
-          {message || "這位會員目前沒有可用在這次結帳的票券。"}
+          {message || "無可用票券。"}
         </p>
       ) : (
         <>
           <label className="block text-sm">
-            選一張票（一次結帳用一張）
+            選票券
             <select
               className="min-h-10 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
               value={selectedId}
@@ -384,19 +384,19 @@ export function CheckoutTicketPicker({
                   {entry.ticket.name}
                   {entry.remainingUses != null
                     ? entry.ticket.kind === "course" && entry.remainingUses === 1
-                      ? " · 一張票用一堂、用完失效"
+                      ? " · 1堂"
                       : ` · 剩 ${entry.remainingUses} ${entry.ticket.kind === "course" ? "堂" : "次"}`
                     : ""}
                   {entry.remainingBalance != null
-                    ? ` · 可用金額 ${formatTwd(entry.remainingBalance)}`
+                    ? ` · 餘額 ${formatTwd(entry.remainingBalance)}`
                     : ""}
                   {entry.ticket.kind === "course" &&
                   entry.ticket.sessionPrice != null &&
                   entry.ticket.sessionPrice > 0 &&
                   allowCoursePurchase
-                    ? ` · 每堂 ${formatTwd(entry.ticket.sessionPrice)} · 最多可以買 ${entry.ticket.maxPurchaseQuantity ?? 20} 堂`
+                    ? ` · 每堂 ${formatTwd(entry.ticket.sessionPrice)} · 最多買 ${entry.ticket.maxPurchaseQuantity ?? 20} 堂`
                     : entry.ticket.kind === "course" && entry.ticket.sessionPrice === 0
-                      ? " · 已付款堂數，本次不用再付"
+                      ? " · 已付，應收 $0"
                       : typeof quote === "string"
                         ? `（${quote}）`
                         : ` · 省下 ${formatTwd(quote.discountTotal)}`}
@@ -417,7 +417,7 @@ export function CheckoutTicketPicker({
                       : "rounded-full border border-border px-3 py-1.5 text-sm"
                   }
                 >
-                  用這張票買堂數（之後用）
+                  買堂數
                 </button>
                 <button
                   type="button"
@@ -429,28 +429,23 @@ export function CheckoutTicketPicker({
                       : "rounded-full border border-border px-3 py-1.5 text-sm"
                   }
                 >
-                  今天用這張票付 1 堂
+                  今天付1堂
                 </button>
               </div>
               {courseMode === "buy" ? (
                 <>
                   <p className="text-sm">
-                    抽到的單堂價 {formatTwd(selected.entry.ticket.sessionPrice ?? 0)}，
-                    最多可以買 {maxBuy} 堂。選要買幾堂，總額 = 單堂價 × 堂數；
-                    付款後抽到的票用完，買到的堂數放入會員票券包，之後上課一堂扣一張、不用再付。
-                    這筆購買不會折抵今天的療程結帳，也不會同時收今天療程的費用。
-                    選好堂數與付款方式後，請按結帳面板最下方的按鈕確認收款購買；
-                    今天的療程請在購買完成後另外結帳。
+                    單堂 {formatTwd(selected.entry.ticket.sessionPrice ?? 0)} · 最多買 {maxBuy} 堂 · 不含今天療程
                   </p>
                   {purchaseSetupRequired ? (
                     <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
                       {purchaseSetupMessage ||
-                        "課程票購買堂數的 SQL 還沒執行。請先在 Finance SQL Editor 執行「課程票購買堂數-2026-12-11.sql」，執行前請不要收款、也不要扣票。"}
+                        "SQL 未執行：課程票購買堂數-2026-12-11.sql。先不要收款。"}
                     </p>
                   ) : null}
                   <div className="flex flex-wrap items-end gap-3">
                     <label className="block text-sm font-medium">
-                      要買幾堂（1–{maxBuy} 堂）
+                      要買幾堂
                       <span className="mt-1 flex items-center gap-2">
                         <button
                           type="button"
@@ -511,7 +506,7 @@ export function CheckoutTicketPicker({
                       </select>
                     </label>
                     <label className="block min-w-44 flex-1 text-sm font-medium">
-                      收據／付款編號（可空白，系統會產生）
+                      收據編號（可空白）
                       <input
                         value={paymentReference}
                         disabled={disabled || purchasing}
@@ -525,24 +520,21 @@ export function CheckoutTicketPicker({
                     {typeof purchaseQuote === "string"
                       ? purchaseQuote
                       : purchaseQuote
-                        ? `${purchaseQuote.quantity} 堂 × ${formatTwd(purchaseQuote.unitPrice)} = 總額 ${formatTwd(purchaseQuote.total)}`
+                        ? `${purchaseQuote.quantity} 堂 × ${formatTwd(purchaseQuote.unitPrice)} = ${formatTwd(purchaseQuote.total)}`
                         : ""}
                   </p>
                   <p role="status" className="rounded-lg bg-[#faf5ed] px-3 py-2 text-sm font-medium">
                     {purchasing
-                      ? "正在購買堂數，請稍等，不要重複按…"
+                      ? "購買中…"
                       : purchaseSetupRequired
-                        ? "設定還沒完成，最下方按鈕已停用。請先完成上方說明，執行前不要收款、也不要扣票。"
+                        ? "SQL 未執行，先不要收款。"
                         : purchaseQuote && typeof purchaseQuote !== "string"
-                          ? `確認無誤後，請按最下方「確認收款，購買 ${purchaseQuote.quantity} 堂 ${formatTwd(purchaseQuote.total)}」完成購買。這裡不會另外再收一次。`
-                          : "請先選要買幾堂，再按最下方按鈕確認收款購買。"}
+                          ? `按下方按鈕確認收款。`
+                          : "選堂數後按下方按鈕。"}
                   </p>
                 </>
               ) : (
-                <p className="text-sm">
-                  今天這堂用抽到的單堂價付，請按最下方按鈕確認收款（按鈕會顯示今天應收金額）。
-                  結帳完成後這張票用完，不會另外買堂數。
-                </p>
+                <p className="text-sm">按下方按鈕確認收款。</p>
               )}
               {purchaseMessage ? (
                 <p role="status" className="rounded-lg bg-[#faf5ed] px-3 py-2 text-sm font-medium">
@@ -559,13 +551,13 @@ export function CheckoutTicketPicker({
           {selectedQuote && selected && !(isCoursePriceTicket && courseMode === "buy") ? (
             <p role="status" className="text-sm font-medium">
               已選「{selected.entry.ticket.name}」：原價{" "}
-              {formatTwd(selectedQuote.originalTotal)} · 票券省下{" "}
+              {formatTwd(selectedQuote.originalTotal)} · 省{" "}
               {formatTwd(selectedQuote.discountTotal)} · 應收{" "}
               {formatTwd(selectedQuote.payableTotal)}
               {selectedQuote.usesConsumed > 0
-                ? ` · 本次扣 ${selectedQuote.usesConsumed} ${selected.entry.ticket.kind === "course" ? "堂" : "次"}，剩 ${selectedQuote.remainingUsesAfter ?? 0}${selectedQuote.remainingUsesAfter === 0 ? "，用完失效" : ""}`
+                ? ` · 本次扣 ${selectedQuote.usesConsumed} ${selected.entry.ticket.kind === "course" ? "堂" : "次"}，剩 ${selectedQuote.remainingUsesAfter ?? 0}${selectedQuote.remainingUsesAfter === 0 ? "" : ""}`
                 : ""}
-              。結帳完成才會扣票。
+              
             </p>
           ) : null}
           {message ? (
