@@ -69,7 +69,7 @@ function selectFromPointer(event: SyntheticEvent<HTMLElement>) {
   event.preventDefault();
 }
 
-export function ProductsPageClient() {
+export function ProductsPageClient({ historyOnly = false }: { historyOnly?: boolean } = {}) {
   const { organization, currentLocation, locations, membership } = useOrganization();
   const isClient = useIsClient();
   const locationId = currentLocation?.id ?? locations[0]?.id ?? "";
@@ -238,6 +238,15 @@ export function ProductsPageClient() {
   const contextLabel = [organization.name, currentLocation?.name]
     .filter(Boolean)
     .join(" · ");
+
+  if (historyOnly) {
+    if (!canCheckout(membership)) return null;
+    if (!currentCatalog) return <p role={catalogError ? "alert" : "status"}>{catalogError || "正在載入商品交易管理…"}</p>;
+    return <ProductSalesPanel historyOnly
+      key={organization.id + ":" + locationId} organizationId={organization.id} locationId={locationId}
+      products={products} canRefund={catalogManager} onStockChanged={() => setReload(value => value + 1)}
+    />;
+  }
 
   return (
     <div

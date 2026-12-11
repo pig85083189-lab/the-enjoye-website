@@ -33,7 +33,7 @@ const prizeTitle=(row:Order)=>row.prize?.replace(/・精油\s*[\d.]+\s*折$/,"")
 const field = "w-full rounded-lg border border-[#e7d9bf] bg-white px-3 py-2";
 
 export function OilBagCheckout({organizationId,locationId,customerId,products,mode,onOfferCount,onOpenOffers,onSettled}: {
-  organizationId:string; locationId:string; customerId:string; products:readonly Product[]; mode:"general"|"buy"|"offer"; onOfferCount:(count:number|null)=>void; onOpenOffers:()=>void; onSettled:()=>void;
+  organizationId:string; locationId:string; customerId:string; products:readonly Product[]; mode:"general"|"buy"|"offer"|"history"; onOfferCount:(count:number|null)=>void; onOpenOffers:()=>void; onSettled:()=>void;
 }) {
   const [orders,setOrders]=useState<Order[]|null>(null);
   const [selected,setSelected]=useState("");
@@ -189,6 +189,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
         <span aria-hidden="true">{busy?"…":"↻"}</span>
       </button>
     </header>
+    {mode!=="history" && <>
     <dl className="grid grid-cols-2 gap-2">
       <div className="rounded-lg bg-white p-3"><dt>待處理福袋</dt><dd className="font-semibold">{orders ? pending.reduce((sum,row)=>sum+(row.state==="bag_pending"?(row.bagQuantity??1):1),0) : "—"} 袋</dd></div>
       <div className="rounded-lg bg-white p-3"><dt>已完成福袋</dt><dd className="font-semibold">{orders ? history.filter(row=>row.state==="completed"||displayState(row)==="refunded").length : "—"} 袋</dd></div>
@@ -216,6 +217,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
     {buyMode && options.length>0 && <Button type="button" variant="secondary" disabled={busy||Boolean(pendingBag.current)||pending.some(row=>row.state==="bag_pending")}
       onClick={()=>selectOrder("")}>＋ 購買新福袋</Button>}
     {buyMode && options.length===0 && <p>目前沒有可新購買的福袋。已建立的交易可依原流程續辦。</p>}
+    </>}
     <details className="space-y-2">
       <summary className="cursor-pointer font-semibold">歷史交易紀錄（{history.length}）</summary>
       {history.length===0 && <p>目前沒有歷史交易。</p>}
@@ -259,6 +261,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
     </details>}
       {copyMessage && <p role="status">{copyMessage}</p>}
     </details>
+    {mode!=="history" && <>
     {buyMode && !order && options.length>0 && <div className="space-y-2">
       <label className="block">活動<select className={field} value={activity} disabled={busy||Boolean(pendingBag.current)} onChange={event=>setActivity(event.target.value)}>
         <option value="">選擇精油自由福袋</option>
@@ -307,6 +310,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
         {order.state==="bag_pending"?"確認已收福袋款 "+formatTwd(500*(order.bagQuantity??1)):"確認已收商品款並核銷"}
       </Button>
     </div>}
+    </>}
     {error && <p role="alert" className="text-[#74243a]">{error}</p>}
   </section>;
 }

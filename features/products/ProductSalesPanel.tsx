@@ -51,10 +51,10 @@ async function request<T>(params: Record<string, string>, payload?: object): Pro
 }
 
 export function ProductSalesPanel({
-  organizationId, locationId, products, canRefund, onStockChanged,
+  organizationId, locationId, products, canRefund, onStockChanged, historyOnly = false,
 }: {
   organizationId: string; locationId: string; products: readonly Product[];
-  canRefund: boolean; onStockChanged: () => void;
+  canRefund: boolean; onStockChanged: () => void; historyOnly?: boolean;
 }) {
   const [tab,setTab]=useState<"general"|"buy"|"offer">("general");
   const [productSearch,setProductSearch]=useState("");
@@ -253,7 +253,7 @@ export function ProductSalesPanel({
 
   return <Card padding="lg" className="space-y-4">
     <details className="space-y-4">
-      <summary className="cursor-pointer font-semibold text-text">商品結帳與會員購買紀錄</summary>
+      <summary className="cursor-pointer font-semibold text-text">{historyOnly ? "商品及福袋交易管理" : "商品結帳與會員購買紀錄"}</summary>
       <form onSubmit={search} className="flex flex-wrap items-end gap-2">
         <label className="min-w-40 flex-1 text-sm">會員姓名或手機號碼
           <input className={field} value={query} maxLength={60} onChange={event => setQuery(event.target.value)}
@@ -271,6 +271,7 @@ export function ProductSalesPanel({
         <div className="text-sm font-medium">目前會員 {memberLabel(member)}
           {offerCount!==null && <span className="block">可使用的精油福袋優惠 {offerCount} 份</span>}
         </div>
+        {!historyOnly && <>
         <nav aria-label="商品結帳類型" className="grid grid-cols-3 gap-1">
           {([["general","一般商品"],["buy","購買福袋"],["offer","福袋優惠"]] as const).map(([id,label])=>
             <button key={id} type="button" aria-pressed={tab===id} disabled={busy||Boolean(pending)}
@@ -392,9 +393,10 @@ export function ProductSalesPanel({
         </form>
         </div>
         {tab!=="general" && member.lineStatus!=="verified" && <p>請先選擇已驗證 LINE 的會員。</p>}
+        </>}
         {member.lineStatus === "verified" && locationId && <OilBagCheckout
           key={organizationId + ":" + locationId + ":" + member.id}
-          organizationId={organizationId} locationId={locationId} customerId={member.id} products={products} mode={tab} onOfferCount={setOfferCount} onOpenOffers={()=>setTab("offer")}
+          organizationId={organizationId} locationId={locationId} customerId={member.id} products={products} mode={historyOnly ? "history" : tab} onOfferCount={setOfferCount} onOpenOffers={()=>setTab("offer")}
           onSettled={()=>{onStockChanged();void run(()=>readHistory(member.id,0));}} />}
 
         <details className="space-y-2">
