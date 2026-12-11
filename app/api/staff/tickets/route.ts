@@ -176,6 +176,22 @@ function isMissingPurchaseSetup(error: { code?: string; message?: string } | nul
   );
 }
 
+const storedValueSetupMessage =
+  "SQL 未執行：儲值票購買抽獎-2026-12-11.sql。先不要收款。";
+
+function isMissingStoredValueSetup(error: { code?: string; message?: string } | null): boolean {
+  return Boolean(
+    error &&
+      (error.code === "42P01" ||
+        error.code === "PGRST202" ||
+        error.code === "PGRST204" ||
+        error.code === "PGRST205" ||
+        error.code === "42883" ||
+        error.code === "42703" ||
+        /ticket_stored_value|balance_after/.test(error.message ?? "")),
+  );
+}
+
 const redemptionSetupMessage =
   "票券核銷表還沒建立。請先在 Finance SQL Editor 執行「票券核銷-餘額與紀錄表」SQL，再回來結帳核銷。";
 
@@ -366,11 +382,14 @@ export async function POST(req: Request) {
   }
   const action = String(x.action ?? "");
   const actionRoles =
-    action === "returnRedemption"
+    action === "returnRedemption" || action === "returnStoredValuePurchase"
       ? DESIGN_ROLES
       : action === "listRedemptions"
         ? [...CHECKOUT_ROLES, "ACCOUNTANT"]
-        : action === "redeem" || action === "purchaseCourseSessions"
+        : action === "redeem" ||
+            action === "purchaseCourseSessions" ||
+            action === "listStoredValueTicketActivities" ||
+            action === "purchaseStoredValueTicket"
           ? CHECKOUT_ROLES
           : DESIGN_ROLES;
   const auth = await authorizedOrg(db, actionRoles);
@@ -576,6 +595,12 @@ export async function POST(req: Request) {
       .maybeSingle();
     if (ticketRow.error || !ticketRow.data) return reply({ error: "找不到獎品票" }, 503);
     const ticket = ticketFromRow(ticketRow.data);
+    if (ticket.kind === "stored_value" && activity.topUpAmount) {
+      return reply(
+        { error: "儲值票請到儲值管理 → 新增儲值 → 儲值票購買抽獎" },
+        409,
+      );
+    }
     const inserted = await insertWalletEntry(db, {
       organization_id: auth.orgId,
       member_key: memberKey,
@@ -656,6 +681,12 @@ export async function POST(req: Request) {
       .maybeSingle();
     if (ticketRow.error || !ticketRow.data) return reply({ error: "找不到這張票" }, 503);
     const ticket = ticketFromRow(ticketRow.data);
+    if (ticket.kind === "stored_value" && activity.topUpAmount) {
+      return reply(
+        { error: "儲值票請到儲值管理 → 新增儲值 → 儲值票購買抽獎" },
+        409,
+      );
+    }
     const inserted = await insertWalletEntry(db, {
       organization_id: auth.orgId,
       member_key: memberKey,
@@ -842,8 +873,34 @@ export async function POST(req: Request) {
     const walletDefinition = new Map(
       (walletRows.data ?? []).map((row) => [row.id, row.ticket_definition_id]),
     );
+    const purchaseRows = await db
+      .from("ticket_stored_value_purchases")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .order("created_at", { ascending: false })
+      .limit(50);
+    const storedSetupRequired = isMissingStoredValueSetup(purchaseRows.error);
+    const purchases = storedSetupRequired ? [] : (purchaseRows.data ?? []);
+    const purchaseWalletIds = [...new Set(purchases.map((row) => row.wallet_entry_id))];
+    const purchaseWallets = purchaseWalletIds.length
+      ? await db
+          .from("ticket_wallet_entries")
+          .select("id,remaining_balance,status")
+          .eq("organization_id", auth.orgId)
+          .in("id", purchaseWalletIds)
+      : { data: [] as { id: string; remaining_balance: number | null; status: string }[] };
+    const walletBalance = new Map(
+      (purchaseWallets.data ?? []).map((row) => [row.id, row]),
+    );
     return reply({
       setupRequired: false,
+      storedSetupRequired,
+      storedSetupMessage: storedSetupRequired ? storedValueSetupMessage : "",
+      purchases: purchases.map((row) => ({
+        ...row,
+        remaining_balance: walletBalance.get(row.wallet_entry_id)?.remaining_balance ?? null,
+        wallet_status: walletBalance.get(row.wallet_entry_id)?.status ?? null,
+      })),
       redemptions: redemptionRows.map((row) => ({
         ...row,
         ticket_name: definitionName.get(walletDefinition.get(row.wallet_entry_id) ?? "") ?? null,
@@ -924,25 +981,32 @@ export async function POST(req: Request) {
     });
     if (typeof quote === "string") return reply({ error: quote }, 400);
 
-    const inserted = await db
+    const redemptionValues: Record<string, unknown> = {
+      organization_id: auth.orgId,
+      wallet_entry_id: walletEntryId,
+      member_key: memberKey,
+      checkout_reference: checkoutReference,
+      kind: ticket.kind,
+      lines: quote.lines,
+      original_total: quote.originalTotal,
+      discount_total: quote.discountTotal,
+      payable_total: quote.payableTotal,
+      uses_consumed: quote.usesConsumed,
+      balance_consumed: quote.balanceConsumed,
+      balance_after: quote.remainingBalanceAfter,
+      status: "redeemed",
+      created_by: auth.actor,
+    };
+    let inserted = await db
       .from("ticket_redemptions")
-      .insert({
-        organization_id: auth.orgId,
-        wallet_entry_id: walletEntryId,
-        member_key: memberKey,
-        checkout_reference: checkoutReference,
-        kind: ticket.kind,
-        lines: quote.lines,
-        original_total: quote.originalTotal,
-        discount_total: quote.discountTotal,
-        payable_total: quote.payableTotal,
-        uses_consumed: quote.usesConsumed,
-        balance_consumed: quote.balanceConsumed,
-        status: "redeemed",
-        created_by: auth.actor,
-      })
+      .insert(redemptionValues)
       .select("*")
       .single();
+    if (inserted.error && isMissingStoredValueSetup(inserted.error)) {
+      // 儲值票 SQL 未執行時不擋既有核銷，只是不記扣後餘額。
+      const { balance_after: _ignored, ...rest } = redemptionValues;
+      inserted = await db.from("ticket_redemptions").insert(rest).select("*").single();
+    }
     if (inserted.error) {
       return isMissingRedemptionSetup(inserted.error)
         ? reply({ setupRequired: true, error: redemptionSetupMessage }, 409)
@@ -969,6 +1033,8 @@ export async function POST(req: Request) {
       wallet.data.remaining_uses == null
         ? walletUpdate.is("remaining_uses", null)
         : walletUpdate.eq("remaining_uses", wallet.data.remaining_uses);
+    if (wallet.data.remaining_balance != null)
+      walletUpdate = walletUpdate.eq("remaining_balance", wallet.data.remaining_balance);
     const updated = await walletUpdate.select("id").maybeSingle();
     if (updated.error || !updated.data) {
       await db
@@ -1139,6 +1205,137 @@ export async function POST(req: Request) {
       .eq("id", wallet.data.id);
     if (restored.error) return reply({ error: "退回失敗，請稍後再試" }, 503);
     return reply({ returned: true, message: "票券已退回，堂數／次數／儲值金額已加回。" });
+  }
+
+  if (x.action === "listStoredValueTicketActivities") {
+    const probe = await db
+      .from("ticket_stored_value_purchases")
+      .select("id")
+      .eq("organization_id", auth.orgId)
+      .limit(1);
+    if (isMissingStoredValueSetup(probe.error)) {
+      return reply({
+        setupRequired: true,
+        message: storedValueSetupMessage,
+        activities: [],
+      });
+    }
+    if (probe.error) return reply({ error: "讀取儲值票活動失敗" }, 503);
+    const found = await db
+      .from("ticket_game_activities")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("status", "active")
+      .not("top_up_amount", "is", null)
+      .order("top_up_amount", { ascending: true })
+      .limit(50);
+    if (found.error) return reply({ error: "讀取儲值票活動失敗" }, 503);
+    const today = new Date().toISOString().slice(0, 10);
+    const candidates = (found.data ?? [])
+      .map((row) => activityFromRow(row))
+      .filter(
+        (activity) =>
+          activity.topUpAmount != null &&
+          activity.topUpAmount > 0 &&
+          activity.bagPrice != null &&
+          activity.bagPrice >= 0 &&
+          (!activity.startsOn || today >= activity.startsOn) &&
+          (!activity.endsOn || today <= activity.endsOn) &&
+          activity.prizes.length > 0,
+      );
+    const prizeIds = [
+      ...new Set(candidates.flatMap((a) => a.prizes.map((prize) => prize.ticketId))),
+    ];
+    const definitions = prizeIds.length
+      ? await db
+          .from("ticket_definitions")
+          .select("id,kind,pay_rate")
+          .eq("organization_id", auth.orgId)
+          .in("id", prizeIds)
+      : { data: [] as { id: string; kind: string; pay_rate: number | null }[], error: null };
+    if (definitions.error) return reply({ error: "讀取儲值票活動失敗" }, 503);
+    const storedIds = new Set(
+      (definitions.data ?? [])
+        .filter((row) => row.kind === "stored_value" && row.pay_rate != null)
+        .map((row) => row.id),
+    );
+    return reply({
+      setupRequired: false,
+      activities: candidates
+        .filter((activity) => activity.prizes.some((prize) => storedIds.has(prize.ticketId)))
+        .map((activity) => ({
+          id: activity.id,
+          name: activity.name,
+          topUpAmount: activity.topUpAmount,
+          bagPrice: activity.bagPrice,
+          totalAmount: (activity.topUpAmount ?? 0) + (activity.bagPrice ?? 0),
+        })),
+    });
+  }
+
+  if (x.action === "purchaseStoredValueTicket") {
+    const activityId = typeof x.activityId === "string" ? x.activityId : "";
+    const memberKey = typeof x.memberKey === "string" ? x.memberKey.trim() : "";
+    const paymentReference =
+      typeof x.paymentReference === "string" ? x.paymentReference.trim() : "";
+    const paymentMethod = typeof x.paymentMethod === "string" ? x.paymentMethod : "";
+    if (!uuidPattern.test(activityId)) return reply({ error: "請選儲值級距" }, 400);
+    if (!memberKey || memberKey.length > 120)
+      return reply({ error: "請選會員" }, 400);
+    if (!paymentReference || paymentReference.length > 120)
+      return reply({ error: "付款編號錯誤，勿收款" }, 400);
+    if (!["CASH", "CREDIT_CARD", "BANK_TRANSFER", "OTHER"].includes(paymentMethod))
+      return reply({ error: "請選付款方式" }, 400);
+    if (x.paymentConfirmed !== true)
+      return reply({ error: "請先確認已一次收款" }, 400);
+    const purchased = await db.rpc("ticket_stored_value_purchase", {
+      p_org: auth.orgId,
+      p_activity: activityId,
+      p_member_key: memberKey,
+      p_payment_reference: paymentReference,
+      p_payment_method: paymentMethod,
+      p_actor: auth.actor,
+    });
+    if (purchased.error) {
+      if (isMissingStoredValueSetup(purchased.error))
+        return reply({ setupRequired: true, error: storedValueSetupMessage }, 409);
+      const msg = purchased.error.message ?? "";
+      if (msg.includes("ticket_sv_activity_not_active"))
+        return reply({ error: "活動未開始，先不要收款" }, 409);
+      if (msg.includes("ticket_sv_activity_out_of_date"))
+        return reply({ error: "不在活動期間，先不要收款" }, 409);
+      if (msg.includes("ticket_sv_prizes_sold_out"))
+        return reply({ error: "獎品已發完，先不要收款" }, 409);
+      if (msg.includes("ticket_sv_reference_used"))
+        return reply({ error: "付款編號已用過，勿重複收款" }, 409);
+      if (msg.includes("ticket_sv_activity_not_stored_value"))
+        return reply({ error: "這不是儲值票活動" }, 400);
+      return reply({ error: "購買未完成，勿重複收款，請查票券紀錄" }, 503);
+    }
+    return reply({ purchase: purchased.data });
+  }
+
+  if (x.action === "returnStoredValuePurchase") {
+    const purchaseId = typeof x.purchaseId === "string" ? x.purchaseId : "";
+    if (!uuidPattern.test(purchaseId)) return reply({ error: "請選要退回的購買紀錄" }, 400);
+    if (x.confirmed !== true)
+      return reply({ error: "請先確認已退款" }, 400);
+    const returned = await db.rpc("ticket_stored_value_purchase_return", {
+      p_org: auth.orgId,
+      p_purchase: purchaseId,
+      p_actor: auth.actor,
+    });
+    if (returned.error) {
+      if (isMissingStoredValueSetup(returned.error))
+        return reply({ setupRequired: true, error: storedValueSetupMessage }, 409);
+      if ((returned.error.message ?? "").includes("ticket_sv_already_used"))
+        return reply(
+          { error: "已使用過，不能整筆退回。請人工處理退款。" },
+          409,
+        );
+      return reply({ error: "退回失敗，請稍後再試" }, 503);
+    }
+    return reply({ returned: true, message: "已退回購買，儲值票已收回。" });
   }
 
   return reply({ error: "操作無效" }, 400);

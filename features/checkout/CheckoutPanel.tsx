@@ -563,6 +563,7 @@ export function CheckoutPanel({
       discounts: liveDraft.discounts,
     });
     setEditedRemoteDraft(next.draft);
+    return next.draft;
   }
 
   async function persistRemoteDiscounts(
@@ -576,6 +577,7 @@ export function CheckoutPanel({
       discounts,
     });
     setEditedRemoteDraft(next.draft);
+    return next.draft;
   }
 
   function applySinglePayment(method: PaymentMethod) {
@@ -1493,7 +1495,7 @@ export function CheckoutPanel({
                 therapyTotal={total}
                 lines={liveDraft.items.filter(line=>line.type==="SERVICE"||line.type==="CUSTOM").map(line=>({name:line.nameSnapshot,unitPrice:line.unitPrice,quantity:line.quantity}))}
                 disabled={submitting}
-                blockedReason={hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption ? "已用其他優惠，取消後才能選票。" : ""}
+                blockedReason={hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption||courseWalletActive||activityAwardActive||componentActive ? "已用其他優惠，取消後才能選票。" : ""}
                 todayTicketBlockedReason={liveDraft.discounts.length>0 && !ticketChoice ? "已套用折扣，今天不能再用票；可買堂數。" : ""}
                 onCoursePurchaseChange={setCoursePurchaseAction}
                 coursePurchaseSubmitRef={coursePurchaseSubmitRef}
@@ -1571,7 +1573,7 @@ export function CheckoutPanel({
               <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:opacity-50" onClick={()=>{void retryCoursePurchaseCredit();}}>重試堂數入帳（不再付款）</button>
             </div>
           ) : pendingTicket ? (
-            <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-white" onClick={()=>{setSubmitting(true);void finishTicketRedemption(pendingTicket).catch((err:unknown)=>setError(err instanceof Error?err.message:"付款已完成，票券尚未扣堂，請重試。")).finally(()=>setSubmitting(false));}}>重試票券扣堂（不再付款）</button>
+            <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-white" onClick={()=>{setSubmitting(true);void finishTicketRedemption(pendingTicket).catch((err:unknown)=>setError(err instanceof Error?err.message:"付款已完成，票券尚未扣堂，請重試。")).finally(()=>setSubmitting(false));}}>{pendingTicket.choice.ticket.kind==="stored_value" ? "重試扣儲值票（不再付款）" : "重試票券扣堂（不再付款）"}</button>
           ) : pendingVoucher ? (
             <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-white" onClick={()=>{setSubmitting(true);void finishVoucherRedemption(pendingVoucher).catch(()=>setError("付款已完成，票券尚未核銷，請重試。")).finally(()=>setSubmitting(false));}}>重試票券核銷（不再付款）</button>
           ) : readOnly ? (
@@ -1622,10 +1624,11 @@ export function CheckoutPanel({
             <button
               type="button"
               data-checkout-confirm
-              disabled={!canConfirm || submitting || activityAwardActive || componentActive || courseWalletActive || Boolean(selectedRemotePackageId) || Boolean(limitedFormalDraft && !limitedFormalDraft.settlementEnabled)}
+              disabled={(!canConfirm && !(ticketChoice?.ticket.kind==="stored_value" && ticketAppliedKey===ticketChoice.walletEntryId+":"+ticketChoice.quote.discountTotal && total===ticketChoice.quote.payableTotal)) || submitting || activityAwardActive || componentActive || courseWalletActive || Boolean(selectedRemotePackageId) || Boolean(limitedFormalDraft && !limitedFormalDraft.settlementEnabled)}
               className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => {
-                if (!liveDraft || !canConfirm || submitting || selectedRemotePackageId || pendingVoucher || pendingTicket) return;
+                if (!liveDraft || submitting || selectedRemotePackageId || pendingVoucher || pendingTicket) return;
+                if (!canConfirm && ticketChoice?.ticket.kind!=="stored_value") return;
                 if (ticketChoice && ticketAppliedKey !== ticketChoice.walletEntryId+":"+ticketChoice.quote.discountTotal) { setError("票券折扣還沒套用到本次應收，請稍等折扣顯示後再結帳。"); return; }
                 if (limitedFormalDraft) {
                   if (!limitedFormalDraft.settlementEnabled || selectedVouchers.length || liveDraft.packageRedemption) return;
@@ -1650,6 +1653,26 @@ export function CheckoutPanel({
                   return;
                 }
                 if(selectedVouchers.length && (!commerceRemoteWrite || liveDraft.items.some(x=>x.type==="PACKAGE_PURCHASE"))){setError("目前此結帳類型不支援電子票券核銷，請取消票券勾選。");return;}
+                if (commerceRemoteWrite && ticketChoice?.ticket.kind === "stored_value") {
+                  // 儲值票：折後金額扣票券綁定餘額，不扣一般儲值金、不收現金。
+                  // 收據付款方式暫記「其他」，票券紀錄記扣款與剩餘。
+                  if (total !== ticketChoice.quote.payableTotal) { setError("金額未更新，請稍等再結帳。"); return; }
+                  if (!window.confirm(`確認扣儲值票 ${formatTwd(total)}？扣後剩 ${formatTwd(ticketChoice.quote.remainingBalanceAfter ?? 0)}。`)) return;
+                  setSubmitting(true);
+                  void (async () => {
+                    const draft = await persistRemotePayments([{ method: "OTHER", amount: total }]);
+                    if (!draft) throw new Error("結帳待確認，勿重複扣款。");
+                    const bundle = await submitCommerceRemoteSettle({ draftId: draft.id, expectedUpdatedAt: draft.updatedAt });
+                    setEditedRemoteDraft(bundle.draft);
+                    setWalletNonce((nonce) => nonce + 1);
+                    if (!bundle.transaction) throw new Error("結帳待確認，勿重複扣款。請查交易紀錄。");
+                    const pending={transactionId:bundle.transaction.id,transactionNumber:bundle.transaction.transactionNumber,choice:ticketChoice,lines:liveDraft.items.filter(line=>line.type==="SERVICE"||line.type==="CUSTOM").map(line=>({name:line.nameSnapshot,unitPrice:line.unitPrice,quantity:line.quantity}))};
+                    setPendingTicket(pending);
+                    try { await finishTicketRedemption(pending); }
+                    catch(err:unknown) { setError(err instanceof Error?err.message:"已結帳，儲值票尚未扣款，請重試扣儲值票。"); }
+                  })().catch((err:unknown)=>setError(toCommerceUserMessage(err))).finally(()=>setSubmitting(false));
+                  return;
+                }
                 if (commerceRemoteWrite) {
                   const blocked = remoteStoredValueBlockReason(
                     remoteWallet,
@@ -1705,7 +1728,9 @@ export function CheckoutPanel({
                 });
               }}
             >
-              {ticketChoice && ticketChoice.ticket.kind === "course" &&
+              {ticketChoice?.ticket.kind === "stored_value"
+                ? `確認扣儲值票 ${formatTwd(ticketChoice.quote.payableTotal)}`
+                : ticketChoice && ticketChoice.ticket.kind === "course" &&
                 ticketChoice.ticket.sessionPrice != null && ticketChoice.ticket.sessionPrice > 0
                 ? tab === "stored" && payments.length === 1 && payments[0].method === "STORED_VALUE"
                   ? `確認扣款 ${formatTwd(svPaid)}，今天用票付 1 堂`

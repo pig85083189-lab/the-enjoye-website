@@ -59,28 +59,39 @@ describe("ticket redemption", () => {
     expect(quote).toContain("只剩 2 堂");
   });
 
-  it("stored-value discount consumes tied balance, excess full price", () => {
+  it("stored-value ticket deducts discounted amount from tied balance (old lot semantics)", () => {
     const quote = quoteTicketRedemption({
-      ticket: { ...base, kind: "stored_value", name: "儲值 6,600・85 折券", payRate: 85, appliesTo: ["課程"] },
+      ticket: { ...base, kind: "stored_value", name: "儲值 6,600・82 折券", payRate: 82, appliesTo: ["課程"] },
       remainingUses: null,
       remainingBalance: 6600,
       lines: [{ name: "臉部護理", unitPrice: 1800, quantity: 1 }],
       today,
     });
     if (typeof quote === "string") throw new Error(quote);
-    expect(quote.payableTotal).toBe(1530);
-    expect(quote.remainingBalanceAfter).toBe(4800);
+    expect(quote.payableTotal).toBe(1476);
+    expect(quote.balanceConsumed).toBe(1476);
+    expect(quote.remainingBalanceAfter).toBe(5124);
 
+    // 餘額不足付折後金額：不能用、不混合付款（與舊活動批次相同）
     const over = quoteTicketRedemption({
-      ticket: { ...base, kind: "stored_value", payRate: 85, appliesTo: ["課程"] },
+      ticket: { ...base, kind: "stored_value", payRate: 82, appliesTo: ["課程"] },
       remainingUses: null,
       remainingBalance: 1000,
       lines: [{ name: "臉部護理", unitPrice: 1800, quantity: 1 }],
       today,
     });
-    if (typeof over === "string") throw new Error(over);
-    expect(over.payableTotal).toBe(850 + 800);
-    expect(over.remainingBalanceAfter).toBe(0);
+    expect(over).toContain("餘額不足");
+
+    // 剛好扣完：餘額 0，票失效
+    const exact = quoteTicketRedemption({
+      ticket: { ...base, kind: "stored_value", payRate: 82, appliesTo: ["課程"] },
+      remainingUses: null,
+      remainingBalance: 1476,
+      lines: [{ name: "臉部護理", unitPrice: 1800, quantity: 1 }],
+      today,
+    });
+    if (typeof exact === "string") throw new Error(exact);
+    expect(exact.remainingBalanceAfter).toBe(0);
   });
 
   it("expired ticket is rejected", () => {
