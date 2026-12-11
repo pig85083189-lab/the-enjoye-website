@@ -1428,7 +1428,7 @@ export function CheckoutPanel({
                 allowCoursePurchase
                 lines={liveDraft.items.filter(line=>line.type==="SERVICE"||line.type==="CUSTOM").map(line=>({name:line.nameSnapshot,unitPrice:line.unitPrice,quantity:line.quantity}))}
                 disabled={submitting}
-                blockedReason={hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption ? "已使用其他優惠，一筆結帳只能用一個優惠來源；取消其他優惠後才能選票券。" : liveDraft.discounts.length>0 && !ticketChoice ? "已套用其他折扣，一筆結帳只能用一個優惠來源；清除折扣後才能選票券。" : ""}
+                blockedReason={hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption ? "已用其他優惠，取消後才能選票。" : liveDraft.discounts.length>0 && !ticketChoice ? "已套用折扣，清除後才能選票。" : ""}
                 onCoursePurchaseChange={setCoursePurchaseAction}
                 coursePurchaseSubmitRef={coursePurchaseSubmitRef}
                 onPurchaseFeedback={setTicketPurchaseFeedback}
@@ -1496,7 +1496,7 @@ export function CheckoutPanel({
           ) : null}
           {coursePurchaseAction && courseWalletActive && !readOnly ? (
             <p role="status" className="mb-2 rounded-xl bg-[#faf5ed] px-3 py-2 text-[13px] font-medium text-text">
-              已使用其他優惠，一筆結帳只能用一個優惠來源；取消其他優惠後，才能用最下方按鈕購買堂數。
+              已用其他優惠，取消後才能買堂數。
             </p>
           ) : null}
           {pendingTicket ? (
@@ -1526,7 +1526,7 @@ export function CheckoutPanel({
           ) : courseWalletActive ? null : coursePurchaseAction ? (
             <div className="space-y-2">
               <p className="text-[12px] text-secondary-text">
-                下方按鈕只會購買堂數，不會同時收今天療程的費用。今天療程請在購買完成後另外結帳，或改選「今天用這張票付 1 堂」。
+                不含今天療程。
               </p>
               <button
                 type="button"
@@ -1536,7 +1536,7 @@ export function CheckoutPanel({
                 onClick={() => { void coursePurchaseSubmitRef.current?.(); }}
               >
                 {coursePurchaseAction.purchasing
-                  ? "正在購買堂數，請稍等…"
+                  ? "購買中…"
                   : coursePurchaseAction.setupRequired
                     ? "SQL 還沒執行，先不要收款"
                     : coursePurchaseAction.valid
