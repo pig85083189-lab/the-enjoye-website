@@ -32,7 +32,7 @@ const dateLabel=(value?:string|null)=>value ? new Date(value).toLocaleString("zh
 const prizeTitle=(row:Order)=>row.prize?.replace(/・精油\s*[\d.]+\s*折$/,"")||"精油自由福袋";
 const field = "w-full rounded-lg border border-[#e7d9bf] bg-white px-3 py-2";
 
-export function OilBagCheckout({organizationId,locationId,customerId,products,mode,onOfferCount,onOpenOffers,onSettled}: {
+export function OilBagCheckout({organizationId,locationId,customerId,products,mode:initialMode,onOfferCount,onOpenOffers,onSettled}: {
   organizationId:string; locationId:string; customerId:string; products:readonly Product[]; mode:"general"|"buy"|"offer"|"history"; onOfferCount:(count:number|null)=>void; onOpenOffers:()=>void; onSettled:()=>void;
 }) {
   const [orders,setOrders]=useState<Order[]|null>(null);
@@ -55,10 +55,13 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
   const advanced=useRef<HTMLDetailsElement>(null);
   const [copyMessage,setCopyMessage]=useState("");
   const pendingBag=useRef<{requestId:string;activityId:string;method:string;bagQuantity:number}|null>(null);
-  const selectedOrder=orders?.find(row=>orderKey(row)===selected);
+  const [resume,setResume]=useState<{key:string; mode:"buy"|"offer"}|null>(null);
+  const mode=resume?.mode ?? initialMode;
+  const selectedRows=orders?.filter(row=>orderKey(row)===selected)??[];
+  const selectedOrder=selectedRows.length===1 ? selectedRows[0] : undefined;
   const buyMode=mode==="buy";
   const order=buyMode
-    ? (selectedOrder ?? orders?.find(row=>row.state==="bag_pending"))
+    ? (selectedOrder ?? (resume ? undefined : orders?.find(row=>row.state==="bag_pending")))
     : selectedOrder?.prize ? selectedOrder : undefined;
   const offerCount=orders?.filter(row=>row.state==="awaiting_product" && row.prize).length ?? null;
   useEffect(()=>{onOfferCount(offerCount);},[offerCount,onOfferCount]);
@@ -161,7 +164,21 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
   }
 
   if(mode==="general")return null;
-  const pending=orders?.filter(row=>!closedStates.has(displayState(row)))??[];
+  const pending=orders?.filter(row=>!closedStates.has(displayState(row)) && (!resume || orderKey(row)===resume.key))??[];
+  const resumable=(row:Order)=>!row.refunds?.some(refund=>["pending","approved","exception","completed"].includes(refund.state))
+    && (row.state==="bag_pending" || Boolean(row.unitId && row.prize && ["awaiting_product","product_pending"].includes(row.state)));
+  function openResume(row:Order) {
+    const key=orderKey(row);
+    void run(async()=>{
+      const rows=await readOrders();
+      const matches=rows.filter(candidate=>orderKey(candidate)===key && candidate.requestId===row.requestId
+        && candidate.unitId===row.unitId);
+      const current=matches.length===1 ? matches[0] : undefined;
+      if(!current || !resumable(current)) throw new Error("原交易狀態已變更，請重新確認，勿重複收款。");
+      selectOrder(key);
+      setResume({key,mode:current.state==="bag_pending" ? "buy" : "offer"});
+    });
+  }
   const history=(orders?.filter(row=>closedStates.has(displayState(row)))??[]).sort((left,right)=>
     (right.settledAt??right.paidAt??"").localeCompare(left.settledAt??left.paidAt??""));
   const showDetails=(row:Order)=><div className="space-y-1 break-all text-sm">
@@ -190,6 +207,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
       </button>
     </header>
     {mode!=="history" && <>
+    {resume && <Button type="button" variant="secondary" disabled={busy} onClick={()=>{selectOrder("");setResume(null);}}>返回交易紀錄</Button>}
     <p>待處理福袋 {orders ? pending.reduce((sum,row)=>sum+(row.state==="bag_pending"?(row.bagQuantity??1):1),0) : "—"} 袋</p>
     {orders && pending.length===0 && <p>目前沒有待處理的福袋。</p>}
     {pending.map(row=>{
@@ -204,16 +222,16 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
         <Button type="button" variant="secondary" disabled={busy} onClick={()=>{
           if(selected!==orderKey(row))selectOrder(orderKey(row));
           if(row.state==="awaiting_draw")void run(refresh);
-          else if(needsProduct && buyMode)onOpenOffers();
+          else if(needsProduct && buyMode && !resume)onOpenOffers();
           else if(row.state==="review" || (!needsProduct && !buyMode)) {
             if(advanced.current)advanced.current.open=true;
           }
         }}>{label}</Button>
       </article>;
     })}
-    {buyMode && options.length>0 && <Button type="button" variant="secondary" disabled={busy||Boolean(pendingBag.current)||pending.some(row=>row.state==="bag_pending")}
+    {!resume && buyMode && options.length>0 && <Button type="button" variant="secondary" disabled={busy||Boolean(pendingBag.current)||pending.some(row=>row.state==="bag_pending")}
       onClick={()=>selectOrder("")}>＋ 購買新福袋</Button>}
-    {buyMode && options.length===0 && <p>目前沒有可新購買的福袋。已建立的交易可依原流程續辦。</p>}
+    {!resume && buyMode && options.length===0 && <p>目前沒有可新購買的福袋。已建立的交易可依原流程續辦。</p>}
     </>}
     {mode==="history" && <details className="space-y-2">
       <summary className="cursor-pointer font-semibold">歷史交易紀錄（{history.length}）</summary>
@@ -232,6 +250,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
         {(mode==="history" ? orders : pending)?.map(row=><option key={orderKey(row)} value={orderKey(row)}>{row.bagReceiptNumber ?? row.requestId.slice(-8)} · {bagLabel(row)} {states[row.state]}</option>)}
       </select></label>
       {selectedOrder && showDetails(selectedOrder)}
+      {mode==="history" && selectedOrder && resumable(selectedOrder) && <Button type="button" disabled={busy} onClick={()=>openResume(selectedOrder)}>續辦原交易</Button>}
       <Button type="button" variant="secondary" disabled={busy} onClick={()=>void run(refresh)}>查詢原交易</Button>
     {mode==="history" && selectedOrder?.bagReceiptNumber && <details className="space-y-2">
       <summary>退款申請與紀錄</summary>
@@ -258,8 +277,10 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
     </details>}
       {copyMessage && <p role="status">{copyMessage}</p>}
     </details>}
-    {mode!=="history" && <>
-    {buyMode && !order && options.length>0 && <div className="space-y-2">
+    {resume && (!order || orderKey(order)!==resume.key || !resumable(order)) &&
+      <p role="status">原交易已更新，請回到交易紀錄重新確認。</p>}
+    {mode!=="history" && (!resume || (order && orderKey(order)===resume.key && resumable(order))) && <>
+    {!resume && buyMode && !order && options.length>0 && <div className="space-y-2">
       <label className="block">活動<select className={field} value={activity} disabled={busy||Boolean(pendingBag.current)} onChange={event=>setActivity(event.target.value)}>
         <option value="">選擇精油自由福袋</option>
         {options.map(row=><option key={row.id} value={row.id}>{row.title} · NT$500</option>)}
@@ -269,7 +290,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
       <p>應收 {formatTwd(500*bagQuantity)} · 付款確認後發放 {bagQuantity} 次抽獎資格</p>
       <Button type="button" disabled={busy||!orders||!activity} onClick={()=>void run(prepareBag)}>建立福袋付款</Button>
     </div>}
-    {((buyMode && !order && options.length>0)||(!buyMode && order?.state==="awaiting_product")) && <label className="block">付款方式
+    {((!resume && buyMode && !order && options.length>0)||(!buyMode && order?.state==="awaiting_product")) && <label className="block">付款方式
       <select className={field} value={method} disabled={busy||Boolean(pendingBag.current)} onChange={event=>setMethod(event.target.value)}>
         {Object.entries(methods).map(([id,label])=><option key={id} value={id}>{label}</option>)}
       </select>
@@ -311,4 +332,5 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
     {error && <p role="alert" className="text-[#74243a]">{error}</p>}
   </section>;
 }
+
 
