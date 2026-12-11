@@ -255,6 +255,11 @@ export async function readFinanceEvents(scope: Scope, f: Filter, event: EventSou
   const receipts:EventReceipt[]=data.slice(0,receiptPageSize).map(row=>({
     id:row.id,app_id:null,customer_id:"",completed_at:row.created_at,location_id:row.location_id,
     status:"COMPLETED", member:row.member,
+    // Ledger events are not receipts: they have no receipt number and no
+    // receipt totals. The workspace mapper and the receipt list render them
+    // from delta / eventType only; these fields exist only because
+    // EvidenceReceipt requires them for receipt rows.
+    transaction_number:"", subtotal_minor:0, discount_total_minor:0, total_minor:0,
     event, eventType:row.type, delta:event==="wallet" ? row.amount_delta_minor : row.session_delta,
     originalReceipt:f.detail ? row.receipt?.transaction_number ?? null : null,
   }));
