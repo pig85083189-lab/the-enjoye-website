@@ -372,6 +372,17 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     roles: ["OWNER", "MANAGER"],
   },
   {
+    id: "bags",
+    label: "福袋管理",
+    href: "/staff/bags",
+    icon: Gift,
+    group: "system",
+    status: "ready",
+    description: "儲值／課程／精油三種福袋設定與販售",
+    requiredPermissions: ["settings.manage"],
+    roles: ["OWNER", "MANAGER"],
+  },
+  {
     id: "special-activities",
     label: "特殊活動設計",
     href: "/staff/special-activities",
