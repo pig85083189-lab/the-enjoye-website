@@ -102,11 +102,22 @@ export async function GET(request: Request) {
   if (!isId(customerId) || !Number.isInteger(page) || page < 0 || page > 1000) {
     return reject("無效的會員或頁碼", 400);
   }
-  const records = await scope.db.from("transactions")
+  // Use the same branch assignments as product settlement.
+  let authorizedLocations: string[] | null = null;
+  if (scope.staff.role !== "OWNER") {
+    if (!scope.staff.locationIds.length) return reply({ receipts: [], hasMore: false });
+    const locations = await scope.db.from("locations").select("id")
+      .eq("organization_id", scope.organization).in("app_id", scope.staff.locationIds);
+    if (locations.error || !locations.data) return reject("暫時無法確認分店權限", 503);
+    authorizedLocations = locations.data.map(row=>row.id);
+    if (!authorizedLocations.length) return reply({ receipts: [], hasMore: false });
+  }
+  let receiptQuery = scope.db.from("transactions")
     .select("id,app_id,transaction_number,status,completed_at,voided_at,total_minor,transaction_items!inner(id,reference_id,name_snapshot,quantity,unit_price_minor,line_total_minor)")
     .eq("organization_id", scope.organization).eq("customer_id", customerId)
-    .eq("transaction_items.organization_id", scope.organization).eq("transaction_items.type", "PRODUCT")
-    .order("completed_at", { ascending: false }).order("id", { ascending: false })
+    .eq("transaction_items.organization_id", scope.organization).eq("transaction_items.type", "PRODUCT");
+  if (authorizedLocations) receiptQuery = receiptQuery.in("location_id", authorizedLocations);
+  const records = await receiptQuery.order("completed_at", { ascending: false }).order("id", { ascending: false })
     .range(page * 25, page * 25 + 25);
   if (records.error) return reject("商品購買紀錄暫時無法查詢", 503);
   let receipts = records.data.slice(0, 25).map(({ app_id, ...row }) => ({ ...row, standalone: typeof app_id === "string" && app_id.startsWith("product-sale-") }));
@@ -430,3 +441,4 @@ export async function POST(request: Request) {
     ? reject("商品交易未確認，請核對庫存、價格與交易紀錄，重試時請使用同一筆交易編號", 409)
     : reply({ transactionId: settlement.data });
 }
+

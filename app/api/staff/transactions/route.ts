@@ -16,6 +16,9 @@ export async function GET(request: Request) {
   if (identity.status!=="ok" || !identity.membership.isActive || !readers.has(identity.membership.role)) {
     return Response.json({error:"沒有查閱交易紀錄的權限"},{status:403,headers});
   }
+  if (identity.membership.role !== "OWNER" && !identity.membership.locationIds.length) {
+    return Response.json({error:"沒有查閱分店交易紀錄的權限"},{status:403,headers});
+  }
   const booking = createServiceRoleClient();
   const finance = createBeautyOsFinanceClient();
   if (!booking || !finance) return Response.json({error:"正式交易資料庫暫時無法使用"},{status:503,headers});
