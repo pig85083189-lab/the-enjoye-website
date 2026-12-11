@@ -24,7 +24,53 @@ async function authorize(organizationId: unknown) {
   return { db, organization: organization.data.id, staff: auth.membership };
 }
 
-async function lineStatus(db: NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>, org: string, appOrg: string, id: string) {
+type FinanceDb = NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>;
+
+// Product ids that Finance refuses in an ordinary product settle: the trigger
+// special_activity_guard_paid_bag_receipt raises paid_bag_requires_dedicated_checkout
+// (23514) for them. Read from every place the id can live, because a single source
+// going missing must not silently unblock the bag again:
+//  - free-bag release config (qualification versions), mirroring the trigger;
+//  - oil-cart releases configuration (the copy the working bag flow approves);
+//  - the catalog product named 精油自由福袋 (the live oil-bag product);
+//  - the dedicated new-course-bag SKU.
+// Throws when a required read fails, so callers can answer 503 instead of
+// pretending the list is empty.
+async function protectedBagProductIds(db: FinanceDb, org: string) {
+  const ids = new Set<string>();
+  const sources = { releases: 0, versions: 0, cartReleases: 0, nameMatched: 0 };
+  const readConfig = (config: unknown) => {
+    const c = config as { oilBag?: { productId?: unknown }; courseBag?: { productId?: unknown } } | null;
+    for (const value of [c?.oilBag?.productId, c?.courseBag?.productId]) if (typeof value === "string" && value) ids.add(value);
+  };
+  const releases = await db.from("special_activity_free_bag_releases").select("activity_id,version").eq("organization_id", org);
+  if (releases.error) throw new Error("free_bag_releases read failed");
+  sources.releases = releases.data?.length ?? 0;
+  const activityIds = [...new Set((releases.data ?? []).map(row => row.activity_id))];
+  const wanted = new Set((releases.data ?? []).map(row => row.activity_id + ":" + row.version));
+  if (activityIds.length) {
+    const versions = await db.from("special_activity_qualification_versions").select("activity_id,version,configuration").in("activity_id", activityIds);
+    if (versions.error) throw new Error("qualification_versions read failed");
+    for (const row of versions.data ?? []) {
+      if (!wanted.has(row.activity_id + ":" + row.version)) continue;
+      sources.versions++;
+      readConfig(row.configuration);
+    }
+    const cartReleases = await db.from("special_activity_oil_cart_releases").select("activity_id,version,configuration").in("activity_id", activityIds);
+    if (!cartReleases.error) for (const row of cartReleases.data ?? []) {
+      if (!wanted.has(row.activity_id + ":" + row.version)) continue;
+      sources.cartReleases++;
+      readConfig(row.configuration);
+    }
+  }
+  const named = await db.from("products").select("id").eq("organization_id", org).eq("name", "精油自由福袋");
+  if (!named.error) for (const row of named.data ?? []) { ids.add(row.id); sources.nameMatched++; }
+  const courseBag = await db.from("products").select("id").eq("organization_id", org).eq("app_id", "special-activity-new-course-bag");
+  if (!courseBag.error) for (const row of courseBag.data ?? []) ids.add(row.id);
+  return { ids, sources };
+}
+
+async function lineStatus(db: FinanceDb, org: string, appOrg: string, id: string) {
  const [customer,canonical,legacy]=await Promise.all([
  db.from("customers").select("id,status").eq("organization_id",org).eq("id",id).maybeSingle(),
  db.from("member_line_customer_links").select("line_subject_hash,verified_at").eq("organization_id",org).eq("customer_id",id).limit(101),
@@ -93,24 +139,14 @@ export async function GET(request: Request) {
     // the Finance trigger special_activity_guard_paid_bag_receipt rejects them in a
     // standalone settle (paid_bag_requires_dedicated_checkout). Return their ids so
     // the checkout grid can hide them instead of letting staff add a bag that can
-    // never settle.
-    const releases=await scope.db.from("special_activity_free_bag_releases").select("activity_id,version").eq("organization_id",scope.organization);
-    if (releases.error) return reject("暫時無法讀取福袋商品",503);
-    const ids=new Set<string>();
-    const activityIds=[...new Set((releases.data??[]).map(row=>row.activity_id))];
-    if (activityIds.length) {
-      const versions=await scope.db.from("special_activity_qualification_versions").select("activity_id,version,configuration").in("activity_id",activityIds);
-      if (versions.error) return reject("暫時無法讀取福袋商品",503);
-      const wanted=new Set((releases.data??[]).map(row=>row.activity_id+":"+row.version));
-      for (const row of versions.data??[]) {
-        if (!wanted.has(row.activity_id+":"+row.version)) continue;
-        const config=row.configuration as {oilBag?:{productId?:unknown};courseBag?:{productId?:unknown}} | null;
-        for (const value of [config?.oilBag?.productId,config?.courseBag?.productId]) if (typeof value==="string" && value) ids.add(value);
-      }
+    // never settle. A failed read answers 503 (never an empty list), so the client
+    // knows the list is unknown instead of treating "no bag" as fact.
+    try {
+      const { ids, sources } = await protectedBagProductIds(scope.db, scope.organization);
+      return reply({ bagProductIds: [...ids], sources });
+    } catch {
+      return reject("暫時無法讀取福袋商品", 503);
     }
-    const courseBag=await scope.db.from("products").select("id").eq("organization_id",scope.organization).eq("app_id","special-activity-new-course-bag");
-    if (!courseBag.error) for (const row of courseBag.data??[]) ids.add(row.id);
-    return reply({bagProductIds:[...ids]});
   }
   if (params.has("memberQuery")) {
     const name = (params.get("memberQuery") ?? "").trim();
@@ -450,6 +486,19 @@ export async function POST(request: Request) {
   }
   if (body.payments !== undefined && !includesAward) return reject("一般商品收款請使用原流程", 400);
   const payments = body.payments ?? (amount > 0 ? [{ method: body.method, amount }] : []);
+  // Fail with a clear message before the Finance trigger does: a free-bag product
+  // in an ordinary settle is rejected there with the generic "商品結帳已取消"
+  // text. The historic course bag (5f915847…) has its own atomic checkout below
+  // and is exempt; the paid-bag flow already returned above. Not marked rolled
+  // back, so the client keeps the confirmation and staff can remove the bag.
+  try {
+    const { ids: protectedIds } = await protectedBagProductIds(db, organization);
+    if (items.some(line => line.productId !== "5f915847-d724-44b9-b07e-06f94b1ef813" && protectedIds.has(line.productId))) {
+      return reject("福袋商品請使用購買福袋流程單獨結帳，請先將福袋從購物車移除。", 400);
+    }
+  } catch {
+    console.error("[products/receipts] protected bag product lookup failed, falling back to Finance trigger");
+  }
   const settlement = includesAward
     ? await db.rpc("settle_standalone_product_award_checkout", { ...args, p_payments: payments })
     : await db.rpc(includesCourseBag ? "course_bag_atomic_unit_checkout" : "settle_standalone_product_checkout", {
