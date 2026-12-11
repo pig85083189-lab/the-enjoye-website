@@ -52,9 +52,12 @@ async function request<T>(params: Record<string, string>, payload?: object): Pro
 
 export function ProductSalesPanel({
   organizationId, locationId, products, canRefund, onStockChanged, historyOnly = false, defaultOpen = false,
+  stockByProductId,
 }: {
   organizationId: string; locationId: string; products: readonly Product[];
   canRefund: boolean; onStockChanged: () => void; historyOnly?: boolean; defaultOpen?: boolean;
+  /** Current-location stock per product id, derived from the inventory ledger in ProductsPageClient. */
+  stockByProductId?: Readonly<Record<string, number>>;
 }) {
   const [tab,setTab]=useState<"general"|"buy"|"offer">("general");
   const [productSearch,setProductSearch]=useState("");
@@ -79,7 +82,6 @@ export function ProductSalesPanel({
   const [receipts, setReceipts] = useState<Receipt[] | null>(null);
   const [page, setPage] = useState(0);
   const [more, setMore] = useState(false);
-  const [selection, setSelection] = useState("");
   const [cart, setCart] = useState<Record<string, number>>({});
   const [method, setMethod] = useState<keyof typeof methods>("CASH");
   const [confirmed, setConfirmed] = useState(false);
@@ -108,6 +110,17 @@ export function ProductSalesPanel({
     id, quantity, product: active.find(product => product.id === id),
   }));
   const subtotal = lines.reduce((sum, line) => sum + (line.product?.priceMinor ?? 0) * line.quantity, 0);
+  const categories = [...new Set(active.map(product => product.category).filter((value): value is string => Boolean(value)))];
+  const visibleProducts = active.filter(product => (!category || product.category === category)
+    && `${product.name} ${product.sku ?? ""} ${product.category ?? ""}`.toLocaleLowerCase().includes(productSearch.trim().toLocaleLowerCase()));
+  function changeQty(productId: string, next: number) {
+    if (next <= 0) {
+      setCart(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== productId)));
+    } else {
+      setCart(previous => ({ ...previous, [productId]: Math.min(next, 999) }));
+    }
+    clearQuote();
+  }
 
   const saving = (choices ?? []).reduce((sum, choice) =>
     sum + (awards[choice.productId] === choice.awardId ? choice.saving : 0), 0);
@@ -150,7 +163,7 @@ export function ProductSalesPanel({
   function choose(customer: Member) {
     if (pending) return;
     if (member?.id!==customer.id) {
-      setCart({});setSelection("");setPaidActivity("");setBookingReceipt("");setTab("general");setOfferCount(null);
+      setCart({});setPaidActivity("");setBookingReceipt("");setTab("general");setOfferCount(null);
     }
     setMember(customer);
     clearQuote();
@@ -194,7 +207,7 @@ export function ProductSalesPanel({
       setBookingReceipt("");
       setCart({});
       clearQuote();
-      setSelection("");
+      
       setConfirmed(false);
       setNotice("商品結帳已完成。");
       onStockChanged();
@@ -282,7 +295,7 @@ export function ProductSalesPanel({
         <div hidden={tab!=="general"}>
         <form onSubmit={pay} className="space-y-3 rounded-xl border border-border p-3">
           <h3 className="font-semibold">商品單獨結帳</h3>
-          <fieldset disabled={busy || Boolean(pending)} className="space-y-2">
+          <fieldset disabled={busy || Boolean(pending)} className="space-y-3">
             {member.lineStatus==="verified" && legacyOptions.length>0 && <section className="space-y-2 rounded-lg border border-border p-2">
               <label>付費福袋活動
                 <select className={field} value={paidActivity} onChange={event=>{
@@ -302,94 +315,137 @@ export function ProductSalesPanel({
               </label>}
             </section>}
 
-            <div className="grid gap-2 sm:grid-cols-2">
-              <label className="text-sm">商品分類<select className={field} value={category} onChange={e=>{setCategory(e.target.value);setSelection("");}}>
-                <option value="">所有分類</option>
-                {[...new Set(active.map(product=>product.category).filter(Boolean))].map(value=><option key={value}>{value}</option>)}
-              </select></label>
-              <label className="text-sm">搜尋商品<input className={field} value={productSearch} onChange={e=>{setProductSearch(e.target.value);setSelection("");}}/></label>
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+              <div className="min-w-0 flex-1 space-y-3">
+                <label className="block text-sm">搜尋商品
+                  <input className={field} value={productSearch} placeholder="搜尋商品名稱、SKU" onChange={e=>{setProductSearch(e.target.value);}}/>
+                </label>
+                <div className="flex flex-wrap gap-2" role="group" aria-label="商品分類">
+                  <button key="all" type="button" aria-pressed={category===""} onClick={()=>setCategory("")}
+                    className={"min-h-9 rounded-full border px-3.5 text-[13px] "+(category===""?"border-[#74243a] bg-[#74243a] text-white":"border-border bg-surface text-text")}>全部</button>
+                  {categories.map(value=><button key={value} type="button" aria-pressed={category===value} onClick={()=>setCategory(value)}
+                    className={"min-h-9 rounded-full border px-3.5 text-[13px] "+(category===value?"border-[#74243a] bg-[#74243a] text-white":"border-border bg-surface text-text")}>{value}</button>)}
+                </div>
+                {visibleProducts.length===0 ? <p className="text-sm text-secondary-text">找不到符合的商品，試試調整搜尋或分類。</p> : (
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+                  {visibleProducts.map(product=>{
+                    const quantity=cart[product.id]??0;
+                    const stock=stockByProductId?.[product.id];
+                    return <article key={product.id} data-product-card data-product-id={product.id}
+                      className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface">
+                      <div className="relative flex h-[104px] items-center justify-center bg-primary-light text-3xl font-semibold text-primary" aria-hidden>
+                        {product.name.slice(0,1)}
+                        {stock!==undefined && <span className="absolute right-2 top-2 rounded-full bg-[#74243a] px-2 py-0.5 text-[11px] font-medium text-white">庫存 {stock}</span>}
+                      </div>
+                      <div className="flex flex-1 flex-col p-3">
+                        <p className="min-h-[2.6rem] text-sm font-medium leading-snug">{product.name}</p>
+                        <p className="mt-1 truncate text-xs text-secondary-text">{[product.sku,product.category].filter(Boolean).join(" · ")||"未分類"}</p>
+                        <p className="mb-2 mt-1 text-base font-semibold">{formatTwd(product.priceMinor)}</p>
+                        {quantity>0 ? (
+                          <div className="mt-auto flex items-center justify-between pt-2">
+                            <button type="button" aria-label={`減少 ${product.name} 數量`} onClick={()=>changeQty(product.id,quantity-1)}
+                              className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-surface text-base">−</button>
+                            <span className="text-sm font-semibold tabular-nums" aria-label={`${product.name} 數量`}>{quantity}</span>
+                            <button type="button" aria-label={`增加 ${product.name} 數量`} onClick={()=>changeQty(product.id,quantity+1)}
+                              className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-surface text-base">+</button>
+                          </div>
+                        ) : (
+                          <Button type="button" className="mt-auto" disabled={Object.keys(cart).length>=30} onClick={()=>{
+                            setCart(previous=>({...previous,[product.id]:1}));
+                            clearQuote();
+                          }}>加入購物車</Button>
+                        )}
+                      </div>
+                    </article>;
+                  })}
+                </div>)}
+              </div>
+
+              <aside className="w-full shrink-0 rounded-2xl border border-border bg-surface p-4 lg:sticky lg:top-4 lg:w-[320px]" aria-label="購物車">
+                <h4 className="font-semibold">購物車 · {lines.length} 項</h4>
+                {lines.length===0 ? <p className="mt-2 text-sm text-secondary-text">尚未加入商品，點商品卡片加入購物車。</p> : (
+                <ul className="mt-2 space-y-2">
+                  {lines.map(line=><li key={line.id} className="flex items-start justify-between gap-2 border-t border-border pt-2 text-sm">
+                    <span className="min-w-0 break-words">{line.product?.name ?? "商品已無法販售"} × {line.quantity}
+                      {line.product && <span className="block text-xs text-secondary-text">{formatTwd(line.product.priceMinor)}／件 · 小計 {formatTwd(line.product.priceMinor*line.quantity)}</span>}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1">
+                      <button type="button" aria-label={`減少 ${line.product?.name ?? "商品"} 數量`} onClick={()=>changeQty(line.id,line.quantity-1)}
+                        className="flex h-7 w-7 items-center justify-center rounded-full border border-border bg-surface">−</button>
+                      <span className="w-6 text-center tabular-nums">{line.quantity}</span>
+                      <button type="button" aria-label={`增加 ${line.product?.name ?? "商品"} 數量`} onClick={()=>changeQty(line.id,line.quantity+1)}
+                        className="flex h-7 w-7 items-center justify-center rounded-full border border-border bg-surface">+</button>
+                      <button type="button" className="pl-1 text-xs text-secondary-text underline" onClick={()=>{
+                        setCart(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>id!==line.id)));
+                        clearQuote();
+                      }}>移除</button>
+                    </span>
+                  </li>)}
+                </ul>)}
+                <div className="mt-3 space-y-1 border-t border-border pt-3 text-sm">
+                  <p className="flex justify-between gap-2"><span>會員</span><span className="min-w-0 break-words text-right">{member.name}</span></p>
+                  <p className="flex justify-between gap-2"><span>小計</span><span>{formatTwd(subtotal)}</span></p>
+                  {saving>0 && <p className="flex justify-between gap-2"><span>福袋優惠省下</span><span>−{formatTwd(saving)}</span></p>}
+                  <p className="flex justify-between gap-2 text-base font-semibold"><span>合計</span><span>{formatTwd(total)}</span></p>
+                </div>
+                {!paidChoice && member.lineStatus === "verified" && lines.length > 0 && <section className="mt-3 space-y-2 rounded-lg border border-[#ebdbb8] bg-[#faf5ed] p-3">
+                  <Button type="button" variant="secondary" onClick={() => void run(async () => {
+                    clearQuote();
+                    const result = await request<{ choices: AwardChoice[] }>({ organizationId }, {
+                      action: "quoteAwards", customerId: member.id,
+                      items: lines.map(line => ({productId: line.id, quantity: line.quantity})),
+                    });
+                    setChoices(result.choices);
+                  })}>查詢商品可用中獎權益</Button>
+                  {choices?.length === 0 && <p role="status">本次商品沒有可用權益。</p>}
+                  {choices && lines.filter(line=>choices.some(choice=>choice.productId===line.id)).map(line=><label key={line.id} className="block text-sm">
+                    {line.product?.name} · 一份權益適用一件
+                    <select className={field} value={awards[line.id] ?? ""} onChange={e=>{
+                      setAwards({...awards,[line.id]:e.target.value});setConfirmed(false);
+                    }}>
+                      <option value="">不使用</option>
+                      {choices.filter(choice=>choice.productId===line.id).map(choice=><option key={choice.awardId}
+                        value={choice.awardId} disabled={Object.entries(awards).some(([product,award])=>product!==line.id&&award===choice.awardId)}>
+                        {choice.name} · 省下 {formatTwd(choice.saving)}
+                      </option>)}
+                    </select>
+                  </label>)}
+                  {saving>0 && <p role="status">原價 {formatTwd(subtotal)} · 省下 {formatTwd(saving)} · 應收 {formatTwd(total)}</p>}
+                </section>}
+                <label className="mt-3 block text-sm">收款方式
+                  <select className={field} value={method} onChange={event => {
+                    setMethod(event.target.value as keyof typeof methods);
+                    setConfirmed(false);
+                  }}>
+                    {Object.entries(methods).map(([id,label]) => <option key={id} value={id}>{label}</option>)}
+                  </select>
+                </label>
+                {saving>0 && total>1 && <label className="mt-3 block text-sm">第二種收款方式
+                  <select className={field} value={splitMethod} onChange={event=>{
+                    setSecondMethod(event.target.value as keyof typeof methods | "");setConfirmed(false);
+                  }}>
+                    <option value="">單一方式</option>
+                    {Object.entries(methods).filter(([id])=>id!==method).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+                  </select>
+                </label>}
+                {splitMethod && <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  <label className="text-sm">第一筆收款金額
+                    <input className={field} type="number" min={1} max={total-1} value={firstAmount||""} onChange={event=>{
+                      setFirstAmount(Number(event.target.value));setConfirmed(false);
+                    }}/>
+                  </label>
+                  <p>第二筆收款金額 {formatTwd(Math.max(0,total-firstAmount))}</p>
+                </div>}
+                <label className="mt-3 flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)}/>
+                  已確認會員 {memberLabel(member)}，實收 {formatTwd(total)}
+                </label>
+                <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || (!pending && (!confirmed || !validSplit || !validPaid || !lines.length))}>
+                  {pending && !busy ? "用原交易編號重試" : `完成商品結帳 · ${formatTwd(total)}`}
+                </Button>
+              </aside>
             </div>
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="min-w-0 flex-1 text-sm">選擇商品
-                <select className={field} value={selection} onChange={event => setSelection(event.target.value)}>
-                  <option value="">請選擇</option>
-                  {active.filter(product=>(!category||product.category===category)&&product.name.toLocaleLowerCase().includes(productSearch.trim().toLocaleLowerCase())).map(product => <option key={product.id} value={product.id}>{product.name} · {formatTwd(product.priceMinor)}</option>)}
-                </select>
-              </label>
-              <Button type="button" disabled={!selection || Object.keys(cart).length >= 30} onClick={() => {
-                setCart(previous => ({ ...previous, [selection]: Math.min((previous[selection] ?? 0) + 1, 999) }));
-                clearQuote();
-              }}>加入商品</Button>
-            </div>
-            {lines.map(line => <div key={line.id} className="flex items-center justify-between gap-2 text-sm">
-              <span className="min-w-0 break-words">{line.product?.name ?? "商品已無法販售"}{line.product && <span className="block">{formatTwd(line.product.priceMinor)}／件 · 小計 {formatTwd(line.product.priceMinor * line.quantity)}</span>}</span>
-              <label>數量 <input type="number" min={1} max={999} required value={line.quantity}
-                className="w-20 rounded-lg border border-border px-2 py-1"
-                onChange={event => {
-                  setCart(previous => ({ ...previous, [line.id]: Number(event.target.value) }));
-                  clearQuote();
-                }}/></label>
-              <Button type="button" variant="secondary" onClick={() => {
-                setCart(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== line.id)));
-                clearQuote();
-              }}>移除</Button>
-            </div>)}
-            {!paidChoice && member.lineStatus === "verified" && lines.length > 0 && <section className="space-y-2 rounded-lg border border-[#ebdbb8] bg-[#faf5ed] p-3">
-              <Button type="button" variant="secondary" onClick={() => void run(async () => {
-                clearQuote();
-                const result = await request<{ choices: AwardChoice[] }>({ organizationId }, {
-                  action: "quoteAwards", customerId: member.id,
-                  items: lines.map(line => ({productId: line.id, quantity: line.quantity})),
-                });
-                setChoices(result.choices);
-              })}>查詢商品可用中獎權益</Button>
-              {choices?.length === 0 && <p role="status">本次商品沒有可用權益。</p>}
-              {choices && lines.filter(line=>choices.some(choice=>choice.productId===line.id)).map(line=><label key={line.id} className="block text-sm">
-                {line.product?.name} · 一份權益適用一件
-                <select className={field} value={awards[line.id] ?? ""} onChange={e=>{
-                  setAwards({...awards,[line.id]:e.target.value});setConfirmed(false);
-                }}>
-                  <option value="">不使用</option>
-                  {choices.filter(choice=>choice.productId===line.id).map(choice=><option key={choice.awardId}
-                    value={choice.awardId} disabled={Object.entries(awards).some(([product,award])=>product!==line.id&&award===choice.awardId)}>
-                    {choice.name} · 省下 {formatTwd(choice.saving)}
-                  </option>)}
-                </select>
-              </label>)}
-              {saving>0 && <p role="status">原價 {formatTwd(subtotal)} · 省下 {formatTwd(saving)} · 應收 {formatTwd(total)}</p>}
-            </section>}
-            <label className="block text-sm">收款方式
-              <select className={field} value={method} onChange={event => {
-                setMethod(event.target.value as keyof typeof methods);
-                setConfirmed(false);
-              }}>
-                {Object.entries(methods).map(([id,label]) => <option key={id} value={id}>{label}</option>)}
-              </select>
-            </label>
-            {saving>0 && total>1 && <label className="block text-sm">第二種收款方式
-              <select className={field} value={splitMethod} onChange={event=>{
-                setSecondMethod(event.target.value as keyof typeof methods | "");setConfirmed(false);
-              }}>
-                <option value="">單一方式</option>
-                {Object.entries(methods).filter(([id])=>id!==method).map(([id,label])=><option key={id} value={id}>{label}</option>)}
-              </select>
-            </label>}
-            {splitMethod && <div className="grid gap-2 sm:grid-cols-2">
-              <label className="text-sm">第一筆收款金額
-                <input className={field} type="number" min={1} max={total-1} value={firstAmount||""} onChange={event=>{
-                  setFirstAmount(Number(event.target.value));setConfirmed(false);
-                }}/>
-              </label>
-              <p>第二筆收款金額 {formatTwd(Math.max(0,total-firstAmount))}</p>
-            </div>}
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)}/>
-              已確認會員 {memberLabel(member)}，實收 {formatTwd(total)}
-            </label>
           </fieldset>
-          <Button type="submit" disabled={busy || !locationId || (!pending && (!confirmed || !validSplit || !validPaid || !lines.length))}>
-            {pending && !busy ? "用原交易編號重試" : "完成商品結帳"}
-          </Button>
         </form>
         </div>
         {tab!=="general" && member.lineStatus!=="verified" && <p>請先選擇已驗證 LINE 的會員。</p>}
