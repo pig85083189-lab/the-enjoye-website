@@ -9,15 +9,26 @@ create function public.member_oil_history_page(
 returns jsonb
 language sql stable security definer set search_path = ''
 as $function$
-with receipts as (
+with member_access as materialized (
+  select public.customer_line_membership_is_current(p_org,p_member) as allowed
+), receipts as (
   select b.request_id as "requestId",b.created_at as "orderedAt",b.activity_id as "activityId",b.version,b.bag_quantity as "bagQuantity",u.ordinal as "bagOrdinal",coalesce(p.checkout_cart,b.cart) as items,b.method,
    b.receipt_id as "bagReceiptId",t.transaction_number as "bagReceiptNumber",t.completed_at as "paidAt",
    u.id as "unitId",u.expires_at as "drawExpiresAt",d.prize_name as prize,d.award_snapshot as policy,
    d.expires_at as "awardExpiresAt",p.request_id as "productRequestId",p.method as "productMethod",
    p.quote,p.receipt_id as "productReceiptId",pt.transaction_number as "productReceiptNumber",pt.completed_at as "settledAt",
-   case when r.receipt_id is not null or u.review_required or d.review_required or t.voided_at is not null or pt.voided_at is not null then 'review'
+   case when exists (
+     select 1 from public.special_activity_oil_refunds refund
+     where refund.organization_id=b.organization_id and refund.bag_request_id=b.request_id
+       and refund.bag_ordinal=u.ordinal and refund.state='completed'
+   ) then 'refunded'
+    when exists (
+     select 1 from public.special_activity_oil_refunds refund
+     where refund.organization_id=b.organization_id and refund.bag_request_id=b.request_id
+       and refund.bag_ordinal=u.ordinal and refund.state in ('pending','approved','exception')
+   ) then 'review'
+    when r.receipt_id is not null or u.review_required or d.review_required or t.voided_at is not null or pt.voided_at is not null then 'review'
     when p.receipt_id is not null then 'completed'
-    when b.receipt_id is null then 'bag_pending'
     when p.request_id is not null then 'product_pending'
     when u.revoked_at is not null or (d.id is null and u.expires_at<=now()) or d.expires_at<=now() then 'expired'
     when d.id is null then 'awaiting_draw'
@@ -31,7 +42,7 @@ with receipts as (
   left join public.transactions pt on pt.organization_id=p.organization_id and pt.id=p.receipt_id
   where b.organization_id=p_org and b.member_id=p_member
    and b.activity_id=p_activity and b.receipt_id is not null
-   and public.customer_line_membership_is_current(p_org,p_member)
+   and (select allowed from member_access)
 ), page as materialized (
   select *
   from receipts
@@ -61,4 +72,5 @@ grant execute on function public.member_oil_history_page(uuid,uuid,uuid,integer,
 to service_role;
 
 commit;
+
 
