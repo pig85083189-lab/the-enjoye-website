@@ -385,6 +385,18 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     roles: ["OWNER", "MANAGER"],
   },
   {
+    id: "ticket-games",
+    label: "活動遊戲設計區",
+    href: "/staff/ticket-games",
+    icon: Gift,
+    group: "system",
+    status: "ready",
+    badge: "NEW",
+    description: "選票券設計抽獎活動（新增功能）",
+    requiredPermissions: ["settings.manage"],
+    roles: ["OWNER", "MANAGER"],
+  },
+  {
     id: "special-activities",
     label: "特殊活動設計",
     href: "/staff/special-activities",
