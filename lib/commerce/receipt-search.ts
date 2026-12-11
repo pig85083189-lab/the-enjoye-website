@@ -3,6 +3,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export const receiptPageSize = 20;
 const methods = new Set(["CASH", "CARD", "TRANSFER", "STORED_VALUE", "OTHER"]);
 const types = new Set(["SERVICE", "PRODUCT", "PACKAGE_PURCHASE", "STORED_VALUE_TOP_UP", "CUSTOM"]);
+const eventSources = ["wallet", "package", "refund"] as const;
+type EventSource = typeof eventSources[number];
+const eventTypes: Record<EventSource,string> = { wallet:"WALLET_EVENT", package:"PACKAGE_EVENT", refund:"REFUND_EVENT" };
+const isEventSource = (source: string): source is EventSource => eventSources.some(value=>value===source);
+
 const statuses = new Set(["COMPLETED", "VOIDED"]);
 const utcPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -33,8 +38,8 @@ export function parseReceiptSearch(params: URLSearchParams) {
   if ((source !== "booking" && source !== "finance" && source !== "all") || location.length > 100 ||
       member.length > 60 || !/^[\p{L}\p{N} +.\-]*$/u.test(member) ||
       !/^[A-Za-z0-9-]{0,80}$/.test(receipt) || (method && !methods.has(method)) ||
-      (type && !types.has(type)) || (status && !statuses.has(status)) ||
-      (detail && (!uuidPattern.test(detail) || (source === "all" && detailSource !== "booking" && detailSource !== "finance"))) || !Number.isSafeInteger(page) || page < 1 || page > 10000 ||
+      (type && !types.has(type) && !(source==="all" && Object.values(eventTypes).includes(type))) || (status && !statuses.has(status)) ||
+      (detail && (!uuidPattern.test(detail) || (source === "all" && detailSource !== "booking" && detailSource !== "finance" && !isEventSource(detailSource)))) || !Number.isSafeInteger(page) || page < 1 || page > 10000 ||
       (from !== null && to !== null && from > to)) throw new Error("invalid_receipt_filter");
   return { source, location, member, receipt, method, type, status, detail, detailSource, page, from, to, positions };
 }
@@ -44,17 +49,17 @@ type Location = { id: string; app_id: string | null; name: string };
 export type Scope = { organizationId: string; db: SupabaseClient; locations: Location[] };
 
 type Position = {at: string; id: string};
-type Positions = {booking?: Position; finance?: Position};
+type Positions = Partial<Record<"booking" | "finance" | EventSource, Position>>;
 type Source = keyof Positions;
 
 function parsePositions(raw: string): Positions {
   if (!raw) return {};
-  if (raw.length > 350) throw new Error("invalid_receipt_cursor");
+  if (raw.length > 1000) throw new Error("invalid_receipt_cursor");
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("invalid_receipt_cursor");
   const result: Positions = {};
   for (const [source, position] of Object.entries(parsed)) {
-    if ((source !== "booking" && source !== "finance") || !position ||
+    if ((source !== "booking" && source !== "finance" && !isEventSource(source)) || !position ||
         typeof position.at !== "string" || !utcPattern.test(position.at) || !Number.isFinite(Date.parse(position.at)) ||
         typeof position.id !== "string" || !uuidPattern.test(position.id)) throw new Error("invalid_receipt_cursor");
     result[source] = {at: position.at, id: position.id};
@@ -64,7 +69,7 @@ function parsePositions(raw: string): Positions {
 
 export async function readReceiptSearch(scope: Scope, f: Filter, options: {after?: Position; ids?: string[]; cursorMode?: boolean} = {}) {
   const locations = scope.locations.filter(l => !f.location || l.app_id === f.location);
-  if (!locations.length) return { receipts: [], more: false, locations: scope.locations };
+  if (!locations.length || Object.values(eventTypes).includes(f.type)) return { receipts: [], more: false, locations: scope.locations };
   const columns = [
     "id", "app_id", "transaction_number", "location_id", "status", "completed_at", "total_minor",
     "member:customers!transactions_customer_id_fkey!inner(full_name)",
@@ -167,10 +172,67 @@ function timestampKey(at: string) {
   return second + "." + subsecond.padEnd(6,"0");
 }
 
+type EventReceipt = EvidenceReceipt & {
+  status: string;
+  member: {full_name:string|null}|null;
+  event: EventSource;
+  eventType: string;
+  delta?: number;
+  refundAmount?: number;
+  originalReceipt?: string | null;
+};
+
+export async function readFinanceEvents(scope: Scope, f: Filter, event: EventSource) {
+  const locations=scope.locations.filter(l=>!f.location || f.location===l.app_id);
+  const ids=locations.map(l=>l.id);
+  if (!ids.length || f.method || (f.type && f.type!==eventTypes[event]) || (f.status && (event!=="refund" || f.status!=="COMPLETED"))) {
+    return {receipts: [] as EventReceipt[], more:false};
+  }
+  const refund=event==="refund";
+  const table=event==="wallet" ? "stored_value_ledger_entries" : event==="package" ? "package_ledger_entries" : "special_activity_oil_refunds";
+  const at=refund ? "requested_at" : "created_at";
+  const receiptRelation = "receipt:transactions" + (refund || f.receipt ? "!inner" : "");
+  const columns=refund
+    ? "id,requested_at,state,amount,"+receiptRelation+"(transaction_number,location_id,member:customers!transactions_customer_id_fkey!inner(full_name))"
+    : "id,created_at,type,location_id,"+(event==="wallet" ? "amount_delta_minor" : "session_delta")
+       +",member:customers!"+table+"_customer_id_fkey!inner(full_name),"+receiptRelation+"(transaction_number)";
+  let query=scope.db.from(table).select(columns).eq("organization_id",scope.organizationId)
+    .eq("receipt.organization_id",scope.organizationId).in("receipt.location_id",ids);
+  const member=refund ? "receipt.member" : "member";
+  query=query.eq(member+".organization_id",scope.organizationId);
+  if (!refund) query=query.in("location_id",ids);
+  if (event==="wallet") query=query.or("type.in.(PAYMENT,REVERSAL),and(type.eq.TOP_UP,transaction_id.is.null)");
+  if (event==="package") query=query.in("type",["REDEMPTION","REVERSAL"]);
+  if (refund && f.status) query=query.eq("state","completed");
+  if (f.member) query=/^\+?[0-9]+$/.test(f.member)
+    ? query.ilike(member+".phone","%"+f.member+"%")
+    : query.ilike(member+".full_name","%"+f.member+"%");
+  if (f.receipt) query=query.ilike("receipt.transaction_number",f.receipt+"%");
+  if (f.from!==null) query=query.gte(at,new Date(f.from).toISOString());
+  if (f.to!==null) query=query.lt(at,new Date(f.to+86400000).toISOString());
+  if (f.detail) query=query.eq("id",f.detail);
+  else {
+    const after=f.positions[event];
+    if (after) query=query.or(`${at}.lt.${after.at},and(${at}.eq.${after.at},id.gt.${after.id})`);
+  }
+  type Row={id:string; created_at?:string; requested_at?:string; type?:string; state?:string; amount_delta_minor?:number; session_delta?:number; amount?:number; location_id?:string; member?:EventReceipt["member"]; receipt?:{transaction_number:string;location_id?:string;member?:EventReceipt["member"]}|null};
+  const {data,error}=await query.order(at,{ascending:false}).order("id").range(0,f.detail ? 0:receiptPageSize).returns<Row[]>();
+  if (error || !data) throw error ?? new Error("finance_events_unavailable");
+  const receipts:EventReceipt[]=data.slice(0,receiptPageSize).map(row=>({
+    id:row.id,app_id:null,completed_at:row.requested_at ?? row.created_at ?? "",
+    location_id:row.location_id ?? row.receipt?.location_id ?? "",
+    status:row.state ?? "COMPLETED", member:row.member ?? row.receipt?.member ?? null,
+    event, eventType:row.type ?? row.state ?? "", delta:event==="wallet" ? row.amount_delta_minor : row.session_delta,
+    refundAmount:row.amount, originalReceipt:f.detail ? row.receipt?.transaction_number ?? null : null,
+  }));
+  return {receipts,more:data.length>receiptPageSize};
+}
+
 export async function readCombinedReceiptSearch(booking: Scope, finance: Scope, f: Filter) {
-  const [b,n] = await Promise.all([
+  const [b,n,...events] = await Promise.all([
     readReceiptSearch(booking,f,{after:f.positions.booking,cursorMode:true}),
     readReceiptSearch(finance,f,{after:f.positions.finance,cursorMode:true}),
+    ...eventSources.map(event=>readFinanceEvents(finance,f,event)),
   ]);
   let proof: Awaited<ReturnType<typeof readBookingWalletOrigins>> | null = null;
   let matchingOriginals = new Set<string>();
@@ -193,19 +255,22 @@ export async function readCombinedReceiptSearch(booking: Scope, finance: Scope, 
   }
   type Entry = ReturnType<typeof wrap>[number];
   const compare = (a:Entry,b:Entry) => b.time.localeCompare(a.time) || a.row.id.localeCompare(b.row.id) || a.source.localeCompare(b.source);
-  const bookingEntries=wrap(b.receipts,"booking");
-  const financeEntries=wrap(n.receipts,"finance");
-  const items=[...bookingEntries,...financeEntries].sort(compare);
+  const streams = [
+    {source:"booking" as const,...b},
+    {source:"finance" as const,...n},
+    ...events.map((event,index)=>({source:eventSources[index],...event})),
+  ].map(stream=>({...stream,entries:wrap(stream.receipts,stream.source)}));
+  const items=streams.flatMap(stream=>stream.entries).sort(compare);
   const positions = {...f.positions};
   const receipts = [];
   let scanned = 0;
   for (const item of items) {
     const {row,source}=item;
-    // Neither stream can advance beyond the buffered boundary of the other.
-    // Its next row might sort before any unconsumed row from that stream.
-    const last = source === "booking" ? financeEntries.at(-1) : bookingEntries.at(-1);
-    const otherHasMore = source === "booking" ? n.more : b.more;
-    if (last && otherHasMore && compare(item,last)>0) break;
+    // Do not pass the unread boundary of any other source.
+    if (streams.some(stream=>{
+      const last=stream.entries.at(-1);
+      return stream.source!==source && stream.more && last && compare(item,last)>0;
+    })) break;
     positions[source] = {at:row.completed_at,id:row.id};
     scanned++;
     const original = source === "finance" ? proof?.originalIds.get(row.id) : undefined;
@@ -218,9 +283,10 @@ export async function readCombinedReceiptSearch(booking: Scope, finance: Scope, 
     });
     if (receipts.length===receiptPageSize) break;
   }
-  const more = scanned < items.length || b.more || n.more;
+  const more = scanned < items.length || streams.some(stream=>stream.more);
   const locations = new Map();
   for (const location of [...b.locations,...n.locations]) locations.set(location.app_id ?? location.id,location);
   return { receipts, more, nextCursor: more ? JSON.stringify(positions) : null,
     locations:[...locations.values()], evidenceUnavailable:proof===null };
 }
+

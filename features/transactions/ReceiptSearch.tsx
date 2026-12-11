@@ -11,7 +11,12 @@ type Receipt = {
   completed_at: string;
   status: string;
   total_minor: number;
-  source?: "booking" | "finance";
+  source?: "booking" | "finance" | "wallet" | "package" | "refund";
+  event?: "wallet" | "package" | "refund";
+  eventType?: string;
+  delta?: number;
+  refundAmount?: number;
+  originalReceipt?: string | null;
   bookingWalletOrigin?: string;
   bookingWalletPending?: boolean;
   member: { full_name: string | null } | null;
@@ -20,6 +25,13 @@ type Receipt = {
 };
 type Result = { nextCursor?: string | null; evidenceUnavailable?: boolean; receipts: Receipt[]; more: boolean; locations: { id: string; app_id: string | null; name: string }[] };
 const tenderLabels: Record<string, string> = {CASH:"現金", CARD:"信用卡", TRANSFER:"轉帳", STORED_VALUE:"儲值金扣款", OTHER:"其他"};
+const refundLabels:Record<string,string>={pending:"審查中",approved:"已核准，等待退款",completed:"已退款",rejected:"不核准",exception:"待核對"};
+function eventLabel(row:Receipt) {
+  if (row.event==="refund") return "精油福袋退款 · "+(refundLabels[row.status] ?? "待核對")+" · "+formatTwd(row.refundAmount ?? 0);
+  if (row.event==="package") return (row.eventType==="REDEMPTION" ? "套票扣堂" : "套票堂數沖銷")+" · "+(row.delta ?? 0)+" 堂";
+  const label=row.eventType==="PAYMENT" ? "儲值金扣款" : row.eventType==="REVERSAL" ? "儲值金沖銷" : "儲值金入帳";
+  return label+" · "+formatTwd(row.delta ?? 0);
+}
 const inputClass = "min-w-0 rounded border border-border bg-surface p-2";
 
 export function ReceiptSearch() {
@@ -95,7 +107,7 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
       <label className="grid min-w-0 gap-1">起始日<input className={inputClass} name="from" type="date" /></label>
       <label className="grid min-w-0 gap-1">結束日<input className={inputClass} name="to" type="date" /></label>
       <label className="grid min-w-0 gap-1">付款方式<select className={inputClass} name="method"><option value="">全部</option>{Object.entries(tenderLabels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
-      <label className="grid min-w-0 gap-1">分類<select className={inputClass} name="type"><option value="">全部</option><option value="SERVICE">課程</option><option value="PRODUCT">商品</option><option value="PACKAGE_PURCHASE">套票</option><option value="STORED_VALUE_TOP_UP">儲值</option><option value="CUSTOM">其他</option></select></label>
+      <label className="grid min-w-0 gap-1">分類<select className={inputClass} name="type"><option value="">全部</option><option value="SERVICE">課程</option><option value="PRODUCT">商品</option><option value="PACKAGE_PURCHASE">套票</option><option value="STORED_VALUE_TOP_UP">儲值</option><option value="CUSTOM">其他</option><option value="WALLET_EVENT">儲值異動</option><option value="PACKAGE_EVENT">套票堂數異動</option><option value="REFUND_EVENT">精油福袋退款</option></select></label>
       <label className="grid min-w-0 gap-1">狀態<select className={inputClass} name="status"><option value="">全部</option><option value="COMPLETED">已完成</option><option value="VOIDED">已作廢</option></select></label>
       <button className={inputClass} type="submit">搜尋收據</button>
     </form>
@@ -106,11 +118,11 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
     {current?.result?.receipts.length === 0 && <p>{detail ? "無法查閱此收據。" : current.result.more ? "本頁的付款證據已對應原交易，可繼續下一頁。" : "沒有符合條件的收據。"}</p>}
     {current?.result?.receipts.map(row => <article key={(row.source??"")+row.id} className="min-w-0 break-words rounded border border-border p-3">
       <p>{row.member?.full_name || "會員"} · {new Date(row.completed_at).toLocaleDateString("zh-TW", {timeZone:"Asia/Taipei"})}</p>
-      <p>{row.status === "VOIDED" ? "已作廢" : row.status === "COMPLETED" ? "已完成" : row.status} · 收據金額 {formatTwd(row.total_minor)}</p>
+      {row.event ? <p>{eventLabel(row)}</p> : <p>{row.status === "VOIDED" ? "已作廢" : row.status === "COMPLETED" ? "已完成" : row.status} · 收據金額 {formatTwd(row.total_minor)}</p>}
       {row.bookingWalletOrigin && <p>儲值金扣款證據 · <Link href={"/staff/transactions?id="+encodeURIComponent(row.bookingWalletOrigin)}>查看 Booking 原交易</Link></p>}
       {row.bookingWalletPending && <p>儲值金扣款證據 · 待核對原交易</p>}
       {!detail ? <button type="button" className="underline" onClick={()=>setDetail({id:row.id,source:row.source})}>查看明細</button> : <>
-        <p>收據編號 {row.transaction_number}</p>
+        {row.event ? <p>{row.originalReceipt ? "原收據 "+row.originalReceipt : "沒有可查閱的關聯收據。"}</p> : <p>收據編號 {row.transaction_number}</p>}
         {row.lines?.map((line,i)=><p key={i}>{line.name_snapshot} × {line.quantity} · {formatTwd(line.line_total_minor)}</p>)}
         {row.payments?.map((payment,i)=><p key={i}>{tenderLabels[payment.method] ?? payment.method} · {formatTwd(payment.amount_minor)}</p>)}
       </>}
@@ -122,4 +134,5 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
       </nav>}
   </section>;
 }
+
 

@@ -3,7 +3,7 @@ import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { getProductionTransactionHistory, resolveHistoryScope } from "@/lib/commerce/production-transaction-history";
 
-import { parseReceiptSearch, readReceiptSearch, readBookingWalletOrigins, readCombinedReceiptSearch } from "@/lib/commerce/receipt-search";
+import { parseReceiptSearch, readReceiptSearch, readBookingWalletOrigins, readCombinedReceiptSearch, readFinanceEvents } from "@/lib/commerce/receipt-search";
 
 const headers = { "Cache-Control": "private, no-store" };
 const readers = new Set(["OWNER","MANAGER","RECEPTIONIST","ACCOUNTANT"]);
@@ -36,6 +36,12 @@ export async function GET(request: Request) {
           resolveHistoryScope(finance,organizationId,identity.membership.locationIds),
         ]);
         return Response.json(await readCombinedReceiptSearch(bookingScope,financeScope,filters),{headers});
+      }
+      if (filters.source === "all" && filters.detail &&
+          (filters.detailSource === "wallet" || filters.detailSource === "package" || filters.detailSource === "refund")) {
+        const scope = await resolveHistoryScope(finance,organizationId,identity.membership.locationIds);
+        const result=await readFinanceEvents(scope,filters,filters.detailSource);
+        return Response.json({...result, locations:scope.locations},{headers});
       }
       const source = filters.source === "all" ? filters.detailSource : filters.source;
       const db = source === "booking" ? booking : finance;
@@ -75,5 +81,6 @@ export async function GET(request: Request) {
       {status:503,headers});
   }
 }
+
 
 
