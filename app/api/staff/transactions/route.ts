@@ -38,7 +38,7 @@ export async function GET(request: Request) {
         return Response.json(await readCombinedReceiptSearch(bookingScope,financeScope,filters),{headers});
       }
       if (filters.source === "all" && filters.detail &&
-          (filters.detailSource === "wallet" || filters.detailSource === "package" || filters.detailSource === "refund")) {
+          (filters.detailSource === "wallet" || filters.detailSource === "package")) {
         const scope = await resolveHistoryScope(finance,organizationId,identity.membership.locationIds);
         const result=await readFinanceEvents(scope,filters,filters.detailSource);
         return Response.json({...result, locations:scope.locations},{headers});

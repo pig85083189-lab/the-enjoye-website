@@ -3,9 +3,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export const receiptPageSize = 20;
 const methods = new Set(["CASH", "CARD", "TRANSFER", "STORED_VALUE", "OTHER"]);
 const types = new Set(["SERVICE", "PRODUCT", "PACKAGE_PURCHASE", "STORED_VALUE_TOP_UP", "CUSTOM"]);
-const eventSources = ["wallet", "package", "refund"] as const;
+const eventSources = ["wallet", "package"] as const;
 type EventSource = typeof eventSources[number];
-const eventTypes: Record<EventSource,string> = { wallet:"WALLET_EVENT", package:"PACKAGE_EVENT", refund:"REFUND_EVENT" };
+const eventTypes: Record<EventSource,string> = { wallet:"WALLET_EVENT", package:"PACKAGE_EVENT" };
 const isEventSource = (source: string): source is EventSource => eventSources.some(value=>value===source);
 
 const statuses = new Set(["COMPLETED", "VOIDED"]);
@@ -178,52 +178,46 @@ type EventReceipt = EvidenceReceipt & {
   event: EventSource;
   eventType: string;
   delta?: number;
-  refundAmount?: number;
   originalReceipt?: string | null;
 };
 
 export async function readFinanceEvents(scope: Scope, f: Filter, event: EventSource) {
   const locations=scope.locations.filter(l=>!f.location || f.location===l.app_id);
   const ids=locations.map(l=>l.id);
-  if (!ids.length || f.method || (f.type && f.type!==eventTypes[event]) || (f.status && (event!=="refund" || f.status!=="COMPLETED"))) {
+  if (!ids.length || f.method || f.status || (f.type && f.type!==eventTypes[event])) {
     return {receipts: [] as EventReceipt[], more:false};
   }
-  const refund=event==="refund";
-  const table=event==="wallet" ? "stored_value_ledger_entries" : event==="package" ? "package_ledger_entries" : "special_activity_oil_refunds";
-  const at=refund ? "requested_at" : "created_at";
-  const receiptRelation = "receipt:transactions" + (refund || f.receipt ? "!inner" : "");
-  const columns=refund
-    ? "id,requested_at,state,amount,"+receiptRelation+"(transaction_number,location_id,member:customers!transactions_customer_id_fkey!inner(full_name))"
-    : "id,created_at,type,location_id,"+(event==="wallet" ? "amount_delta_minor" : "session_delta")
-       +",member:customers!"+table+"_customer_id_fkey!inner(full_name),"+receiptRelation+"(transaction_number)";
+  const table=event==="wallet" ? "stored_value_ledger_entries" : "package_ledger_entries";
+  const at="created_at";
+  const id="id";
+  const receiptRelation = "receipt:transactions" + (f.receipt ? "!inner" : "");
+  const columns="id,created_at,type,location_id,"+(event==="wallet" ? "amount_delta_minor" : "session_delta")
+    +",member:customers!"+table+"_customer_id_fkey!inner(full_name),"+receiptRelation+"(transaction_number)";
   let query=scope.db.from(table).select(columns).eq("organization_id",scope.organizationId)
-    .eq("receipt.organization_id",scope.organizationId).in("receipt.location_id",ids);
-  const member=refund ? "receipt.member" : "member";
-  query=query.eq(member+".organization_id",scope.organizationId);
-  if (!refund) query=query.in("location_id",ids);
+    .eq("receipt.organization_id",scope.organizationId).in("receipt.location_id",ids)
+    .eq("member.organization_id",scope.organizationId).in("location_id",ids);
+  const member="member";
   if (event==="wallet") query=query.or("type.in.(PAYMENT,REVERSAL),and(type.eq.TOP_UP,transaction_id.is.null)");
-  if (event==="package") query=query.in("type",["REDEMPTION","REVERSAL"]);
-  if (refund && f.status) query=query.eq("state","completed");
+  else query=query.in("type",["REDEMPTION","REVERSAL"]);
   if (f.member) query=/^\+?[0-9]+$/.test(f.member)
     ? query.ilike(member+".phone","%"+f.member+"%")
     : query.ilike(member+".full_name","%"+f.member+"%");
   if (f.receipt) query=query.ilike("receipt.transaction_number",f.receipt+"%");
   if (f.from!==null) query=query.gte(at,new Date(f.from).toISOString());
   if (f.to!==null) query=query.lt(at,new Date(f.to+86400000).toISOString());
-  if (f.detail) query=query.eq("id",f.detail);
+  if (f.detail) query=query.eq(id,f.detail);
   else {
     const after=f.positions[event];
-    if (after) query=query.or(`${at}.lt.${after.at},and(${at}.eq.${after.at},id.gt.${after.id})`);
+    if (after) query=query.or(`${at}.lt.${after.at},and(${at}.eq.${after.at},${id}.gt.${after.id})`);
   }
-  type Row={id:string; created_at?:string; requested_at?:string; type?:string; state?:string; amount_delta_minor?:number; session_delta?:number; amount?:number; location_id?:string; member?:EventReceipt["member"]; receipt?:{transaction_number:string;location_id?:string;member?:EventReceipt["member"]}|null};
-  const {data,error}=await query.order(at,{ascending:false}).order("id").range(0,f.detail ? 0:receiptPageSize).returns<Row[]>();
+  type Row={id:string; created_at:string; type:string; amount_delta_minor?:number; session_delta?:number; location_id:string; member:EventReceipt["member"]; receipt?:{transaction_number:string}|null};
+  const {data,error}=await query.order(at,{ascending:false}).order(id).range(0,f.detail ? 0:receiptPageSize).returns<Row[]>();
   if (error || !data) throw error ?? new Error("finance_events_unavailable");
   const receipts:EventReceipt[]=data.slice(0,receiptPageSize).map(row=>({
-    id:row.id,app_id:null,completed_at:row.requested_at ?? row.created_at ?? "",
-    location_id:row.location_id ?? row.receipt?.location_id ?? "",
-    status:row.state ?? "COMPLETED", member:row.member ?? row.receipt?.member ?? null,
-    event, eventType:row.type ?? row.state ?? "", delta:event==="wallet" ? row.amount_delta_minor : row.session_delta,
-    refundAmount:row.amount, originalReceipt:f.detail ? row.receipt?.transaction_number ?? null : null,
+    id:row.id,app_id:null,completed_at:row.created_at,location_id:row.location_id,
+    status:"COMPLETED", member:row.member,
+    event, eventType:row.type, delta:event==="wallet" ? row.amount_delta_minor : row.session_delta,
+    originalReceipt:f.detail ? row.receipt?.transaction_number ?? null : null,
   }));
   return {receipts,more:data.length>receiptPageSize};
 }

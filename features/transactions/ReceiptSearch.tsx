@@ -11,11 +11,10 @@ type Receipt = {
   completed_at: string;
   status: string;
   total_minor: number;
-  source?: "booking" | "finance" | "wallet" | "package" | "refund";
-  event?: "wallet" | "package" | "refund";
+  source?: "booking" | "finance" | "wallet" | "package";
+  event?: "wallet" | "package";
   eventType?: string;
   delta?: number;
-  refundAmount?: number;
   originalReceipt?: string | null;
   bookingWalletOrigin?: string;
   bookingWalletPending?: boolean;
@@ -25,9 +24,7 @@ type Receipt = {
 };
 type Result = { nextCursor?: string | null; evidenceUnavailable?: boolean; receipts: Receipt[]; more: boolean; locations: { id: string; app_id: string | null; name: string }[] };
 const tenderLabels: Record<string, string> = {CASH:"現金", CARD:"信用卡", TRANSFER:"轉帳", STORED_VALUE:"儲值金扣款", OTHER:"其他"};
-const refundLabels:Record<string,string>={pending:"審查中",approved:"已核准，等待退款",completed:"已退款",rejected:"不核准",exception:"待核對"};
 function eventLabel(row:Receipt) {
-  if (row.event==="refund") return "精油福袋退款 · "+(refundLabels[row.status] ?? "待核對")+" · "+formatTwd(row.refundAmount ?? 0);
   if (row.event==="package") return (row.eventType==="REDEMPTION" ? "套票扣堂" : "套票堂數沖銷")+" · "+(row.delta ?? 0)+" 堂";
   const label=row.eventType==="PAYMENT" ? "儲值金扣款" : row.eventType==="REVERSAL" ? "儲值金沖銷" : "儲值金入帳";
   return label+" · "+formatTwd(row.delta ?? 0);
@@ -107,7 +104,7 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
       <label className="grid min-w-0 gap-1">起始日<input className={inputClass} name="from" type="date" /></label>
       <label className="grid min-w-0 gap-1">結束日<input className={inputClass} name="to" type="date" /></label>
       <label className="grid min-w-0 gap-1">付款方式<select className={inputClass} name="method"><option value="">全部</option>{Object.entries(tenderLabels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
-      <label className="grid min-w-0 gap-1">分類<select className={inputClass} name="type"><option value="">全部</option><option value="SERVICE">課程</option><option value="PRODUCT">商品</option><option value="PACKAGE_PURCHASE">套票</option><option value="STORED_VALUE_TOP_UP">儲值</option><option value="CUSTOM">其他</option><option value="WALLET_EVENT">儲值異動</option><option value="PACKAGE_EVENT">套票堂數異動</option><option value="REFUND_EVENT">精油福袋退款</option></select></label>
+      <label className="grid min-w-0 gap-1">分類<select className={inputClass} name="type"><option value="">全部</option><option value="SERVICE">課程</option><option value="PRODUCT">商品</option><option value="PACKAGE_PURCHASE">套票</option><option value="STORED_VALUE_TOP_UP">儲值</option><option value="CUSTOM">其他</option><option value="WALLET_EVENT">儲值異動</option><option value="PACKAGE_EVENT">套票堂數異動</option></select></label>
       <label className="grid min-w-0 gap-1">狀態<select className={inputClass} name="status"><option value="">全部</option><option value="COMPLETED">已完成</option><option value="VOIDED">已作廢</option></select></label>
       <button className={inputClass} type="submit">搜尋收據</button>
     </form>
