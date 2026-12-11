@@ -28,8 +28,13 @@ describe("validateTicketGame", () => {
     expect(validateTicketGame(activity)).toBeNull();
   });
 
-  it("rejects games that are not open yet and duplicate prizes", () => {
-    expect(validateTicketGame({ ...activity, gameType: "wheel" })).toContain("之後才開放");
+  it("accepts wheel, scratch and direct games", () => {
+    for (const gameType of ["wheel", "scratch", "direct"] as const) {
+      expect(validateTicketGame({ ...activity, gameType })).toBeNull();
+    }
+  });
+
+  it("rejects duplicate prizes", () => {
     expect(
       validateTicketGame({
         ...activity,

@@ -286,6 +286,9 @@ export async function POST(req: Request) {
     if (found.error) return isMissingTable(found.error) ? setupReply() : reply({ error: "讀取活動失敗" }, 503);
     if (!found.data) return reply({ error: "找不到這個活動" }, 404);
     const activity = activityFromRow(found.data);
+    if (activity.gameType === "direct") {
+      return reply({ error: "這是直接發送活動，請用直接發送，不要抽獎" }, 409);
+    }
     if (activity.status !== "active") return reply({ error: "活動還沒開始，請先儲存並開始活動" }, 409);
     const today = new Date().toISOString().slice(0, 10);
     if ((activity.startsOn && today < activity.startsOn) || (activity.endsOn && today > activity.endsOn)) {
@@ -338,7 +341,90 @@ export async function POST(req: Request) {
       .select("id,member_key,ticket_definition_id,activity_id,status,remaining_uses,payment_reference,created_at")
       .single();
     if (inserted.error) return reply({ error: "發票到會員票券包失敗" }, 503);
-    return reply({ ticket, walletEntry: inserted.data });
+    return reply({ ticket, walletEntry: inserted.data, gameType: activity.gameType });
+  }
+
+  if (x.action === "directSend") {
+    const activityId = typeof x.activityId === "string" ? x.activityId : "";
+    const ticketId = typeof x.ticketId === "string" ? x.ticketId : "";
+    const memberKey = typeof x.memberKey === "string" ? x.memberKey.trim() : "";
+    const sendReference =
+      typeof x.sendReference === "string" ? x.sendReference.trim() : "";
+    if (!uuidPattern.test(activityId) || !uuidPattern.test(ticketId)) {
+      return reply({ error: "請選活動和要發送的票券" }, 400);
+    }
+    if (!memberKey || memberKey.length > 120) {
+      return reply({ error: "請填會員姓名或電話" }, 400);
+    }
+    if (x.confirmed !== true || !sendReference || sendReference.length > 100) {
+      return reply({ error: "發送前請先確認會員和票券都正確" }, 400);
+    }
+    const paymentReference = `direct:${sendReference}`;
+    const found = await db
+      .from("ticket_game_activities")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("id", activityId)
+      .maybeSingle();
+    if (found.error) return isMissingTable(found.error) ? setupReply() : reply({ error: "讀取活動失敗" }, 503);
+    if (!found.data) return reply({ error: "找不到這個活動" }, 404);
+    const activity = activityFromRow(found.data);
+    if (activity.gameType !== "direct") {
+      return reply({ error: "這不是直接發送活動，請用活動的玩法發票" }, 409);
+    }
+    if (activity.status !== "active") return reply({ error: "活動還沒開始，請先儲存並開始活動" }, 409);
+    const today = new Date().toISOString().slice(0, 10);
+    if ((activity.startsOn && today < activity.startsOn) || (activity.endsOn && today > activity.endsOn)) {
+      return reply({ error: "現在不在活動時間內" }, 409);
+    }
+    const prize = activity.prizes.find((item) => item.ticketId === ticketId);
+    if (!prize) return reply({ error: "這張票不在這個活動的可發送清單，請重新選擇" }, 400);
+    const duplicate = await db
+      .from("ticket_wallet_entries")
+      .select("id")
+      .eq("organization_id", auth.orgId)
+      .eq("activity_id", activityId)
+      .eq("payment_reference", paymentReference)
+      .limit(1);
+    if (duplicate.error) return reply({ error: "發送失敗，請稍後再試" }, 503);
+    if (duplicate.data?.length) {
+      return reply({ error: "這張票已經發送過了，不會重複發" }, 409);
+    }
+    const issued = await db
+      .from("ticket_wallet_entries")
+      .select("id")
+      .eq("organization_id", auth.orgId)
+      .eq("activity_id", activityId)
+      .eq("ticket_definition_id", ticketId)
+      .limit(10000);
+    if (issued.error) return reply({ error: "發送失敗，請稍後再試" }, 503);
+    if ((issued.data ?? []).length >= prize.stock) {
+      return reply({ error: "這張票在這個活動已經發完" }, 409);
+    }
+    const ticketRow = await db
+      .from("ticket_definitions")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("id", ticketId)
+      .maybeSingle();
+    if (ticketRow.error || !ticketRow.data) return reply({ error: "找不到這張票" }, 503);
+    const ticket = ticketFromRow(ticketRow.data);
+    const inserted = await db
+      .from("ticket_wallet_entries")
+      .insert({
+        organization_id: auth.orgId,
+        member_key: memberKey,
+        ticket_definition_id: ticket.id,
+        activity_id: activityId,
+        status: "available",
+        remaining_uses: ticket.usageLimit,
+        payment_reference: paymentReference,
+        issued_by: auth.actor,
+      })
+      .select("id,member_key,ticket_definition_id,activity_id,status,remaining_uses,payment_reference,created_at")
+      .single();
+    if (inserted.error) return reply({ error: "發票到會員票券包失敗" }, 503);
+    return reply({ ticket, walletEntry: inserted.data, gameType: activity.gameType });
   }
 
   return reply({ error: "操作無效" }, 400);
