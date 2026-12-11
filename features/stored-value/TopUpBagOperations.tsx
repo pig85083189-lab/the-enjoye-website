@@ -159,6 +159,11 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
   }
   if (!visible) return null;
   const amount = bag ? order.bagPrice : principal ? order.principal : null;
+  // One-payment collection: staff collects top-up + bag fee in a single payment
+  // before the draw. The backend still records two receipts (bag now, principal
+  // after the draw), so the amount sent per step is unchanged; only the amount
+  // staff is told to collect differs.
+  const collectAmount = bag && order ? order.planned + order.bagPrice : amount;
   const phase = bag ? "bag" : "principal";
   return (
     <section className="mt-4 space-y-3 rounded-2xl border border-[#eaded1] bg-[#faf5ee] p-3.5 text-sm">
@@ -177,7 +182,7 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
                 <span className="mt-1 block text-xs">
                   {formatTwd(tier.minimum)}{tier.maximum == null ? " 起" : tier.minimum === tier.maximum ? "" : ` 至 ${formatTwd(tier.maximum)}`}
                 </span>
-                <span className="mt-1 block text-xs">福袋 {formatTwd(tier.price)}</span>
+                <span className="mt-1 block text-xs">福袋 {formatTwd(tier.price)}・一次應收 {formatTwd(tier.minimum + tier.price)}{tier.maximum === null || tier.minimum !== tier.maximum ? " 起" : ""}</span>
               </button>
             );
           })}
@@ -188,12 +193,13 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
       {!order && offer && <>
         <div className="flex flex-wrap items-end justify-between gap-2">
           <p>{offer.title} · {offer.tier}</p>
-          <p className="text-lg font-semibold text-[#81152F]">{formatTwd(offer.bagPrice)}</p>
+          <p className="text-lg font-semibold text-[#81152F]">一次應收 {planned ? formatTwd(planned + offer.bagPrice) : formatTwd(offer.bagPrice)}</p>
         </div>
         <button type="button" className="min-h-11 w-full rounded-xl bg-[#81152F] px-3 font-semibold text-white disabled:opacity-50"
           disabled={busy || recovering} onClick={() => { void send("open"); }}>
-          加購福袋
+          加購福袋（一次付清，付款後抽獎）
         </button>
+        <p className="text-xs text-secondary-text">會員一次付清儲值金額加福袋費用，儲值金全額入帳；抽中的折扣只用於日後課程，該筆儲值金用完後失效。</p>
       </>}
       {!order && manager && <details>
         <summary className="cursor-pointer">查詢原福袋交易</summary>
@@ -216,12 +222,13 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
             }}>確認指定交易的續辦方案</button>}
         </div>}
         {amount !== null && <div className="rounded-xl border border-[#eaded1] bg-white p-3">
-          <p className="text-xs text-secondary-text">{bag ? "福袋應收" : "本金應收"}</p>
-          <p className="text-2xl font-semibold tabular-nums text-[#81152F]">{formatTwd(amount)}</p>
-          {!bag && order.courseBenefit && order.rate !== null && <p>主課程專屬 {order.rate / 10} 折</p>}
-          {!bag && !order.courseBenefit && <p>活動優惠 {formatTwd(order.planned - amount)}</p>}
+          <p className="text-xs text-secondary-text">{bag ? "一次應收（儲值＋福袋）" : "本金入帳確認"}</p>
+          <p className="text-2xl font-semibold tabular-nums text-[#81152F]">{formatTwd(collectAmount ?? amount)}</p>
+          {bag && <p>儲值 {formatTwd(order.planned)} 全額入帳＋福袋 {formatTwd(order.bagPrice)}，一次收清後會員再抽獎。</p>}
+          {!bag && order.courseBenefit && order.rate !== null && <p>主課程專屬 {order.rate / 10} 折（只用於課程，該筆儲值金用完失效）</p>}
+          {!bag && <p>本金已於一次收款時收取，請勿再向會員收款；若尚未收取，請先收取後再確認入帳。</p>}
         </div>}
-        {order.state === "bag_paid" && <p role="status">福袋已收款，等待會員抽獎。</p>}
+        {order.state === "bag_paid" && <p role="status">已一次收款，等待會員抽獎。抽獎後請回來確認本金入帳，勿再收款。</p>}
         {order.state === "settled" && <div className="flex items-center gap-2">
           <p role="status">已完成儲值入帳。</p>
           <button type="button" className="underline" onClick={()=>{
@@ -260,9 +267,9 @@ export function TopUpBagOperations({ organizationId, locationId, customerId, pla
           order.unknown === phase ? <div>
             <p>請先核對這筆款項是否已收。結果不明時請勿再次收款。</p>
             <button type="button" className="mt-2 min-h-11 w-full rounded-xl bg-[#81152F] px-3 font-semibold text-white disabled:opacity-50" disabled={busy}
-              onClick={() => { void send(phase, amount); }}>確認已實收 {formatTwd(amount)}</button>
+              onClick={() => { void send(phase, amount); }}>{bag ? `確認已一次實收 ${formatTwd(collectAmount ?? amount)}` : `確認本金入帳 ${formatTwd(amount)}（已收款）`}</button>
           </div> : <button type="button" className="mt-2 min-h-11 w-full rounded-xl bg-[#81152F] px-3 font-semibold text-white disabled:opacity-50" disabled={busy}
-            onClick={() => { void send("unknown-" + phase); }}>準備收款 {formatTwd(amount)}</button>
+            onClick={() => { void send("unknown-" + phase); }}>{bag ? `準備一次收款 ${formatTwd(collectAmount ?? amount)}` : `確認本金入帳 ${formatTwd(amount)}（已收款）`}</button>
         )}
         <details className="space-y-2 border-t border-[#eaded1] pt-2">
           <summary className="cursor-pointer font-medium">交易資訊及異常處理</summary>

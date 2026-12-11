@@ -43,11 +43,11 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
   }
   function preset() {
     onChange([
-      {name:"A 級", amount:"6600", floor:85, best:80},
-      {name:"B 級", amount:"10000", floor:75, best:70},
-      {name:"C 級", amount:"20000", floor:75, best:68},
-    ].map(({name,amount,floor,best})=>({...newTier(),name,minimum:amount,maximum:amount,
-      prizes:[newPrize("保底獎",floor),newPrize("最大獎",best)]})));
+      {name:"A 級", amount:"6600", rates:[85,82,80]},
+      {name:"B 級", amount:"10000", rates:[75,72,70]},
+      {name:"C 級", amount:"20000", rates:[75,70,68]},
+    ].map(({name,amount,rates})=>({...newTier(),name,minimum:amount,maximum:amount,
+      prizes:rates.map((rate,i)=>newPrize(i===0?"保底獎":i===rates.length-1?"最大獎":"中間獎",rate))})));
   }
   return <details className={card}>
     <summary className="cursor-pointer font-semibold text-[#81152f]">儲值福袋級距及獎池</summary>
@@ -55,8 +55,8 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
       <input type="checkbox" checked={Boolean(tiers)} onChange={e=>onChange(e.target.checked?[newTier()]:undefined)}/>設定儲值福袋
     </label>
     {tiers&&<>
-      {tiers.length===1&&!tiers[0].name&&<button type="button" className="underline" onClick={preset}>套用 A／B／C 級距範本</button>}
-      <p>每筆儲值限購一袋，獎項庫存由各級距獨立管理。福袋費用須與所選正式商品售價一致。</p>
+      {tiers.length===1&&!tiers[0].name&&<button type="button" className="underline" onClick={preset}>套用範例級距（金額與折扣都可修改）</button>}
+      <p>玩法說明：會員一次付清「儲值金額＋福袋費用」，付款後抽獎。儲值金全額入帳，抽中的折扣只用於日後課程消費，沒有期限，但該筆儲值金用完後折扣就失效。每筆儲值限購一袋，獎項庫存由各級距獨立管理。福袋費用須與所選已上架商品的售價一致；級距金額、折扣、庫存與權重都可依店家需求修改，範例數字不是固定規則。</p>
       {notice&&<p role="status">{notice}</p>}
       {tiers.map((tier,index)=><details key={tier.poolId??tier.poolActivityId??index} className={card}>
         <summary className="cursor-pointer font-semibold text-[#81152f]">{tier.name || `級距 ${index+1}`} · {tier.prizes?.length ?? 0} 個獎項</summary>
@@ -92,7 +92,7 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
           <p className="font-semibold text-[#81152f]">本級距獎項</p>
           {tier.prizes.map((prize,i)=><div key={i} className="grid items-end gap-2 rounded-lg border border-[#ebdbb8] p-3 sm:grid-cols-2 xl:grid-cols-5">
             <label>獎項名稱<input className={field} value={prize.name} maxLength={100} onChange={e=>updatePrize(index,i,{name:e.target.value})}/></label>
-            <label>實付百分比（%）<input className={field} type="number" min={1} max={99} value={prize.policy.amount?100-prize.policy.amount:""}
+            <label>課程實付百分比（%）<input className={field} type="number" min={1} max={99} value={prize.policy.amount?100-prize.policy.amount:""}
               onChange={e=>updatePrize(index,i,{policy:{...prize.policy,amount:e.target.value?100-Number(e.target.value):0}})}/></label>
             <label>庫存<input className={field} type="number" min={1} max={999999} value={prize.stock||""}
               onChange={e=>updatePrize(index,i,{stock:Number(e.target.value)})}/></label>
@@ -113,9 +113,8 @@ export default function TopUpTierDrafts({activity,tiers,products,onChange}: {
       <label className="block">試算預計儲值金額（元）<input className={field} inputMode="numeric" value={sample}
         onChange={e=>setSample(e.target.value.replace(/[^0-9]/g,""))}/></label>
       {sample&&<div role="status">{validation&&"tiers" in validation
-        ? matched ? <><p>符合「{matched.name}」・福袋 NT$ {matched.price.toLocaleString("zh-TW")}</p>
-          {matched.prizes?.map((prize,i)=><p key={i}>{prize.name}・應收本金 NT$ {
-            Math.max(1,Math.floor((Number(sample)*(100-prize.policy.amount)+50)/100)).toLocaleString("zh-TW")}</p>)}</>
+        ? matched ? <><p>符合「{matched.name}」・一次應收 NT$ {(Number(sample)+matched.price).toLocaleString("zh-TW")}（儲值 NT$ {Number(sample).toLocaleString("zh-TW")} 全額入帳＋福袋 NT$ {matched.price.toLocaleString("zh-TW")}）</p>
+          {matched.prizes?.map((prize,i)=><p key={i}>{prize.name}・抽中後課程 {((100-prize.policy.amount)/10).toLocaleString("zh-TW")} 折（只用於課程，該筆儲值金用完失效）</p>)}</>
           : "沒有符合的級距。"
         : "請先補齊並修正級距設定。"}</div>}
       </details>
