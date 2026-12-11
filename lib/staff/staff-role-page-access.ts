@@ -24,6 +24,13 @@ export const STAFF_CATALOG_ROLES = [
   "MANAGER",
   "RECEPTIONIST",
 ] as const satisfies readonly StaffRole[];
+/** 商品結帳頁：與 canCheckout / CHECKOUT_ROLES 一致。 */
+export const STAFF_PRODUCT_CHECKOUT_ROLES = [
+  "OWNER",
+  "MANAGER",
+  "STAFF",
+  "RECEPTIONIST",
+] as const satisfies readonly StaffRole[];
 
 export function resolveStaffRolePageAccess(input: {
   authenticated: boolean;
@@ -46,3 +53,4 @@ export function staffRolePageForbiddenHref(): "/staff/today" {
 export function staffRolePageLoginHref(): "/staff/login" {
   return "/staff/login";
 }
+
