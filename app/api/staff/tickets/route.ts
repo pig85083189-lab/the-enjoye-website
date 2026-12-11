@@ -336,10 +336,16 @@ export async function POST(req: Request) {
   } catch {
     return reply({ error: "格式錯誤" }, 400);
   }
-  const checkoutAction = ["redeem", "returnRedemption", "listRedemptions"].includes(
-    String(x.action ?? ""),
-  );
-  const auth = await authorizedOrg(db, checkoutAction ? CHECKOUT_ROLES : DESIGN_ROLES);
+  const action = String(x.action ?? "");
+  const actionRoles =
+    action === "returnRedemption"
+      ? DESIGN_ROLES
+      : action === "listRedemptions"
+        ? [...CHECKOUT_ROLES, "ACCOUNTANT"]
+        : action === "redeem"
+          ? CHECKOUT_ROLES
+          : DESIGN_ROLES;
+  const auth = await authorizedOrg(db, actionRoles);
   if (!auth) return reply({ error: "無操作權限" }, 403);
 
   const setupReply = () =>
@@ -706,9 +712,40 @@ export async function POST(req: Request) {
     if (rows.error) {
       return isMissingRedemptionSetup(rows.error)
         ? reply({ setupRequired: true, message: redemptionSetupMessage, redemptions: [] })
-        : reply({ error: "讀取核銷紀錄失敗" }, 503);
+        : reply({ error: "讀取票券紀錄失敗" }, 503);
     }
-    return reply({ setupRequired: false, redemptions: rows.data ?? [] });
+    const redemptionRows = rows.data ?? [];
+    const walletIds = [...new Set(redemptionRows.map((row) => row.wallet_entry_id))];
+    const walletRows = walletIds.length
+      ? await db
+          .from("ticket_wallet_entries")
+          .select("id,ticket_definition_id")
+          .eq("organization_id", auth.orgId)
+          .in("id", walletIds)
+      : { data: [] as { id: string; ticket_definition_id: string }[] };
+    const definitionIds = [
+      ...new Set((walletRows.data ?? []).map((row) => row.ticket_definition_id)),
+    ];
+    const definitionRows = definitionIds.length
+      ? await db
+          .from("ticket_definitions")
+          .select("id,name")
+          .eq("organization_id", auth.orgId)
+          .in("id", definitionIds)
+      : { data: [] as { id: string; name: string }[] };
+    const definitionName = new Map(
+      (definitionRows.data ?? []).map((row) => [row.id, row.name]),
+    );
+    const walletDefinition = new Map(
+      (walletRows.data ?? []).map((row) => [row.id, row.ticket_definition_id]),
+    );
+    return reply({
+      setupRequired: false,
+      redemptions: redemptionRows.map((row) => ({
+        ...row,
+        ticket_name: definitionName.get(walletDefinition.get(row.wallet_entry_id) ?? "") ?? null,
+      })),
+    });
   }
 
   if (x.action === "redeem") {
