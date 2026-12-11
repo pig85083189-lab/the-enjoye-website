@@ -22,6 +22,11 @@ type Redemption = {
   returned_at?: string | null;
 };
 
+type DrawRecord = {
+  id: string; member_key: string; ticket_name?: string | null;
+  payment_reference: string; status: string; created_at: string;
+};
+
 type StoredPurchase = {
   id: string;
   member_key: string;
@@ -58,6 +63,7 @@ async function post(body: object) {
 export function TicketRecords() {
   const [redemptions, setRedemptions] = useState<Redemption[]>([]);
   const [purchases, setPurchases] = useState<StoredPurchase[]>([]);
+  const [draws, setDraws] = useState<DrawRecord[]>([]);
   const [returnPurchaseId, setReturnPurchaseId] = useState("");
   const [message, setMessage] = useState("正在讀取票券紀錄…");
   const [busy, setBusy] = useState(false);
@@ -68,12 +74,13 @@ export function TicketRecords() {
       const data = await post({ action: "listRedemptions" });
       setRedemptions(data.redemptions ?? []);
       setPurchases(data.purchases ?? []);
+      setDraws(data.draws ?? []);
       setMessage(
         data.setupRequired
           ? data.message
           : data.storedSetupRequired
             ? data.storedSetupMessage
-            : data.redemptions?.length || data.purchases?.length
+            : data.redemptions?.length || data.purchases?.length || data.draws?.length
               ? ""
               : "還沒有票券紀錄。",
       );
@@ -123,6 +130,18 @@ export function TicketRecords() {
       </p>
       {message ? (
         <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">{message}</p>
+      ) : null}
+{draws.length ? (
+        <ul className="mt-4 grid gap-2 text-sm">
+          {draws.map((row) => (
+            <li key={row.id} className="rounded-xl border border-stone-200 px-4 py-3">
+              <b>{row.member_key}</b> · 買福袋抽中 {row.ticket_name ?? "票券"}
+              <span className="block text-xs text-stone-500">
+                收據 {row.payment_reference.split(":")[1] ?? row.payment_reference} · {row.status === "returned" ? "已收回" : row.status === "available" ? "未使用" : "已使用"} · {new Date(row.created_at).toLocaleString("zh-TW")}
+              </span>
+            </li>
+          ))}
+        </ul>
       ) : null}
       {purchases.length ? (
         <ul className="mt-4 grid gap-2 text-sm">

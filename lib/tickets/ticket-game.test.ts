@@ -14,6 +14,8 @@ const activity: TicketGameActivity = {
   participation: "儲值 6600 + 福袋 500，一次付款後抽獎",
   bagPrice: 500,
   topUpAmount: 6600,
+  designatedProductId: null,
+  designatedProductName: null,
   startsOn: null,
   endsOn: null,
   prizes: [
@@ -32,6 +34,12 @@ describe("validateTicketGame", () => {
     for (const gameType of ["wheel", "scratch", "direct"] as const) {
       expect(validateTicketGame({ ...activity, gameType })).toBeNull();
     }
+  });
+
+  it("accepts designated product, rejects it with top-up", () => {
+    const id = "123e4567-e89b-12d3-a456-426614174000";
+    expect(validateTicketGame({ ...activity, topUpAmount: null, designatedProductId: id })).toBeNull();
+    expect(validateTicketGame({ ...activity, designatedProductId: id })).toContain("儲值活動不用指定商品");
   });
 
   it("rejects duplicate prizes", () => {

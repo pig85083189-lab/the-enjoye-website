@@ -230,6 +230,8 @@ function activityFromRow(row: Record<string, unknown>): TicketGameActivity {
     participation: String(row.participation),
     bagPrice: (row.bag_price as number | null) ?? null,
     topUpAmount: (row.top_up_amount as number | null) ?? null,
+    designatedProductId: (row.designated_product_id as string | null) ?? null,
+    designatedProductName: (row.designated_product_name as string | null) ?? null,
     startsOn: (row.starts_on as string | null) ?? null,
     endsOn: (row.ends_on as string | null) ?? null,
     prizes: Array.isArray(row.prizes)
@@ -261,10 +263,19 @@ async function loadAll(db: Db, orgId: string) {
   ]);
   const error = tickets.error ?? activities.error ?? wallet.error;
   if (error) return { error };
+  const productRows = await db.from("products").select("*")
+    .eq("organization_id", orgId).limit(500);
+  const products = (productRows.data ?? [])
+    .filter((row) => row.is_active !== false && (row.currency ?? "TWD") === "TWD")
+    .map((row) => ({
+      id: String(row.id), name: String(row.name ?? ""),
+      price: Number(row.price_minor ?? row.price ?? 0),
+    })).filter((row) => row.name);
   return {
     tickets: (tickets.data ?? []).map((row) => ticketFromRow(row)),
     activities: (activities.data ?? []).map((row) => activityFromRow(row)),
     wallet: wallet.data ?? [],
+    products,
   };
 }
 
@@ -500,6 +511,15 @@ export async function POST(req: Request) {
     if ((owned.data ?? []).length !== ticketIds.length) {
       return reply({ error: "獎品票不在你們店的票券庫，請重新選擇" }, 400);
     }
+    let designatedName: string | null = null;
+    let bagPrice = activity.bagPrice;
+    if (activity.designatedProductId) {
+      const product = await db.from("products").select("*")
+        .eq("organization_id", auth.orgId).eq("id", activity.designatedProductId).maybeSingle();
+      if (product.error || !product.data) return reply({ error: "指定商品不在商品目錄，請重新選擇" }, 400);
+      designatedName = String(product.data.name ?? "");
+      if (bagPrice == null) bagPrice = Number(product.data.price_minor ?? product.data.price ?? 0) || null;
+    }
     const status =
       x.action === "startActivity" ? "active" : x.action === "pauseActivity" ? "paused" : activity.status;
     const values = {
@@ -508,8 +528,10 @@ export async function POST(req: Request) {
       game_type: activity.gameType,
       status,
       participation: activity.participation.trim(),
-      bag_price: activity.bagPrice,
+      bag_price: bagPrice,
       top_up_amount: activity.topUpAmount,
+      designated_product_id: activity.designatedProductId ?? null,
+      designated_product_name: designatedName,
       starts_on: activity.startsOn,
       ends_on: activity.endsOn,
       prizes: activity.prizes,
@@ -527,6 +549,8 @@ export async function POST(req: Request) {
             .maybeSingle()
         : db.from("ticket_game_activities").insert(values).select("*").single();
     const result = await query;
+    if (result.error && /designated_product/.test(result.error.message ?? ""))
+      return reply({ setupRequired: true, error: "SQL 未執行：指定商品福袋抽獎-2026-12-11.sql。先不要開始活動。" }, 409);
     if (result.error) return isMissingTable(result.error) ? setupReply() : reply({ error: "儲存活動失敗" }, 503);
     if (!result.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
     return reply({ activity: activityFromRow(result.data) });
@@ -892,8 +916,20 @@ export async function POST(req: Request) {
     const walletBalance = new Map(
       (purchaseWallets.data ?? []).map((row) => [row.id, row]),
     );
+    const drawRows = await db.from("ticket_wallet_entries").select("*")
+      .eq("organization_id", auth.orgId).like("payment_reference", "bag:%")
+      .order("created_at", { ascending: false }).limit(50);
+    const drawDefinitionIds = [...new Set((drawRows.data ?? []).map((row) => row.ticket_definition_id))];
+    const drawDefinitions = drawDefinitionIds.length
+      ? await db.from("ticket_definitions").select("id,name").eq("organization_id", auth.orgId).in("id", drawDefinitionIds)
+      : { data: [] as { id: string; name: string }[] };
+    const drawName = new Map((drawDefinitions.data ?? []).map((row) => [row.id, row.name]));
     return reply({
       setupRequired: false,
+      draws: (drawRows.data ?? []).map((row) => ({
+        id: row.id, member_key: row.member_key, ticket_name: drawName.get(row.ticket_definition_id) ?? null,
+        payment_reference: row.payment_reference, status: row.status, created_at: row.created_at,
+      })),
       storedSetupRequired,
       storedSetupMessage: storedSetupRequired ? storedValueSetupMessage : "",
       purchases: purchases.map((row) => ({
