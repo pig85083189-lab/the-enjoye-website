@@ -4,6 +4,7 @@ export const receiptPageSize = 20;
 const methods = new Set(["CASH", "CARD", "TRANSFER", "STORED_VALUE", "OTHER"]);
 const types = new Set(["SERVICE", "PRODUCT", "PACKAGE_PURCHASE", "STORED_VALUE_TOP_UP", "CUSTOM"]);
 const statuses = new Set(["COMPLETED", "VOIDED"]);
+const utcPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function date(value: string) {
@@ -23,23 +24,45 @@ export function parseReceiptSearch(params: URLSearchParams) {
   const type = read("type");
   const status = read("status");
   const detail = read("detail");
+  const cursor = read("cursor");
+  const detailSource = read("detailSource");
+  const positions = parsePositions(cursor);
   const page = Number(read("page") || "1");
   const from = date(read("from"));
   const to = date(read("to"));
-  if ((source !== "booking" && source !== "finance") || location.length > 100 ||
+  if ((source !== "booking" && source !== "finance" && source !== "all") || location.length > 100 ||
       member.length > 60 || !/^[\p{L}\p{N} +.\-]*$/u.test(member) ||
       !/^[A-Za-z0-9-]{0,80}$/.test(receipt) || (method && !methods.has(method)) ||
       (type && !types.has(type)) || (status && !statuses.has(status)) ||
-      (detail && !uuidPattern.test(detail)) || !Number.isSafeInteger(page) || page < 1 || page > 10000 ||
+      (detail && (!uuidPattern.test(detail) || (source === "all" && detailSource !== "booking" && detailSource !== "finance"))) || !Number.isSafeInteger(page) || page < 1 || page > 10000 ||
       (from !== null && to !== null && from > to)) throw new Error("invalid_receipt_filter");
-  return { source, location, member, receipt, method, type, status, detail, page, from, to };
+  return { source, location, member, receipt, method, type, status, detail, detailSource, page, from, to, positions };
 }
 
 type Filter = ReturnType<typeof parseReceiptSearch>;
 type Location = { id: string; app_id: string | null; name: string };
-type Scope = { organizationId: string; db: SupabaseClient; locations: Location[] };
+export type Scope = { organizationId: string; db: SupabaseClient; locations: Location[] };
 
-export async function readReceiptSearch(scope: Scope, f: Filter) {
+type Position = {at: string; id: string};
+type Positions = {booking?: Position; finance?: Position};
+type Source = keyof Positions;
+
+function parsePositions(raw: string): Positions {
+  if (!raw) return {};
+  if (raw.length > 350) throw new Error("invalid_receipt_cursor");
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("invalid_receipt_cursor");
+  const result: Positions = {};
+  for (const [source, position] of Object.entries(parsed)) {
+    if ((source !== "booking" && source !== "finance") || !position ||
+        typeof position.at !== "string" || !utcPattern.test(position.at) || !Number.isFinite(Date.parse(position.at)) ||
+        typeof position.id !== "string" || !uuidPattern.test(position.id)) throw new Error("invalid_receipt_cursor");
+    result[source] = {at: position.at, id: position.id};
+  }
+  return result;
+}
+
+export async function readReceiptSearch(scope: Scope, f: Filter, options: {after?: Position; ids?: string[]; cursorMode?: boolean} = {}) {
   const locations = scope.locations.filter(l => !f.location || l.app_id === f.location);
   if (!locations.length) return { receipts: [], more: false, locations: scope.locations };
   const columns = [
@@ -61,27 +84,33 @@ export async function readReceiptSearch(scope: Scope, f: Filter) {
   if (f.status) query = query.eq("status", f.status);
   if (f.from !== null) query = query.gte("completed_at", new Date(f.from).toISOString());
   if (f.to !== null) query = query.lt("completed_at", new Date(f.to + 86400000).toISOString());
+  if (options.after) {
+    const {at,id}=options.after;
+    query=query.or(`completed_at.lt.${at},and(completed_at.eq.${at},id.gt.${id})`);
+  }
+  if (options.ids) query=query.in("id", options.ids);
   if (f.detail) query = query.eq("id", f.detail).eq("lines.organization_id", scope.organizationId)
     .eq("payments.organization_id", scope.organizationId);
-  const offset = (f.page - 1) * receiptPageSize;
+  const offset = options.cursorMode || options.ids ? 0 : (f.page - 1) * receiptPageSize;
   const { data, error } = await query.order("completed_at", { ascending: false }).order("id")
     .range(f.detail ? 0 : offset, f.detail ? 0 : offset + receiptPageSize).returns<EvidenceReceipt[]>();
   if (error || !data) throw error ?? new Error("receipt_search_unavailable");
   return { receipts: data.slice(0, receiptPageSize), more: data.length > receiptPageSize, locations: scope.locations };
 }
 
-type EvidenceReceipt = { id: string; app_id: string | null; location_id: string };
+type EvidenceReceipt = { id: string; app_id: string | null; location_id: string; completed_at: string };
 type WalletProof = { transaction_id: string; effect_key: string; amount_delta_minor: number };
 
 export async function readBookingWalletOrigins(
   finance: Scope,
   booking: Scope,
   receipts: EvidenceReceipt[],
-): Promise<{origins: Map<string,string>; evidence: Set<string>}> {
+): Promise<{origins: Map<string,string>; originalIds: Map<string,string>; evidence: Set<string>}> {
   const prefix = "booking-checkout:";
   const origins = new Map<string,string>();
   const evidence = new Set<string>();
-  if (!receipts.length || !finance.locations.length) return {origins,evidence};
+  const originalIds = new Map<string,string>();
+  if (!receipts.length || !finance.locations.length) return {origins,originalIds,evidence};
   const { data: entries, error: entryError } = await finance.db.from("stored_value_ledger_entries")
     .select("transaction_id,effect_key,amount_delta_minor")
     .eq("organization_id", finance.organizationId).eq("type", "PAYMENT")
@@ -103,7 +132,7 @@ export async function readBookingWalletOrigins(
   }
   for (const id of ambiguous) proofByReceipt.delete(id);
   const keys = [...new Set([...proofByReceipt.values()].map(proof=>proof.effect_key.slice(prefix.length)))];
-  if (!keys.length || !booking.locations.length) return {origins,evidence};
+  if (!keys.length || !booking.locations.length) return {origins,originalIds,evidence};
 
   const { data: original, error: originalError } = await booking.db.from("transactions")
     .select("id,app_id,draft:checkout_drafts!transactions_checkout_draft_id_fkey!inner(app_id),payments:transaction_payments(amount_minor)")
@@ -124,7 +153,74 @@ export async function readBookingWalletOrigins(
     const row = matches[0];
     if (row.payments.reduce((sum,payment)=>sum+payment.amount_minor,0) === -proof.amount_delta_minor) {
       origins.set(id, row.app_id ?? row.id);
+      originalIds.set(id,row.id);
     }
   }
-  return {origins,evidence};
+  return {origins,originalIds,evidence};
+}
+
+
+function timestampKey(at: string) {
+  if (!utcPattern.test(at)) throw new Error("receipt_time_not_utc");
+  const normalized=at.replace(/(?:Z|\+00:00)$/,"");
+  const [second,subsecond=""]=normalized.split(".");
+  return second + "." + subsecond.padEnd(6,"0");
+}
+
+export async function readCombinedReceiptSearch(booking: Scope, finance: Scope, f: Filter) {
+  const [b,n] = await Promise.all([
+    readReceiptSearch(booking,f,{after:f.positions.booking,cursorMode:true}),
+    readReceiptSearch(finance,f,{after:f.positions.finance,cursorMode:true}),
+  ]);
+  let proof: Awaited<ReturnType<typeof readBookingWalletOrigins>> | null = null;
+  let matchingOriginals = new Set<string>();
+  try {
+    const verified = await readBookingWalletOrigins(finance,booking,n.receipts);
+    const ids=[...new Set(verified.originalIds.values())];
+    if (ids.length) {
+      // A matched evidence row remains searchable when its canonical receipt
+      // does not meet these same filters.
+      const matches = await readReceiptSearch(booking,f,{ids});
+      matchingOriginals = new Set(matches.receipts.map(row=>row.id));
+    }
+    proof=verified;
+  } catch {
+    // Preserve the raw evidence if reconciliation is unavailable.
+    console.error("[staff-transactions] wallet_evidence_unavailable");
+  }
+  function wrap(rows: EvidenceReceipt[], source: Source) {
+    return rows.map(row=>({row,source,time:timestampKey(row.completed_at)}));
+  }
+  type Entry = ReturnType<typeof wrap>[number];
+  const compare = (a:Entry,b:Entry) => b.time.localeCompare(a.time) || a.row.id.localeCompare(b.row.id) || a.source.localeCompare(b.source);
+  const bookingEntries=wrap(b.receipts,"booking");
+  const financeEntries=wrap(n.receipts,"finance");
+  const items=[...bookingEntries,...financeEntries].sort(compare);
+  const positions = {...f.positions};
+  const receipts = [];
+  let scanned = 0;
+  for (const item of items) {
+    const {row,source}=item;
+    // Neither stream can advance beyond the buffered boundary of the other.
+    // Its next row might sort before any unconsumed row from that stream.
+    const last = source === "booking" ? financeEntries.at(-1) : bookingEntries.at(-1);
+    const otherHasMore = source === "booking" ? n.more : b.more;
+    if (last && otherHasMore && compare(item,last)>0) break;
+    positions[source] = {at:row.completed_at,id:row.id};
+    scanned++;
+    const original = source === "finance" ? proof?.originalIds.get(row.id) : undefined;
+    if (original && matchingOriginals.has(original)) continue;
+    const {app_id: _appId,...visible}=row;
+    receipts.push({
+      ...visible,source,
+      bookingWalletOrigin: source === "finance" ? proof?.origins.get(row.id) : undefined,
+      bookingWalletPending: source === "finance" && proof?.evidence.has(row.id) && !proof.origins.has(row.id),
+    });
+    if (receipts.length===receiptPageSize) break;
+  }
+  const more = scanned < items.length || b.more || n.more;
+  const locations = new Map();
+  for (const location of [...b.locations,...n.locations]) locations.set(location.app_id ?? location.id,location);
+  return { receipts, more, nextCursor: more ? JSON.stringify(positions) : null,
+    locations:[...locations.values()], evidenceUnavailable:proof===null };
 }

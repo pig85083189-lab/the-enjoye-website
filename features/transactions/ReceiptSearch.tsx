@@ -11,13 +11,14 @@ type Receipt = {
   completed_at: string;
   status: string;
   total_minor: number;
+  source?: "booking" | "finance";
   bookingWalletOrigin?: string;
   bookingWalletPending?: boolean;
   member: { full_name: string | null } | null;
   lines?: { name_snapshot: string; quantity: number; line_total_minor: number }[];
   payments?: { method: string; amount_minor: number }[];
 };
-type Result = { evidenceUnavailable?: boolean; receipts: Receipt[]; more: boolean; locations: { id: string; app_id: string | null; name: string }[] };
+type Result = { nextCursor?: string | null; evidenceUnavailable?: boolean; receipts: Receipt[]; more: boolean; locations: { id: string; app_id: string | null; name: string }[] };
 const tenderLabels: Record<string, string> = {CASH:"現金", CARD:"信用卡", TRANSFER:"轉帳", STORED_VALUE:"儲值金扣款", OTHER:"其他"};
 const inputClass = "min-w-0 rounded border border-border bg-surface p-2";
 
@@ -27,11 +28,12 @@ export function ReceiptSearch() {
 }
 
 function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
-  const [query, setQuery] = useState("source=booking&page=1");
-  const [detail, setDetail] = useState("");
+  const [query, setQuery] = useState("source=all&page=1");
+  const [detail, setDetail] = useState<{id:string;source?:string}|null>(null);
+  const [cursors, setCursors] = useState<string[]>([""]);
   const [view, setView] = useState<{ key: string; result?: Result; error?: string }>();
   const [locations, setLocations] = useState<Result["locations"]>([]);
-  const key = query + "&detail=" + detail;
+  const key = query + "&detail=" + (detail?.id ?? "") + "&detailSource=" + (detail?.source ?? "");
   const current = view?.key === key ? view : undefined;
   const params = new URLSearchParams(query);
   const page = Number(params.get("page"));
@@ -40,7 +42,10 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
     const screen = new URLSearchParams(query);
     screen.set("organizationId", organizationId);
     screen.set("view", "receipts");
-    if (detail) screen.set("detail", detail);
+    if (detail) {
+      screen.set("detail", detail.id);
+      if (detail.source) screen.set("detailSource",detail.source);
+    }
     fetch("/api/staff/transactions?" + screen, { cache: "no-store", signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw new Error(response.status === 403 ? "沒有查閱收據的權限。" : "收據讀取失敗，請重新搜尋。");
@@ -62,20 +67,28 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
       if (typeof value === "string" && value) next.set(name, value);
     }
     next.set("page", "1");
-    setDetail("");
+    setDetail(null);
+    setCursors([""]);
     setQuery(next.toString());
   }
   function go(nextPage: number) {
     const next = new URLSearchParams(query);
     next.set("page", String(nextPage));
-    setDetail("");
+    if (params.get("source")==="all") {
+      const cursor = nextPage > page ? current?.result?.nextCursor : cursors[nextPage-1];
+      if (cursor == null) return;
+      if (cursor) next.set("cursor",cursor);
+      else next.delete("cursor");
+      if (nextPage > page) setCursors(previous=>[...previous.slice(0,page),cursor]);
+    }
+    setDetail(null);
     setQuery(next.toString());
   }
 
   return <section className="min-w-0 space-y-3 rounded-xl border border-border bg-surface p-4" aria-label="正式收據搜尋">
     <h2 className="font-semibold">正式收據搜尋</h2>
     <form onSubmit={submit} className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-      <label className="grid min-w-0 gap-1">資料來源<select className={inputClass} name="source" defaultValue="booking"><option value="booking">Booking</option><option value="finance">Finance</option></select></label>
+      <label className="grid min-w-0 gap-1">資料來源<select className={inputClass} name="source" defaultValue="all"><option value="all">全部收據</option><option value="booking">Booking</option><option value="finance">Finance</option></select></label>
       <label className="grid min-w-0 gap-1">會員姓名或電話<input className={inputClass} name="member" maxLength={60} /></label>
       <label className="grid min-w-0 gap-1">收據編號<input className={inputClass} name="receipt" maxLength={80} /></label>
       <label className="grid min-w-0 gap-1">門市<select className={inputClass} name="location"><option value="">授權門市</option>{locations.filter(l=>l.app_id).map(l=><option key={l.id} value={l.app_id!}>{l.name}</option>)}</select></label>
@@ -90,22 +103,23 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
     {current?.result?.evidenceUnavailable && <p role="status">跨庫證據暫時無法核對。仍可查看原始收據。</p>}
     {!current && <p role="status">載入收據…</p>}
     {current?.error && <p role="alert">{current.error}</p>}
-    {current?.result?.receipts.length === 0 && <p>{detail ? "無法查閱此收據。" : "沒有符合條件的收據。"}</p>}
-    {current?.result?.receipts.map(row => <article key={row.id} className="min-w-0 break-words rounded border border-border p-3">
+    {current?.result?.receipts.length === 0 && <p>{detail ? "無法查閱此收據。" : current.result.more ? "本頁的付款證據已對應原交易，可繼續下一頁。" : "沒有符合條件的收據。"}</p>}
+    {current?.result?.receipts.map(row => <article key={(row.source??"")+row.id} className="min-w-0 break-words rounded border border-border p-3">
       <p>{row.member?.full_name || "會員"} · {new Date(row.completed_at).toLocaleDateString("zh-TW", {timeZone:"Asia/Taipei"})}</p>
       <p>{row.status === "VOIDED" ? "已作廢" : row.status === "COMPLETED" ? "已完成" : row.status} · 收據金額 {formatTwd(row.total_minor)}</p>
       {row.bookingWalletOrigin && <p>儲值金扣款證據 · <Link href={"/staff/transactions?id="+encodeURIComponent(row.bookingWalletOrigin)}>查看 Booking 原交易</Link></p>}
       {row.bookingWalletPending && <p>儲值金扣款證據 · 待核對原交易</p>}
-      {!detail ? <button type="button" className="underline" onClick={()=>setDetail(row.id)}>查看明細</button> : <>
+      {!detail ? <button type="button" className="underline" onClick={()=>setDetail({id:row.id,source:row.source})}>查看明細</button> : <>
         <p>收據編號 {row.transaction_number}</p>
         {row.lines?.map((line,i)=><p key={i}>{line.name_snapshot} × {line.quantity} · {formatTwd(line.line_total_minor)}</p>)}
         {row.payments?.map((payment,i)=><p key={i}>{tenderLabels[payment.method] ?? payment.method} · {formatTwd(payment.amount_minor)}</p>)}
       </>}
     </article>)}
-    {detail ? <button type="button" className={inputClass} onClick={()=>setDetail("")}>返回收據清單</button> :
+    {detail ? <button type="button" className={inputClass} onClick={()=>setDetail(null)}>返回收據清單</button> :
       <nav className="flex flex-wrap gap-2" aria-label="收據分頁">
         {page > 1 && <button type="button" className={inputClass} onClick={()=>go(page-1)}>上一頁</button>}
         {current?.result?.more && <button type="button" className={inputClass} onClick={()=>go(page+1)}>下一頁</button>}
       </nav>}
   </section>;
 }
+

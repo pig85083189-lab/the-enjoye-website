@@ -3,7 +3,7 @@ import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { getProductionTransactionHistory, resolveHistoryScope } from "@/lib/commerce/production-transaction-history";
 
-import { parseReceiptSearch, readReceiptSearch, readBookingWalletOrigins } from "@/lib/commerce/receipt-search";
+import { parseReceiptSearch, readReceiptSearch, readBookingWalletOrigins, readCombinedReceiptSearch } from "@/lib/commerce/receipt-search";
 
 const headers = { "Cache-Control": "private, no-store" };
 const readers = new Set(["OWNER","MANAGER","RECEPTIONIST","ACCOUNTANT"]);
@@ -30,11 +30,19 @@ export async function GET(request: Request) {
       } catch {
         return Response.json({ error: "請檢查搜尋條件。" }, {status:400,headers});
       }
-      const db = filters.source === "booking" ? booking : finance;
+      if (filters.source === "all" && !filters.detail) {
+        const [bookingScope,financeScope] = await Promise.all([
+          resolveHistoryScope(booking,organizationId,identity.membership.locationIds),
+          resolveHistoryScope(finance,organizationId,identity.membership.locationIds),
+        ]);
+        return Response.json(await readCombinedReceiptSearch(bookingScope,financeScope,filters),{headers});
+      }
+      const source = filters.source === "all" ? filters.detailSource : filters.source;
+      const db = source === "booking" ? booking : finance;
       const scope = await resolveHistoryScope(db, organizationId, identity.membership.locationIds);
       const result = await readReceiptSearch(scope, filters);
       const publicReceipt = ({ app_id: _appId, ...row }: (typeof result.receipts)[number]) => row;
-      if (filters.source === "booking" || !result.receipts.length) {
+      if (source === "booking" || !result.receipts.length) {
         return Response.json({...result, receipts: result.receipts.map(publicReceipt)}, {headers});
       }
       let proof: Awaited<ReturnType<typeof readBookingWalletOrigins>> | null = null;
@@ -67,4 +75,5 @@ export async function GET(request: Request) {
       {status:503,headers});
   }
 }
+
 
