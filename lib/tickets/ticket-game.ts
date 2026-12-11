@@ -32,17 +32,33 @@ export type TicketGameActivity = {
 
 export const ticketGameLabels: Record<TicketGameType, string> = {
   buy_bag_draw: "買福袋抽獎",
-  wheel: "轉盤（之後開放）",
-  scratch: "刮刮樂（之後開放）",
-  direct: "直接發送（之後開放）",
+  wheel: "轉盤",
+  scratch: "刮刮樂",
+  direct: "直接發送",
+};
+
+/** 每種玩法預設的參加方式，店家可以自己改。 */
+export const ticketGameParticipationDefaults: Record<TicketGameType, string> = {
+  buy_bag_draw: "買福袋 500，一次付款後抽獎",
+  wheel: "買福袋 500，一次付款後轉一次轉盤",
+  scratch: "買福袋 500，一次付款後刮一張刮刮樂",
+  direct: "店員直接把票券發給會員，不用抽獎",
+};
+
+/** 玩法按鈕／動作的白話名稱。 */
+export const ticketGameActionLabels: Record<TicketGameType, string> = {
+  buy_bag_draw: "馬上抽獎",
+  wheel: "開始轉盤",
+  scratch: "刮開刮刮樂",
+  direct: "直接發送票券",
 };
 
 export function validateTicketGame(activity: TicketGameActivity): string | null {
   if (!activity.name.trim()) return "請填活動名稱";
   if (activity.name.length > 80) return "活動名稱太長（最多 80 字）";
-  if (activity.gameType !== "buy_bag_draw")
-    return "這個玩法之後才開放，現在先用買福袋抽獎";
-  if (!activity.participation.trim()) return "請填參加方式，例：買福袋 500，付款後抽獎";
+  if (!["buy_bag_draw", "wheel", "scratch", "direct"].includes(activity.gameType))
+    return "請選擇玩法：買福袋抽獎、轉盤、刮刮樂或直接發送";
+  if (!activity.participation.trim()) return "請填參加方式，例：買福袋 500，一次付款後轉轉盤";
   if (activity.participation.length > 200) return "參加方式太長（最多 200 字）";
   for (const [value, label] of [
     [activity.bagPrice, "福袋價格"],

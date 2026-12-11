@@ -8,7 +8,9 @@ import {
 } from "@/lib/tickets/ticket-definitions";
 import {
   prizeProbability,
+  ticketGameActionLabels,
   ticketGameLabels,
+  ticketGameParticipationDefaults,
   type TicketGameActivity,
   type TicketGameType,
 } from "@/lib/tickets/ticket-game";
@@ -54,6 +56,13 @@ export function TicketGameDesignerClient() {
   const [paymentReference, setPaymentReference] = useState("");
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
   const [drawActivityId, setDrawActivityId] = useState("");
+  const [playResult, setPlayResult] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [wheelRotation, setWheelRotation] = useState(0);
+  const [scratchRevealed, setScratchRevealed] = useState(false);
+  const [directTicketId, setDirectTicketId] = useState("");
+  const [directConfirm, setDirectConfirm] = useState(false);
+  const [directReference, setDirectReference] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -83,6 +92,9 @@ export function TicketGameDesignerClient() {
     [tickets],
   );
 
+  const playActivity = activities.find((activity) => activity.id === drawActivityId) ?? null;
+  const playGameType: TicketGameType = playActivity?.gameType ?? "buy_bag_draw";
+
   async function post(body: object) {
     const response = await fetch("/api/staff/tickets", {
       method: "POST",
@@ -111,23 +123,91 @@ export function TicketGameDesignerClient() {
     }
   }
 
+  function chooseGameType(gameType: TicketGameType) {
+    setDraft((prev) => ({
+      ...prev,
+      gameType,
+      participation: Object.values(ticketGameParticipationDefaults).includes(prev.participation)
+        ? ticketGameParticipationDefaults[gameType]
+        : prev.participation,
+    }));
+  }
+
   async function draw() {
+    if (!playActivity || playing) return;
+    setPlaying(true);
+    setPlayResult(null);
+    setScratchRevealed(false);
     try {
       const data = await post({
         action: "draw",
-        activityId: drawActivityId || draft.id,
+        activityId: playActivity.id,
         memberKey,
         paymentReference,
         paymentConfirmed,
       });
+      if (playActivity.gameType === "wheel") {
+        const total = playActivity.prizes.reduce((sum, prize) => sum + prize.weight, 0) || 1;
+        let start = 0;
+        let center = 0;
+        for (const prize of playActivity.prizes) {
+          const span = (prize.weight / total) * 360;
+          if (prize.ticketId === data.ticket.id) center = start + span / 2;
+          start += span;
+        }
+        const targetMod = (360 - center) % 360;
+        setWheelRotation((prev) => prev + 1440 + ((targetMod - (prev % 360) + 360) % 360));
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+      if (playActivity.gameType === "scratch") setScratchRevealed(true);
+      setPlayResult(data.ticket.name);
       setMessage(
-        `🎉 ${memberKey} 抽中「${data.ticket.name}」，已經發到會員票券包。結帳核銷下一步接，現在先不要用這張票算錢。`,
+        `🎉 ${memberKey} 拿到「${data.ticket.name}」，已經發到會員票券包。結帳核銷下一步接，現在先不要用這張票算錢。`,
       );
       setPaymentConfirmed(false);
       setPaymentReference("");
       await load();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "抽獎失敗");
+      setMessage(error instanceof Error ? error.message : "玩法失敗，請稍後再試");
+    } finally {
+      setPlaying(false);
+    }
+  }
+
+  async function directSend() {
+    if (!playActivity || playing) return;
+    if (!directConfirm) {
+      setDirectConfirm(true);
+      setMessage(
+        `請再確認一次：要把「${ticketById.get(directTicketId)?.name ?? "票券"}」直接發給 ${memberKey || "這位會員"} 嗎？確認沒錯再按一次直接發送。`,
+      );
+      return;
+    }
+    setPlaying(true);
+    try {
+      const reference =
+        directReference ||
+        (typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random()}`);
+      setDirectReference(reference);
+      const data = await post({
+        action: "directSend",
+        activityId: playActivity.id,
+        ticketId: directTicketId,
+        memberKey,
+        confirmed: true,
+        sendReference: reference,
+      });
+      setPlayResult(data.ticket.name);
+      setMessage(`🎟 已直接把「${data.ticket.name}」發給 ${memberKey}，進會員票券包了。`);
+      setDirectConfirm(false);
+      setDirectReference("");
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "直接發送失敗，請稍後再試");
+    } finally {
+      setPlaying(false);
     }
   }
 
@@ -166,12 +246,11 @@ export function TicketGameDesignerClient() {
               <button
                 key={gameType}
                 type="button"
-                disabled={gameType !== "buy_bag_draw"}
-                onClick={() => setDraft({ ...draft, gameType })}
+                onClick={() => chooseGameType(gameType)}
                 className={`rounded-full px-3 py-1.5 text-sm ${
                   draft.gameType === gameType
                     ? "bg-pink-700 font-bold text-white"
-                    : "border border-stone-300 text-stone-500 disabled:opacity-50"
+                    : "border border-stone-300 text-stone-700"
                 }`}
               >
                 {ticketGameLabels[gameType]}
@@ -242,7 +321,12 @@ export function TicketGameDesignerClient() {
             </div>
           </div>
 
-          <h3 className="mt-5 font-bold text-stone-900">獎品池（從票券庫選票 + 機率）</h3>
+          <h3 className="mt-5 font-bold text-stone-900">
+            {draft.gameType === "direct" ? "可發送的票券（從票券庫選票）" : "獎品池（從票券庫選票 + 機率）"}
+          </h3>
+          {draft.gameType === "direct" ? (
+            <p className="mt-1 text-xs text-stone-500">直接發送不用機率，店員選哪張就發哪張；可發張數是這個活動最多能發幾張。</p>
+          ) : null}
           {tickets.length === 0 ? (
             <p className="mt-2 text-sm text-stone-500">
               雲端票券庫還沒有票。先去票券製作器做票並儲存到雲端，再回來選。
@@ -397,9 +481,13 @@ export function TicketGameDesignerClient() {
           </div>
 
           <div className="rounded-2xl border border-stone-200 bg-white p-5">
-            <h2 className="font-bold text-stone-900">客人付款後抽獎</h2>
+            <h2 className="font-bold text-stone-900">
+              {playGameType === "direct" ? "直接發送票券" : "客人付款後玩活動"}
+            </h2>
             <p className="mt-1 text-xs text-stone-500">
-              先確認客人真的付款，再抽獎。抽中的票會發到會員票券包，同一筆付款不能重複抽。
+              {playGameType === "direct"
+                ? "不用抽獎，店員選票和會員，確認後直接發到會員票券包。"
+                : "先確認客人真的付款，再開始。結果由系統依機率和庫存決定，同一筆付款不能重複玩。"}
             </p>
             <div className="mt-3 grid gap-3">
               <label className={labelClass}>
@@ -407,14 +495,22 @@ export function TicketGameDesignerClient() {
                 <select
                   className={inputClass}
                   value={drawActivityId}
-                  onChange={(e) => setDrawActivityId(e.target.value)}
+                  onChange={(e) => {
+                    setDrawActivityId(e.target.value);
+                    setPlayResult(null);
+                    setScratchRevealed(false);
+                    setDirectConfirm(false);
+                    setDirectReference("");
+                    const next = activities.find((activity) => activity.id === e.target.value);
+                    setDirectTicketId(next?.prizes[0]?.ticketId ?? "");
+                  }}
                 >
                   <option value="">請選進行中的活動</option>
                   {activities
                     .filter((activity) => activity.status === "active")
                     .map((activity) => (
                       <option key={activity.id} value={activity.id}>
-                        {activity.name}
+                        {activity.name}（{ticketGameLabels[activity.gameType]}）
                       </option>
                     ))}
                 </select>
@@ -425,33 +521,124 @@ export function TicketGameDesignerClient() {
                   className={inputClass}
                   value={memberKey}
                   placeholder="例：杜宜欣 / 0912***616"
-                  onChange={(e) => setMemberKey(e.target.value)}
+                  onChange={(e) => {
+                    setMemberKey(e.target.value);
+                    setDirectConfirm(false);
+                  }}
                 />
               </label>
-              <label className={labelClass}>
-                收據編號或付款備註
-                <input
-                  className={inputClass}
-                  value={paymentReference}
-                  placeholder="例：TX-20261211-0001"
-                  onChange={(e) => setPaymentReference(e.target.value)}
-                />
-              </label>
-              <label className="flex items-center gap-2 text-sm text-stone-700">
-                <input
-                  type="checkbox"
-                  checked={paymentConfirmed}
-                  onChange={(e) => setPaymentConfirmed(e.target.checked)}
-                />
-                我已確認客人付款完成
-              </label>
-              <button
-                type="button"
-                onClick={() => void draw()}
-                className="rounded-xl bg-pink-700 px-4 py-3 font-bold text-white"
-              >
-                馬上抽獎
-              </button>
+
+              {playActivity?.gameType === "wheel" ? (
+                <div className="grid justify-items-center gap-2 py-2">
+                  <div className="text-lg leading-none text-pink-700">▼</div>
+                  <div
+                    aria-label="轉盤"
+                    className="grid h-52 w-52 place-items-center rounded-full border-8 border-pink-700 text-center text-sm font-bold text-stone-900 shadow"
+                    style={{
+                      transform: `rotate(${wheelRotation}deg)`,
+                      transition: playing ? "transform 3s cubic-bezier(0.12, 0.8, 0.08, 1)" : undefined,
+                      background: `conic-gradient(${playActivity.prizes
+                        .map((prize, index, all) => {
+                          const total = all.reduce((sum, item) => sum + item.weight, 0) || 1;
+                          const from = all.slice(0, index).reduce((sum, item) => sum + item.weight, 0) / total * 360;
+                          const to = from + prize.weight / total * 360;
+                          const colors = ["#fbcfe8", "#fde68a", "#bbf7d0", "#bfdbfe", "#e9d5ff", "#fed7aa"];
+                          return `${colors[index % colors.length]} ${from}deg ${to}deg`;
+                        })
+                        .join(", ")})`,
+                    }}
+                  >
+                    <span className="rounded-full bg-white/90 px-3 py-2">
+                      {playResult ?? (playing ? "轉動中…" : "轉盤")}
+                    </span>
+                  </div>
+                  <p className="text-xs text-stone-500">
+                    {playActivity.prizes.map((prize) => ticketById.get(prize.ticketId)?.name ?? "票券").join(" · ")}
+                  </p>
+                </div>
+              ) : null}
+
+              {playActivity?.gameType === "scratch" ? (
+                <div className="rounded-2xl border-2 border-dashed border-pink-300 bg-pink-50 p-6 text-center">
+                  <p className="text-xs text-stone-500">刮刮樂</p>
+                  <p className="mt-2 text-xl font-bold text-pink-700">
+                    {scratchRevealed && playResult ? `🎉 ${playResult}` : "？？？"}
+                  </p>
+                  <p className="mt-1 text-xs text-stone-500">
+                    {scratchRevealed ? "已刮開，票券進會員票券包" : "確認付款後，按下面按鈕刮開"}
+                  </p>
+                </div>
+              ) : null}
+
+              {playActivity?.gameType === "direct" ? (
+                <>
+                  <label className={labelClass}>
+                    要發送的票券
+                    <select
+                      className={inputClass}
+                      value={directTicketId}
+                      onChange={(e) => {
+                        setDirectTicketId(e.target.value);
+                        setDirectConfirm(false);
+                        setDirectReference("");
+                      }}
+                    >
+                      <option value="">請選票券</option>
+                      {playActivity.prizes.map((prize) => (
+                        <option key={prize.ticketId} value={prize.ticketId}>
+                          {ticketById.get(prize.ticketId)?.name ?? "票券"}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {directConfirm ? (
+                    <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                      再按一次「確認直接發送」，就會把「{ticketById.get(directTicketId)?.name ?? "票券"}」發給 {memberKey}。
+                    </p>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={playing || !directTicketId}
+                    onClick={() => void directSend()}
+                    className="rounded-xl bg-pink-700 px-4 py-3 font-bold text-white disabled:opacity-50"
+                  >
+                    {playing ? "發送中…" : directConfirm ? "確認直接發送" : ticketGameActionLabels.direct}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <label className={labelClass}>
+                    收據編號或付款備註
+                    <input
+                      className={inputClass}
+                      value={paymentReference}
+                      placeholder="例：TX-20261211-0001"
+                      onChange={(e) => setPaymentReference(e.target.value)}
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-sm text-stone-700">
+                    <input
+                      type="checkbox"
+                      checked={paymentConfirmed}
+                      onChange={(e) => setPaymentConfirmed(e.target.checked)}
+                    />
+                    我已確認客人付款完成
+                  </label>
+                  <button
+                    type="button"
+                    disabled={playing}
+                    onClick={() => void draw()}
+                    className="rounded-xl bg-pink-700 px-4 py-3 font-bold text-white disabled:opacity-50"
+                  >
+                    {playing ? "進行中…" : ticketGameActionLabels[playGameType]}
+                  </button>
+                </>
+              )}
+              {playResult && playGameType !== "wheel" && playGameType !== "scratch" ? (
+                <p className="rounded-xl bg-green-50 px-3 py-2 text-center font-bold text-green-800">
+                  🎟 {playResult}
+                </p>
+              ) : null}
             </div>
           </div>
 
@@ -467,7 +654,12 @@ export function TicketGameDesignerClient() {
                     <span className="block text-xs text-stone-500">
                       {entry.status === "available" ? "可使用" : entry.status}
                       {entry.remaining_uses != null ? ` · 剩 ${entry.remaining_uses} 次／堂` : ""}
-                      {entry.payment_reference ? ` · ${entry.payment_reference}` : ""}
+                      {entry.activity_id
+                        ? ` · 來源：${ticketGameLabels[activities.find((a) => a.id === entry.activity_id)?.gameType ?? "buy_bag_draw"]}`
+                        : ""}
+                      {entry.payment_reference && !entry.payment_reference.startsWith("direct:")
+                        ? ` · ${entry.payment_reference}`
+                        : ""}
                     </span>
                   </li>
                 ))}
