@@ -315,6 +315,17 @@ export function ProductSalesPanel({
               </label>}
             </section>}
 
+            <section className="space-y-2 rounded-xl border border-[#e7d9bf] bg-[#faf5ed] p-3">
+              <h4 className="font-semibold text-[#74243a]">精油自由福袋 · 每袋 NT$500</h4>
+              <p className="text-sm">付款確認後發放 1 次抽獎資格／袋。福袋需單獨結帳，不與一般商品合併為同一筆收據；一般商品購物車內容不受影響。</p>
+              {member.lineStatus!=="verified" && <p className="text-sm">需先選擇已驗證 LINE 的會員才能購買福袋。</p>}
+              <Button type="button" variant="secondary" onClick={()=>{
+                const target=document.getElementById("oil-bag-purchase");
+                if(target)target.scrollIntoView({behavior:"smooth",block:"start"});
+                else setTab("buy");
+              }}>前往購買福袋</Button>
+            </section>
+
             <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
               <div className="min-w-0 flex-1 space-y-3">
                 <label className="block text-sm">搜尋商品
@@ -450,10 +461,10 @@ export function ProductSalesPanel({
         </div>
         {tab!=="general" && member.lineStatus!=="verified" && <p>請先選擇已驗證 LINE 的會員。</p>}
         </>}
-        {member.lineStatus === "verified" && locationId && <OilBagCheckout
+        {member.lineStatus === "verified" && locationId && <div id="oil-bag-purchase" className="scroll-mt-4"><OilBagCheckout
           key={organizationId + ":" + locationId + ":" + member.id}
-          organizationId={organizationId} locationId={locationId} customerId={member.id} products={products} mode={historyOnly ? "history" : tab} onOfferCount={setOfferCount} onOpenOffers={()=>setTab("offer")}
-          onSettled={onStockChanged} />}
+          organizationId={organizationId} locationId={locationId} customerId={member.id} products={products} mode={historyOnly ? "history" : tab === "general" ? "buy" : tab} onOfferCount={setOfferCount} onOpenOffers={()=>setTab("offer")}
+          onSettled={onStockChanged} /></div>}
 
         {!historyOnly && <a href="/staff/transactions">查看交易紀錄與退款</a>}
         {historyOnly && <>
