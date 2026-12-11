@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import {
+  pickTicketPrize,
+  prizeProbability,
+  validateTicketGame,
+  type TicketGameActivity,
+} from "./ticket-game";
+
+const activity: TicketGameActivity = {
+  id: "activity-1",
+  name: "儲值自由福袋",
+  gameType: "buy_bag_draw",
+  status: "draft",
+  participation: "儲值 6600 + 福袋 500，一次付款後抽獎",
+  bagPrice: 500,
+  topUpAmount: 6600,
+  startsOn: null,
+  endsOn: null,
+  prizes: [
+    { ticketId: "t85", weight: 60, stock: 60 },
+    { ticketId: "t82", weight: 30, stock: 30 },
+    { ticketId: "t80", weight: 10, stock: 10 },
+  ],
+};
+
+describe("validateTicketGame", () => {
+  it("accepts a buy-bag draw activity with ticket prizes", () => {
+    expect(validateTicketGame(activity)).toBeNull();
+  });
+
+  it("rejects games that are not open yet and duplicate prizes", () => {
+    expect(validateTicketGame({ ...activity, gameType: "wheel" })).toContain("之後才開放");
+    expect(
+      validateTicketGame({
+        ...activity,
+        prizes: [...activity.prizes, { ticketId: "t85", weight: 1, stock: 1 }],
+      }),
+    ).toContain("不能重複");
+  });
+});
+
+describe("pickTicketPrize", () => {
+  it("picks by weight", () => {
+    expect(pickTicketPrize(activity.prizes, {}, 0)?.ticketId).toBe("t85");
+    expect(pickTicketPrize(activity.prizes, {}, 0.65)?.ticketId).toBe("t82");
+    expect(pickTicketPrize(activity.prizes, {}, 0.95)?.ticketId).toBe("t80");
+  });
+
+  it("skips prizes whose stock is used up", () => {
+    expect(pickTicketPrize(activity.prizes, { t85: 60, t82: 30 }, 0)?.ticketId).toBe("t80");
+    expect(pickTicketPrize(activity.prizes, { t85: 60, t82: 30, t80: 10 }, 0)).toBeNull();
+  });
+
+  it("reports probability percentages", () => {
+    expect(prizeProbability(activity.prizes[0], activity.prizes)).toBe(60);
+    expect(prizeProbability(activity.prizes[2], activity.prizes)).toBe(10);
+  });
+});

@@ -43,40 +43,99 @@ export function TicketMakerClient() {
   const [filter, setFilter] = useState<TicketKind | "all">("all");
   const [draft, setDraft] = useState<TicketDefinition>(() => blankTicket("stored_value"));
   const [message, setMessage] = useState("");
+  const [cloudReady, setCloudReady] = useState(false);
 
   useEffect(() => {
+    let local: TicketDefinition[] = [];
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (raw) setTickets(JSON.parse(raw) as TicketDefinition[]);
+      if (raw) local = JSON.parse(raw) as TicketDefinition[];
     } catch {
       // 讀不到就從空白開始，不影響舊系統
     }
-    setLoaded(true);
+    setTickets(local);
+    void (async () => {
+      try {
+        const response = await fetch("/api/staff/tickets", { cache: "no-store" });
+        const data = await response.json();
+        if (response.ok && !data.setupRequired) {
+          setCloudReady(true);
+          setTickets(data.tickets ?? []);
+          setMessage("票券已存在雲端，換一台電腦也看得到。下一步去活動遊戲設計區選獎品票。");
+        } else if (data.setupRequired) {
+          setMessage(data.message);
+        }
+      } catch {
+        // 雲端讀不到時保留本機預覽，不影響舊系統
+      }
+      setLoaded(true);
+    })();
   }, []);
 
   useEffect(() => {
-    if (loaded) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(tickets));
-  }, [tickets, loaded]);
+    if (loaded && !cloudReady) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(tickets));
+  }, [tickets, loaded, cloudReady]);
 
   const visible = useMemo(
     () => tickets.filter((t) => filter === "all" || t.kind === filter),
     [tickets, filter],
   );
 
-  function save() {
+  async function save() {
     const error = validateTicket(draft);
     if (error) {
       setMessage(error);
       return;
     }
     const clean = { ...draft, name: draft.name.trim(), isExample: undefined };
+    if (cloudReady) {
+      try {
+        const response = await fetch("/api/staff/tickets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "saveTicket", ticket: clean }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error ?? "儲存失敗");
+        const saved = data.ticket as TicketDefinition;
+        setTickets((prev) => {
+          const index = prev.findIndex((t) => t.id === saved.id);
+          if (index >= 0) return prev.map((t) => (t.id === saved.id ? saved : t));
+          return [saved, ...prev];
+        });
+        setMessage(`已儲存「${saved.name}」到雲端票券庫。再去活動遊戲設計區選這張票當獎品。`);
+        setDraft(blankTicket(clean.kind));
+        return;
+      } catch (saveError) {
+        setMessage(saveError instanceof Error ? saveError.message : "儲存失敗");
+        return;
+      }
+    }
     setTickets((prev) => {
       const index = prev.findIndex((t) => t.id === clean.id);
       if (index >= 0) return prev.map((t) => (t.id === clean.id ? clean : t));
       return [clean, ...prev];
     });
-    setMessage(`已儲存「${clean.name}」到我的票券。這一步還不會發給客人，也不會改到正式活動。`);
+    setMessage(`已儲存「${clean.name}」到這台裝置預覽。雲端表建立後會改存雲端，不會改到正式活動。`);
     setDraft(blankTicket(clean.kind));
+  }
+
+  async function remove(ticket: TicketDefinition) {
+    if (cloudReady) {
+      try {
+        const response = await fetch("/api/staff/tickets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "deleteTicket", id: ticket.id }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error ?? "刪除失敗");
+      } catch (deleteError) {
+        setMessage(deleteError instanceof Error ? deleteError.message : "刪除失敗");
+        return;
+      }
+    }
+    setTickets((prev) => prev.filter((t) => t.id !== ticket.id));
   }
 
   function copyExample(ticket: TicketDefinition) {
@@ -94,8 +153,9 @@ export function TicketMakerClient() {
         先做票券，再設計活動讓客人拿到票券。這是新增功能，舊的特殊活動設計還在，不會被換掉。
       </p>
       <p className="mt-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
-        第一步先做票券庫：這裡儲存的票券先存在這台裝置上預覽，還不會發給客人、不會寫入正式獎池，
-        也不會改到正在販售的精油／儲值福袋。下一步才會把票券接到活動抽獎與結帳。
+        票券會存到雲端票券庫（雲端表還沒建立時先存在這台裝置預覽）。
+        做好票之後，去<a className="font-bold underline" href="/staff/ticket-games">活動遊戲設計區</a>
+        選獎品票設計活動。這裡不會改到正在販售的精油／儲值福袋。
       </p>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
@@ -255,7 +315,7 @@ export function TicketMakerClient() {
 
           <button
             type="button"
-            onClick={save}
+            onClick={() => void save()}
             className="mt-5 w-full rounded-xl bg-pink-700 px-4 py-3 font-bold text-white"
           >
             儲存票券
@@ -304,7 +364,7 @@ export function TicketMakerClient() {
                       <button
                         type="button"
                         className="underline"
-                        onClick={() => setTickets((prev) => prev.filter((t) => t.id !== ticket.id))}
+                        onClick={() => void remove(ticket)}
                       >
                         刪除
                       </button>
