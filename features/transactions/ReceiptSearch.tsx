@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Button } from "@/components/ui/Button";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { formatTwd } from "@/lib/commerce/money";
 
@@ -35,6 +36,40 @@ const refundSources:Record<string,string>={oil:"精油福袋",course:"課程福�
 const refundStatuses:Record<string,string>={pending:"待審查",review:"待審查",approved:"等待退款",reserved:"退款處理中",completed:"已退款",refunded:"已退款",recorded:"已記錄退款",rejected:"不核准",exception:"待核對"};
 const inputClass = "min-w-0 rounded border border-border bg-surface p-2";
 
+type DateQuick = "today" | "yesterday" | "7d" | "month" | "all";
+const DATE_QUICK_OPTIONS: { id: DateQuick; label: string }[] = [
+  { id: "today", label: "今天" },
+  { id: "yesterday", label: "昨天" },
+  { id: "7d", label: "最近 7 天" },
+  { id: "month", label: "本月" },
+  { id: "all", label: "全部" },
+];
+
+/** Asia/Taipei calendar day, same as the transactions workspace. */
+function taipeiYmd(date: Date): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+function dateQuickRange(
+  quick: DateQuick,
+  now: Date,
+): { from?: string; to?: string } {
+  const today = taipeiYmd(now);
+  const dayMs = 86400000;
+  const at = (offsetDays: number) =>
+    taipeiYmd(new Date(now.getTime() + offsetDays * dayMs));
+  if (quick === "today") return { from: today, to: today };
+  if (quick === "yesterday") return { from: at(-1), to: at(-1) };
+  if (quick === "7d") return { from: at(-6), to: today };
+  if (quick === "month") return { from: `${today.slice(0, 8)}01`, to: today };
+  return {};
+}
+
 export function ReceiptSearch() {
   const { organization, membership } = useOrganization();
   return <ScopedReceiptSearch key={organization.id + ":" + (membership?.locationIds ?? []).join(",")} organizationId={organization.id} />;
@@ -46,6 +81,10 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
   const [cursors, setCursors] = useState<string[]>([""]);
   const [view, setView] = useState<{ key: string; result?: Result; error?: string }>();
   const [locations, setLocations] = useState<Result["locations"]>([]);
+  const [now] = useState(() => new Date());
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const formRef = useRef<HTMLFormElement>(null);
   const key = query + "&detail=" + (detail?.id ?? "") + "&detailSource=" + (detail?.source ?? "");
   const current = view?.key === key ? view : undefined;
   const params = new URLSearchParams(query);
@@ -72,6 +111,51 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
       });
     return () => controller.abort();
   }, [organizationId, query, detail, key]);
+
+  // Which quick chip matches the current from/to, if any. No from/to means "全部".
+  const activeQuick: DateQuick | null = (() => {
+    const from = params.get("from") ?? "";
+    const to = params.get("to") ?? "";
+    if (!from && !to) return "all";
+    const options: DateQuick[] = ["today", "yesterday", "7d", "month"];
+    return (
+      options.find((id) => {
+        const range = dateQuickRange(id, now);
+        return range.from === from && range.to === to;
+      }) ?? null
+    );
+  })();
+
+  function applyQuickDate(quick: DateQuick) {
+    const range = dateQuickRange(quick, now);
+    setFromDate(range.from ?? "");
+    setToDate(range.to ?? "");
+    const next = new URLSearchParams();
+    if (formRef.current) {
+      for (const [name, value] of new FormData(formRef.current)) {
+        if (typeof value === "string" && value) next.set(name, value);
+      }
+    } else {
+      for (const [name, value] of new URLSearchParams(query)) next.set(name, value);
+    }
+    if (range.from) next.set("from", range.from);
+    else next.delete("from");
+    if (range.to) next.set("to", range.to);
+    else next.delete("to");
+    next.set("page", "1");
+    setDetail(null);
+    setCursors([""]);
+    setQuery(next.toString());
+  }
+
+  function clearFilters() {
+    setFromDate("");
+    setToDate("");
+    formRef.current?.reset();
+    setDetail(null);
+    setCursors([""]);
+    setQuery("source=all&page=1");
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -100,17 +184,44 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
 
   return <section className="min-w-0 space-y-3 rounded-xl border border-border bg-surface p-4" aria-label="正式收據搜尋">
     <h2 className="font-semibold">正式收據搜尋</h2>
-    <form onSubmit={submit} className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-      <label className="grid min-w-0 gap-1">資料來源<select className={inputClass} name="source" defaultValue="all"><option value="all">全部收據</option><option value="booking">Booking</option><option value="finance">Finance</option></select></label>
-      <label className="grid min-w-0 gap-1">會員姓名或電話<input className={inputClass} name="member" maxLength={60} /></label>
-      <label className="grid min-w-0 gap-1">收據編號<input className={inputClass} name="receipt" maxLength={80} /></label>
-      <label className="grid min-w-0 gap-1">門市<select className={inputClass} name="location"><option value="">授權門市</option>{locations.filter(l=>l.app_id).map(l=><option key={l.id} value={l.app_id!}>{l.name}</option>)}</select></label>
-      <label className="grid min-w-0 gap-1">起始日<input className={inputClass} name="from" type="date" /></label>
-      <label className="grid min-w-0 gap-1">結束日<input className={inputClass} name="to" type="date" /></label>
-      <label className="grid min-w-0 gap-1">付款方式<select className={inputClass} name="method"><option value="">全部</option>{Object.entries(tenderLabels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
-      <label className="grid min-w-0 gap-1">分類<select className={inputClass} name="type"><option value="">全部</option><option value="SERVICE">課程</option><option value="PRODUCT">商品</option><option value="PACKAGE_PURCHASE">套票</option><option value="STORED_VALUE_TOP_UP">儲值</option><option value="CUSTOM">其他</option><option value="WALLET_EVENT">儲值異動</option><option value="PACKAGE_EVENT">套票堂數異動</option></select></label>
-      <label className="grid min-w-0 gap-1">狀態<select className={inputClass} name="status"><option value="">全部</option><option value="COMPLETED">已完成</option><option value="VOIDED">已作廢</option></select></label>
-      <button className={inputClass} type="submit">搜尋收據</button>
+    <form ref={formRef} onSubmit={submit} className="min-w-0 space-y-3">
+      <div className="flex flex-wrap gap-2" role="group" aria-label="日期快選">
+        {DATE_QUICK_OPTIONS.map((option) => (
+          <button
+            key={option.id}
+            type="button"
+            aria-pressed={activeQuick === option.id}
+            onClick={() => applyQuickDate(option.id)}
+            className={
+              activeQuick === option.id
+                ? "rounded-full bg-primary px-4 py-2 text-sm text-white"
+                : "rounded-full border border-border bg-surface px-4 py-2 text-sm"
+            }
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
+        <label className="grid min-w-0 flex-1 gap-1">會員姓名或電話<input className={inputClass} name="member" maxLength={60} /></label>
+        <label className="grid min-w-0 flex-1 gap-1">收據編號<input className={inputClass} name="receipt" maxLength={80} placeholder="例如 TX-20261210-0001" /></label>
+        <div className="flex gap-2">
+          <Button type="submit">搜尋收據</Button>
+          <Button type="button" variant="ghost" onClick={clearFilters}>清除</Button>
+        </div>
+      </div>
+      <details open className="border-t border-dashed border-border pt-3">
+        <summary className="cursor-pointer text-sm text-secondary-text">進階篩選</summary>
+        <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="grid min-w-0 gap-1">資料來源<select className={inputClass} name="source" defaultValue="all"><option value="all">全部收據</option><option value="booking">Booking</option><option value="finance">Finance</option></select></label>
+          <label className="grid min-w-0 gap-1">門市<select className={inputClass} name="location"><option value="">授權門市</option>{locations.filter(l=>l.app_id).map(l=><option key={l.id} value={l.app_id!}>{l.name}</option>)}</select></label>
+          <label className="grid min-w-0 gap-1">付款方式<select className={inputClass} name="method"><option value="">全部</option>{Object.entries(tenderLabels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+          <label className="grid min-w-0 gap-1">分類<select className={inputClass} name="type"><option value="">全部</option><option value="SERVICE">課程</option><option value="PRODUCT">商品</option><option value="PACKAGE_PURCHASE">套票</option><option value="STORED_VALUE_TOP_UP">儲值</option><option value="CUSTOM">其他</option><option value="WALLET_EVENT">儲值異動</option><option value="PACKAGE_EVENT">套票堂數異動</option></select></label>
+          <label className="grid min-w-0 gap-1">狀態<select className={inputClass} name="status"><option value="">全部</option><option value="COMPLETED">已完成</option><option value="VOIDED">已作廢</option></select></label>
+          <label className="grid min-w-0 gap-1">起始日<input className={inputClass} name="from" type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label>
+          <label className="grid min-w-0 gap-1">結束日<input className={inputClass} name="to" type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label>
+        </div>
+      </details>
     </form>
     {params.get("source")==="finance" && <p>Finance 原始收據包含財務入帳證據。跨庫核對成功的儲值金扣款會標示原交易。</p>}
     {current?.result?.evidenceUnavailable && <p role="status">跨庫證據暫時無法核對。仍可查看原始收據。</p>}
