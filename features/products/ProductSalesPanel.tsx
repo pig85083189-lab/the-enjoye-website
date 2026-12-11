@@ -159,7 +159,7 @@ export function ProductSalesPanel({
     setConfirmed(false);
     setRefund(null);
     setNotice("");
-    void run(() => readHistory(customer.id, 0));
+    if (historyOnly) void run(() => readHistory(customer.id, 0));
   }
 
   function pay(event: FormEvent) {
@@ -198,7 +198,7 @@ export function ProductSalesPanel({
       setConfirmed(false);
       setNotice("商品結帳已完成。");
       onStockChanged();
-      await readHistory(sale.customerId, 0);
+      if (historyOnly) await readHistory(sale.customerId, 0);
     });
   }
 
@@ -253,7 +253,7 @@ export function ProductSalesPanel({
 
   return <Card padding="lg" className="space-y-4">
     <details className="space-y-4">
-      <summary className="cursor-pointer font-semibold text-text">{historyOnly ? "商品及福袋交易管理" : "商品結帳與會員購買紀錄"}</summary>
+      <summary className="cursor-pointer font-semibold text-text">{historyOnly ? "商品及福袋交易管理" : "商品結帳"}</summary>
       <form onSubmit={search} className="flex flex-wrap items-end gap-2">
         <label className="min-w-40 flex-1 text-sm">會員姓名或手機號碼
           <input className={field} value={query} maxLength={60} onChange={event => setQuery(event.target.value)}
@@ -397,8 +397,10 @@ export function ProductSalesPanel({
         {member.lineStatus === "verified" && locationId && <OilBagCheckout
           key={organizationId + ":" + locationId + ":" + member.id}
           organizationId={organizationId} locationId={locationId} customerId={member.id} products={products} mode={historyOnly ? "history" : tab} onOfferCount={setOfferCount} onOpenOffers={()=>setTab("offer")}
-          onSettled={()=>{onStockChanged();void run(()=>readHistory(member.id,0));}} />}
+          onSettled={onStockChanged} />}
 
+        {!historyOnly && <a href="/staff/transactions">查看交易紀錄與退款</a>}
+        {historyOnly && <>
         <details className="space-y-2">
           <summary className="font-semibold">會員商品購買紀錄</summary>
           <Button type="button" variant="secondary" disabled={busy} onClick={() => void run(() => readHistory(member.id, 0))}>更新紀錄</Button>
@@ -436,9 +438,11 @@ export function ProductSalesPanel({
             <Button type="button" variant="secondary" disabled={busy} onClick={() => setRefund(null)}>返回</Button>
           </div>
         </form>}
+        </>}
       </>}
       {notice && <p role="status" className="text-sm text-secondary-text">{notice}</p>}
       {error && <p role="alert" className="text-sm text-text">{error}</p>}
     </details>
   </Card>;
 }
+

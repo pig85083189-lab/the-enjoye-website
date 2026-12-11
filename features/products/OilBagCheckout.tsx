@@ -190,10 +190,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
       </button>
     </header>
     {mode!=="history" && <>
-    <dl className="grid grid-cols-2 gap-2">
-      <div className="rounded-lg bg-white p-3"><dt>待處理福袋</dt><dd className="font-semibold">{orders ? pending.reduce((sum,row)=>sum+(row.state==="bag_pending"?(row.bagQuantity??1):1),0) : "—"} 袋</dd></div>
-      <div className="rounded-lg bg-white p-3"><dt>已完成福袋</dt><dd className="font-semibold">{orders ? history.filter(row=>row.state==="completed"||displayState(row)==="refunded").length : "—"} 袋</dd></div>
-    </dl>
+    <p>待處理福袋 {orders ? pending.reduce((sum,row)=>sum+(row.state==="bag_pending"?(row.bagQuantity??1):1),0) : "—"} 袋</p>
     {orders && pending.length===0 && <p>目前沒有待處理的福袋。</p>}
     {pending.map(row=>{
       const needsProduct=["awaiting_product","product_pending"].includes(row.state);
@@ -218,7 +215,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
       onClick={()=>selectOrder("")}>＋ 購買新福袋</Button>}
     {buyMode && options.length===0 && <p>目前沒有可新購買的福袋。已建立的交易可依原流程續辦。</p>}
     </>}
-    <details className="space-y-2">
+    {mode==="history" && <details className="space-y-2">
       <summary className="cursor-pointer font-semibold">歷史交易紀錄（{history.length}）</summary>
       {history.length===0 && <p>目前沒有歷史交易。</p>}
       {history.map(row=><article key={orderKey(row)} className="min-w-0 space-y-1 break-words rounded-lg border border-[#e7d9bf] bg-white p-3">
@@ -227,16 +224,16 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
         <p>福袋款 {formatTwd(500)}／袋{row.quote && row.productReceiptNumber && " · 商品實付 "+formatTwd(row.quote.due)}</p>
         <details><summary className="cursor-pointer">查看完整交易明細</summary>{showDetails(row)}</details>
       </article>)}
-    </details>
-    <details ref={advanced} className="space-y-2">
-      <summary className="cursor-pointer">原交易查詢、退款及異常處理</summary>
+    </details>}
+    {(mode==="history" || pending.length>0) && <details ref={advanced} className="space-y-2">
+      <summary className="cursor-pointer">{mode==="history" ? "原交易查詢、退款及異常處理" : "查詢待處理原交易"}</summary>
       <label className="block">原交易<select className={field} value={selected} disabled={busy} onChange={event=>selectOrder(event.target.value)}>
         <option value="">請選擇</option>
-        {orders?.map(row=><option key={orderKey(row)} value={orderKey(row)}>{row.bagReceiptNumber ?? row.requestId.slice(-8)} · {bagLabel(row)} {states[row.state]}</option>)}
+        {(mode==="history" ? orders : pending)?.map(row=><option key={orderKey(row)} value={orderKey(row)}>{row.bagReceiptNumber ?? row.requestId.slice(-8)} · {bagLabel(row)} {states[row.state]}</option>)}
       </select></label>
       {selectedOrder && showDetails(selectedOrder)}
       <Button type="button" variant="secondary" disabled={busy} onClick={()=>void run(refresh)}>查詢原交易</Button>
-    {selectedOrder?.bagReceiptNumber && <details className="space-y-2">
+    {mode==="history" && selectedOrder?.bagReceiptNumber && <details className="space-y-2">
       <summary>退款申請與紀錄</summary>
       {selectedOrder.refunds?.map(refund=><p key={refund.id}>
         {({pending:"待主管審查",approved:"已核准・待退款",rejected:"不核准",completed:"已退款",exception:"退款異常"} as Record<string,string>)[refund.state]}
@@ -260,7 +257,7 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
       </>}
     </details>}
       {copyMessage && <p role="status">{copyMessage}</p>}
-    </details>
+    </details>}
     {mode!=="history" && <>
     {buyMode && !order && options.length>0 && <div className="space-y-2">
       <label className="block">活動<select className={field} value={activity} disabled={busy||Boolean(pendingBag.current)} onChange={event=>setActivity(event.target.value)}>
@@ -314,3 +311,4 @@ export function OilBagCheckout({organizationId,locationId,customerId,products,mo
     {error && <p role="alert" className="text-[#74243a]">{error}</p>}
   </section>;
 }
+
