@@ -25,6 +25,9 @@ export type TicketGameActivity = {
   participation: string;
   bagPrice: number | null;
   topUpAmount: number | null;
+  /** 購買指定商品（商品結帳買到就自動抽獎）；儲值活動不用 */
+  designatedProductId: string | null;
+  designatedProductName: string | null;
   startsOn: string | null;
   endsOn: string | null;
   prizes: TicketPrize[];
@@ -58,6 +61,12 @@ export function validateTicketGame(activity: TicketGameActivity): string | null 
   if (activity.name.length > 80) return "活動名稱太長（最多 80 字）";
   if (!["buy_bag_draw", "wheel", "scratch", "direct"].includes(activity.gameType))
     return "請選擇玩法：買福袋抽獎、轉盤、刮刮樂或直接發送";
+  if (activity.designatedProductId != null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activity.designatedProductId))
+    return "請重新選擇購買指定商品";
+  if (activity.designatedProductId && activity.topUpAmount)
+    return "儲值活動不用指定商品，請到儲值管理購買";
+  if (activity.designatedProductId && activity.gameType === "direct")
+    return "直接發送不用指定商品";
   if (!activity.participation.trim()) return "請填參加方式，例：買福袋 500，一次付款後轉轉盤";
   if (activity.participation.length > 200) return "參加方式太長（最多 200 字）";
   for (const [value, label] of [

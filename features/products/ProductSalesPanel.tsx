@@ -76,6 +76,8 @@ export function ProductSalesPanel({
   // cart in Production): the catalog product named 精油自由福袋 is therefore also
   // protected by name from the very first render, with no server round-trip.
   const [bagProductIds,setBagProductIds]=useState<string[]>([]);
+  const [designatedIds,setDesignatedIds]=useState<string[]>([]);
+  const [drawRetry,setDrawRetry]=useState<{transactionId:string;message:string}|null>(null);
   const [bagIdsState,setBagIdsState]=useState<"loading"|"ready"|"failed">("loading");
   useEffect(()=>{
     const controller=new AbortController();
@@ -87,6 +89,7 @@ export function ProductSalesPanel({
       .then(r=>{if(!r.ok) throw new Error("bag ids unavailable"); return r.json();})
       .then(r=>{if(!controller.signal.aborted){
         setBagProductIds(Array.isArray(r?.bagProductIds)?r.bagProductIds.filter((id:unknown):id is string=>typeof id==="string"):[]);
+        setDesignatedIds(Array.isArray(r?.designatedProductIds)?r.designatedProductIds.filter((id:unknown):id is string=>typeof id==="string"):[]);
         setBagIdsState("ready");
       }})
       .catch(()=>{if(!controller.signal.aborted){setBagProductIds([]);setBagIdsState("failed");}});
@@ -94,8 +97,8 @@ export function ProductSalesPanel({
   },[organizationId]);
   const protectedIds=useMemo(()=>new Set<string>([
     ...bagProductIds,
-    ...products.filter(product=>product.name==="精油自由福袋").map(product=>product.id),
-  ]),[bagProductIds,products]);
+    ...products.filter(product=>product.name==="精油自由福袋" && !designatedIds.includes(product.id)).map(product=>product.id),
+  ]),[bagProductIds,products,designatedIds]);
   const legacyOptions=paidOptions.filter(row=>row.id!=="5dae009b-e979-4822-9d38-b282531e6e2b");
   const paidChoice=legacyOptions.find(row=>row.id===paidActivity);
   const [query, setQuery] = useState("");
@@ -233,8 +236,9 @@ export function ProductSalesPanel({
     const sale = attempt;
     setPending(sale);
     void run(async () => {
+      let result: { transactionId?: string; draws?: {ticketName:string}[]; drawError?: string } = {};
       try {
-        await request({ organizationId }, sale);
+        result = await request({ organizationId }, sale);
       } catch (cause) {
         if (cause instanceof ReceiptRequestError && cause.rolledBack) {
           setPending(null);
@@ -251,7 +255,12 @@ export function ProductSalesPanel({
       
       setConfirmed(false);
       setTicketChoice(null);
-      setNotice(sale.ticketWalletEntryId ? "商品結帳已完成，票券已在結帳時核銷扣次。" : "商品結帳已完成。");
+      const drawnNames = (result.draws ?? []).map((draw) => draw.ticketName);
+      setDrawRetry(result.drawError && result.transactionId
+        ? { transactionId: result.transactionId, message: result.drawError } : null);
+      setNotice(drawnNames.length
+        ? `結帳完成，抽中：${drawnNames.join("、")}。已進會員票券包，下次結帳可用。`
+        : sale.ticketWalletEntryId ? "商品結帳已完成，票券已扣次。" : "商品結帳已完成。");
       onStockChanged();
       if (historyOnly) await readHistory(sale.customerId, 0);
     });
@@ -562,6 +571,14 @@ export function ProductSalesPanel({
         </>}
       </>}
       {notice && <p role="status" className="text-sm text-secondary-text">{notice}</p>}
+      {drawRetry && <div className="space-y-2"><p role="alert" className="text-sm font-medium text-[#74243a]">{drawRetry.message}</p>
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => void run(async () => {
+          const result = await request<{draws?:{ticketName:string}[];drawError?:string}>({organizationId},
+            {action:"retryDesignatedDraw",transactionId:drawRetry.transactionId});
+          if (result.drawError) { setDrawRetry({...drawRetry,message:result.drawError}); return; }
+          setDrawRetry(null);
+          setNotice(`抽中：${(result.draws??[]).map((d)=>d.ticketName).join("、")}。已進會員票券包。`);
+        })}>重試抽獎（不再付款）</Button></div>}
       {error && <p role="alert" className="text-sm text-text">{error}</p>}
     </details>
   </Card>;

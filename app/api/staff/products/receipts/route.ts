@@ -70,6 +70,85 @@ async function protectedBagProductIds(db: FinanceDb, org: string) {
   return { ids, sources };
 }
 
+
+// 指定商品福袋：活動選了購買指定商品，商品結帳買到就自動抽獎發票。
+async function designatedActivities(db: FinanceDb, org: string, productIds: string[]) {
+  if (!productIds.length) return { activities: [] as Record<string, unknown>[], setupRequired: false };
+  const result = await db.from("ticket_game_activities").select("*")
+    .eq("organization_id", org).eq("status", "active").in("designated_product_id", productIds);
+  if (result.error) {
+    if (/designated_product/.test(result.error.message ?? "")) return { activities: [], setupRequired: true };
+    throw new Error("designated activity read failed");
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  return {
+    setupRequired: false,
+    activities: (result.data ?? []).filter((row) =>
+      row.game_type !== "direct" && !row.top_up_amount &&
+      (!row.starts_on || today >= row.starts_on) && (!row.ends_on || today <= row.ends_on)),
+  };
+}
+
+async function drawDesignatedBags(
+  db: FinanceDb, org: string, actor: string, customerId: string,
+  transactionId: string, items: { productId: string; quantity: number }[],
+) {
+  const draws: { ticketName: string; activityName: string; receiptNumber: string }[] = [];
+  const errors: string[] = [];
+  const { activities, setupRequired } = await designatedActivities(db, org, items.map((i) => i.productId));
+  if (setupRequired) return { draws, drawError: "SQL 未執行：指定商品福袋抽獎-2026-12-11.sql。已收款，執行後按重試抽獎。" };
+  if (!activities.length) return { draws, drawError: "" };
+  const txn = await db.from("transactions").select("transaction_number,customer_id")
+    .eq("organization_id", org).eq("id", transactionId).maybeSingle();
+  const receiptNumber = String(txn.data?.transaction_number ?? transactionId);
+  const customer = await db.from("customers").select("full_name,phone")
+    .eq("organization_id", org).eq("id", customerId).maybeSingle();
+  const memberKey = String(customer.data?.phone ?? customer.data?.full_name ?? customerId);
+  for (const activity of activities) {
+    const item = items.find((line) => line.productId === activity.designated_product_id);
+    if (!item) continue;
+    for (let unit = 1; unit <= item.quantity; unit++) {
+      const reference = `bag:${receiptNumber}:${item.productId}:${unit}`;
+      const existing = await db.from("ticket_wallet_entries").select("ticket_definition_id")
+        .eq("organization_id", org).eq("activity_id", activity.id)
+        .eq("payment_reference", reference).maybeSingle();
+      if (existing.data) {
+        const def = await db.from("ticket_definitions").select("name")
+          .eq("organization_id", org).eq("id", existing.data.ticket_definition_id).maybeSingle();
+        draws.push({ ticketName: String(def.data?.name ?? "票券"), activityName: String(activity.name), receiptNumber });
+        continue;
+      }
+      const issued = await db.from("ticket_wallet_entries").select("ticket_definition_id")
+        .eq("organization_id", org).eq("activity_id", activity.id).limit(10000);
+      if (issued.error) { errors.push("抽獎失敗"); continue; }
+      const counts: Record<string, number> = {};
+      for (const row of issued.data ?? []) counts[row.ticket_definition_id] = (counts[row.ticket_definition_id] ?? 0) + 1;
+      const prizes = (Array.isArray(activity.prizes) ? activity.prizes : [])
+        .filter((p: { weight: number; stock: number; ticketId: string }) =>
+          p.weight > 0 && (counts[p.ticketId] ?? 0) < p.stock);
+      const totalWeight = prizes.reduce((sum: number, p: { weight: number }) => sum + p.weight, 0);
+      if (!totalWeight) { errors.push("獎品已發完"); continue; }
+      let cursor = Math.random() * totalWeight;
+      let prize = prizes[prizes.length - 1];
+      for (const candidate of prizes) { cursor -= candidate.weight; if (cursor < 0) { prize = candidate; break; } }
+      const ticketRow = await db.from("ticket_definitions").select("*")
+        .eq("organization_id", org).eq("id", prize.ticketId).maybeSingle();
+      if (ticketRow.error || !ticketRow.data || ticketRow.data.kind === "stored_value") {
+        errors.push("獎品票有問題"); continue;
+      }
+      const inserted = await db.from("ticket_wallet_entries").insert({
+        organization_id: org, member_key: memberKey,
+        ticket_definition_id: ticketRow.data.id, activity_id: activity.id,
+        status: "available", remaining_uses: ticketRow.data.usage_limit ?? null,
+        payment_reference: reference, issued_by: actor,
+      }).select("id").single();
+      if (inserted.error) { errors.push("發票失敗"); continue; }
+      draws.push({ ticketName: String(ticketRow.data.name), activityName: String(activity.name), receiptNumber });
+    }
+  }
+  return { draws, drawError: errors.length ? `抽獎未完成：${[...new Set(errors)].join("、")}。已收款，按重試抽獎，不再付款。` : "" };
+}
+
 async function lineStatus(db: FinanceDb, org: string, appOrg: string, id: string) {
  const [customer,canonical,legacy]=await Promise.all([
  db.from("customers").select("id,status").eq("organization_id",org).eq("id",id).maybeSingle(),
@@ -143,7 +222,14 @@ export async function GET(request: Request) {
     // knows the list is unknown instead of treating "no bag" as fact.
     try {
       const { ids, sources } = await protectedBagProductIds(scope.db, scope.organization);
-      return reply({ bagProductIds: [...ids], sources });
+      const designated = await scope.db.from("ticket_game_activities").select("designated_product_id")
+        .eq("organization_id", scope.organization).eq("status", "active")
+        .not("designated_product_id", "is", null);
+      const designatedSetupRequired = Boolean(designated.error && /designated_product/.test(designated.error.message ?? ""));
+      const designatedProductIds = designatedSetupRequired ? []
+        : [...new Set((designated.data ?? []).map((row) => String(row.designated_product_id)))];
+      return reply({ bagProductIds: [...ids].filter((id) => !designatedProductIds.includes(id)),
+        designatedProductIds, designatedSetupRequired, sources });
     } catch {
       return reject("暫時無法讀取福袋商品", 503);
     }
@@ -354,6 +440,19 @@ export async function POST(request: Request) {
     return bag.error ? reject("福袋交易待核對，請保留原交易編號", 409) : reply(bag.data);
   }
 
+  if (body.action === "retryDesignatedDraw") {
+    if (!isId(body.transactionId)) return reject("請核對收據", 400);
+    const txn = await db.from("transactions").select("id,customer_id,status,voided_at")
+      .eq("organization_id", organization).eq("id", body.transactionId).maybeSingle();
+    if (txn.error || !txn.data) return reject("找不到這張收據", 404);
+    if (txn.data.voided_at) return reject("收據已作廢，不能抽獎", 409);
+    const lines = await db.from("transaction_items").select("reference_id,quantity")
+      .eq("organization_id", organization).eq("transaction_id", body.transactionId).eq("type", "PRODUCT");
+    if (lines.error) return reject("讀取收據失敗", 503);
+    const result = await drawDesignatedBags(db, organization, staff.userId, String(txn.data.customer_id),
+      body.transactionId, (lines.data ?? []).map((row) => ({ productId: String(row.reference_id), quantity: Number(row.quantity) })));
+    return reply({ transactionId: body.transactionId, ...result });
+  }
   const isAwardQuote = body.action === "quoteAwards";
   const amount = isAwardQuote ? 0 : body.amountMinor;
   if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0 || amount > 100000000) {
@@ -438,7 +537,25 @@ export async function POST(request: Request) {
         }
       }
     }
-    return reply({ transactionId: reversal.data, ticketReturned });
+    let drawnRevoked = 0; let drawnUsed = 0;
+    if (receiptNumber) {
+      const drawn = await db.from("ticket_wallet_entries").select("*")
+        .eq("organization_id", organization).like("payment_reference", `bag:${receiptNumber}:%`);
+      for (const entry of drawn.data ?? []) {
+        if (entry.status !== "available") { drawnUsed++; continue; }
+        const def = await db.from("ticket_definitions").select("usage_limit")
+          .eq("organization_id", organization).eq("id", entry.ticket_definition_id).maybeSingle();
+        const unused = entry.remaining_uses == null || def.data?.usage_limit == null
+          || entry.remaining_uses >= def.data.usage_limit;
+        if (!unused) { drawnUsed++; continue; }
+        const revoked = await db.from("ticket_wallet_entries")
+          .update({ status: "returned" }).eq("organization_id", organization)
+          .eq("id", entry.id).eq("status", "available").select("id").maybeSingle();
+        if (revoked.data) drawnRevoked++;
+      }
+    }
+    return reply({ transactionId: reversal.data, ticketReturned, drawnRevoked, drawnUsed,
+      ...(drawnUsed ? { message: "抽中的票已使用，無法自動收回，請人工處理。" } : {}) });
   }
 
   if (!isId(body.customerId) || !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30 ||
@@ -524,8 +641,13 @@ export async function POST(request: Request) {
   // back, so the client keeps the confirmation and staff can remove the bag.
   try {
     const { ids: protectedIds } = await protectedBagProductIds(db, organization);
-    if (items.some(line => line.productId !== "5f915847-d724-44b9-b07e-06f94b1ef813" && protectedIds.has(line.productId))) {
-      return reject("福袋商品請使用購買福袋流程單獨結帳，請先將福袋從購物車移除。", 400);
+    const designated = await designatedActivities(db, organization, items.map((line) => line.productId));
+    if (designated.setupRequired && items.some((line) => protectedIds.has(line.productId)))
+      return reject("SQL 未執行：指定商品福袋抽獎-2026-12-11.sql。先不要收款。", 409);
+    const designatedIds = new Set(designated.activities.map((row) => String(row.designated_product_id)));
+    if (items.some(line => line.productId !== "5f915847-d724-44b9-b07e-06f94b1ef813"
+      && protectedIds.has(line.productId) && !designatedIds.has(line.productId))) {
+      return reject("福袋商品未連結進行中活動，請先到活動設計選指定商品並開始活動。", 400);
     }
   } catch {
     console.error("[products/receipts] protected bag product lookup failed, falling back to Finance trigger");
@@ -548,7 +670,9 @@ export async function POST(request: Request) {
       }
       return reject("票券結帳未確認，請核對交易紀錄，重試時請使用同一筆交易編號", 409);
     }
-    return reply({ transactionId: ticketSettlement.data, ticketRedeemed: true });
+    const drawn = await drawDesignatedBags(db, organization, staff.userId, body.customerId,
+      String(ticketSettlement.data), items);
+    return reply({ transactionId: ticketSettlement.data, ticketRedeemed: true, ...drawn });
   }
   const settlement = includesAward
     ? await db.rpc("settle_standalone_product_award_checkout", { ...args, p_payments: payments })
@@ -561,8 +685,10 @@ export async function POST(request: Request) {
   if (settlement.error?.code === "23514" || settlement.error?.code === "22023") {
     return reply({ error: "商品結帳已取消，請核對價格、商品庫存與會員狀態", rolledBack: true }, 409);
   }
-  return settlement.error
-    ? reject("商品交易未確認，請核對庫存、價格與交易紀錄，重試時請使用同一筆交易編號", 409)
-    : reply({ transactionId: settlement.data });
+  if (settlement.error)
+    return reject("商品交易未確認，請核對庫存、價格與交易紀錄，重試時請使用同一筆交易編號", 409);
+  const drawn = await drawDesignatedBags(db, organization, staff.userId, body.customerId,
+    String(settlement.data), items);
+  return reply({ transactionId: settlement.data, ...drawn });
 }
 

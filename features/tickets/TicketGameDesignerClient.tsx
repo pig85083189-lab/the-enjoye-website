@@ -39,6 +39,8 @@ function blankActivity(): TicketGameActivity {
     participation: "買福袋 500，一次付款後抽獎",
     bagPrice: 500,
     topUpAmount: null,
+    designatedProductId: null,
+    designatedProductName: null,
     startsOn: null,
     endsOn: null,
     prizes: [],
@@ -47,6 +49,8 @@ function blankActivity(): TicketGameActivity {
 
 export function TicketGameDesignerClient() {
   const [tickets, setTickets] = useState<TicketDefinition[]>([]);
+  const [products, setProducts] = useState<{id:string;name:string;price:number}[]>([]);
+  const [productSearch, setProductSearch] = useState("");
   const [activities, setActivities] = useState<TicketGameActivity[]>([]);
   const [wallet, setWallet] = useState<WalletEntry[]>([]);
   const [setupRequired, setSetupRequired] = useState(false);
@@ -71,6 +75,7 @@ export function TicketGameDesignerClient() {
       if (!response.ok) throw new Error(data.error ?? "讀取失敗");
       setSetupRequired(Boolean(data.setupRequired));
       setTickets(data.tickets ?? []);
+      setProducts(data.products ?? []);
       setActivities(data.activities ?? []);
       setWallet(data.wallet ?? []);
       setMessage(
@@ -277,6 +282,24 @@ export function TicketGameDesignerClient() {
                 onChange={(e) => setDraft({ ...draft, participation: e.target.value })}
               />
             </label>
+            <label className={labelClass}>
+              購買指定商品（買了自動抽獎）
+              <input className={inputClass} value={productSearch} placeholder="搜尋商品，例：福袋"
+                onChange={(e) => setProductSearch(e.target.value)} />
+              <select className={inputClass} value={draft.designatedProductId ?? ""}
+                onChange={(e) => {
+                  const product = products.find((row) => row.id === e.target.value);
+                  setDraft({ ...draft, designatedProductId: product?.id ?? null,
+                    designatedProductName: product?.name ?? null,
+                    bagPrice: product ? product.price : draft.bagPrice,
+                    participation: product ? `買${product.name} ${product.price}，付款後自動抽獎` : draft.participation });
+                }}>
+                <option value="">不指定（手動抽獎）</option>
+                {products.filter((row) => row.name.includes(productSearch.trim()) || row.id === draft.designatedProductId)
+                  .map((row) => <option key={row.id} value={row.id}>{row.name} · NT${row.price}</option>)}
+              </select>
+              <span className="text-xs text-stone-500">先到商品開福袋 500，再回來選。儲值活動不用選。</span>
+            </label>
             <div className="grid grid-cols-2 gap-3">
               <label className={labelClass}>
                 福袋價格（NT$）
@@ -445,7 +468,7 @@ export function TicketGameDesignerClient() {
                       <span>
                         <b>{activity.name}</b>
                         <span className="block text-xs text-stone-500">
-                          {ticketGameLabels[activity.gameType]} · {activity.participation}
+                          {ticketGameLabels[activity.gameType]} · {activity.participation}{activity.designatedProductName ? ` · 指定商品：${activity.designatedProductName}` : ""}
                         </span>
                         <span className="block text-xs text-stone-500">
                           獎品：
