@@ -88,6 +88,30 @@ export async function GET(request: Request) {
     }));
     return reply({options:options.filter(Boolean)});
   }
+  if (params.get("bagProductIds")==="1") {
+    // Products attached to a free-bag release cannot be sold as ordinary products:
+    // the Finance trigger special_activity_guard_paid_bag_receipt rejects them in a
+    // standalone settle (paid_bag_requires_dedicated_checkout). Return their ids so
+    // the checkout grid can hide them instead of letting staff add a bag that can
+    // never settle.
+    const releases=await scope.db.from("special_activity_free_bag_releases").select("activity_id,version").eq("organization_id",scope.organization);
+    if (releases.error) return reject("暫時無法讀取福袋商品",503);
+    const ids=new Set<string>();
+    const activityIds=[...new Set((releases.data??[]).map(row=>row.activity_id))];
+    if (activityIds.length) {
+      const versions=await scope.db.from("special_activity_qualification_versions").select("activity_id,version,configuration").in("activity_id",activityIds);
+      if (versions.error) return reject("暫時無法讀取福袋商品",503);
+      const wanted=new Set((releases.data??[]).map(row=>row.activity_id+":"+row.version));
+      for (const row of versions.data??[]) {
+        if (!wanted.has(row.activity_id+":"+row.version)) continue;
+        const config=row.configuration as {oilBag?:{productId?:unknown};courseBag?:{productId?:unknown}} | null;
+        for (const value of [config?.oilBag?.productId,config?.courseBag?.productId]) if (typeof value==="string" && value) ids.add(value);
+      }
+    }
+    const courseBag=await scope.db.from("products").select("id").eq("organization_id",scope.organization).eq("app_id","special-activity-new-course-bag");
+    if (!courseBag.error) for (const row of courseBag.data??[]) ids.add(row.id);
+    return reply({bagProductIds:[...ids]});
+  }
   if (params.has("memberQuery")) {
     const name = (params.get("memberQuery") ?? "").trim();
     if (!/^[\p{L}\p{N} .·・'+-]{2,60}$/u.test(name)) return reject("請輸入至少兩個姓名或電話字元", 400);
