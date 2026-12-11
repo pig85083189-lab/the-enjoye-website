@@ -12,6 +12,7 @@ type Receipt = {
   completed_at: string;
   status: string;
   total_minor: number;
+  subtotal_minor?: number;
   source?: "booking" | "finance" | "wallet" | "package";
   event?: "wallet" | "package";
   eventType?: string;
@@ -228,25 +229,51 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
     {!current && <p role="status">載入收據…</p>}
     {current?.error && <p role="alert">{current.error}</p>}
     {current?.result?.receipts.length === 0 && <p>{detail ? "無法查閱此收據。" : current.result.more ? "本頁的付款證據已對應原交易，可繼續下一頁。" : "沒有符合條件的收據。"}</p>}
-    {current?.result?.receipts.map(row => <article key={(row.source??"")+row.id} className="min-w-0 break-words rounded border border-border p-3">
-      <p>{row.member?.full_name || "會員"} · {new Date(row.completed_at).toLocaleDateString("zh-TW", {timeZone:"Asia/Taipei"})}</p>
-      {row.event ? <p>{eventLabel(row)}</p> : <p>{row.status === "VOIDED" ? "已作廢" : row.status === "COMPLETED" ? "已完成" : row.status} · 收據金額 {formatTwd(row.total_minor)}</p>}
-      {row.bookingWalletOrigin && <p>儲值金扣款證據 · <Link href={"/staff/transactions?id="+encodeURIComponent(row.bookingWalletOrigin)}>查看 Booking 原交易</Link></p>}
-      {row.bookingWalletPending && <p>儲值金扣款證據 · 待核對原交易</p>}
-      {!detail ? <button type="button" className="underline" onClick={()=>setDetail({id:row.id,source:row.source})}>查看明細</button> : <>
-        {row.event ? <p>{row.originalReceipt ? "原收據 "+row.originalReceipt : "沒有可查閱的關聯收據。"}</p> : <p>收據編號 {row.transaction_number}</p>}
-        {row.lines?.map((line,i)=><p key={i}>{line.name_snapshot} × {line.quantity} · {formatTwd(line.line_total_minor)}</p>)}
-        {row.payments?.map((payment,i)=><p key={i}>{tenderLabels[payment.method] ?? payment.method} · {formatTwd(payment.amount_minor)}</p>)}
-        {row.managementKey && <Link href={"/staff/transactions?id="+encodeURIComponent(row.managementKey)}>開啟原交易管理</Link>}
-        {current?.result?.refundUnavailable && <p role="status">暫時無法查閱退款狀態。</p>}
-        {current?.result?.refunds?.map((refund,i)=><p key={i}>
-          {refundSources[refund.source] ?? "退款"} · {refundStatuses[refund.status] ?? refund.status}
-          {refund.bagOrdinal!==null && " · 第 "+refund.bagOrdinal+" 袋"}
-          {refund.amount!==null && " · "+formatTwd(refund.amount)}
-          {refund.recordedAt && " · "+new Date(refund.recordedAt).toLocaleDateString("zh-TW",{timeZone:"Asia/Taipei"})}
-        </p>)}
-      </>}
-    </article>)}
+    {current?.result?.receipts.map(row => {
+      const dateLabel = new Date(row.completed_at).toLocaleDateString("zh-TW", {timeZone:"Asia/Taipei"});
+      const statusLabel = row.status === "VOIDED" ? "已作廢" : row.status === "COMPLETED" ? "已完成" : row.status;
+      const statusPill = row.status === "VOIDED" ? "bg-[#F7E8E8] text-[#B15B5B]" : "bg-[#E7F0EA] text-[#5C7F66]";
+      const itemName = row.lines?.[0]?.name_snapshot;
+      const serviceMinor = row.subtotal_minor ?? row.lines?.reduce((sum, line) => sum + line.line_total_minor, 0);
+      const paymentLabel = row.payments?.length ? row.payments.map(payment => tenderLabels[payment.method] ?? payment.method).join("、") : null;
+      return <article key={(row.source??"")+row.id} className="min-w-0 break-words rounded border border-border bg-surface p-3">
+        <div className="flex min-w-0 items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold">{row.member?.full_name || "會員"}</span>
+              {!row.event && <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${statusPill}`}>{statusLabel}</span>}
+            </p>
+            {row.event ? <p className="mt-1 text-sm text-secondary-text">{eventLabel(row)}</p> : <p className="mt-1 text-sm text-secondary-text">{[dateLabel, row.transaction_number, itemName].filter(Boolean).join(" • ")}</p>}
+            {!detail && <button type="button" className="mt-1 text-sm text-primary underline" onClick={()=>setDetail({id:row.id,source:row.source})}>查看明細 →</button>}
+          </div>
+          <div className="shrink-0 text-right">
+            {row.event ? (
+              row.event === "wallet" ? <p className="text-lg font-bold tabular-nums">{formatTwd(row.delta ?? 0)}</p> : null
+            ) : (
+              <>
+                <p className="text-lg font-bold tabular-nums">{formatTwd(row.total_minor)}</p>
+                {(paymentLabel || serviceMinor !== undefined) && <p className="mt-0.5 text-xs text-secondary-text">{[paymentLabel, serviceMinor !== undefined ? `服務 ${formatTwd(serviceMinor)}` : null].filter(Boolean).join(" • ")}</p>}
+              </>
+            )}
+          </div>
+        </div>
+        {row.bookingWalletOrigin && <p>儲值金扣款證據 · <Link href={"/staff/transactions?id="+encodeURIComponent(row.bookingWalletOrigin)}>查看 Booking 原交易</Link></p>}
+        {row.bookingWalletPending && <p>儲值金扣款證據 · 待核對原交易</p>}
+        {detail && <>
+          {row.event ? <p>{row.originalReceipt ? "原收據 "+row.originalReceipt : "沒有可查閱的關聯收據。"}</p> : <p>收據編號 {row.transaction_number}</p>}
+          {row.lines?.map((line,i)=><p key={i}>{line.name_snapshot} × {line.quantity} · {formatTwd(line.line_total_minor)}</p>)}
+          {row.payments?.map((payment,i)=><p key={i}>{tenderLabels[payment.method] ?? payment.method} · {formatTwd(payment.amount_minor)}</p>)}
+          {row.managementKey && <Link href={"/staff/transactions?id="+encodeURIComponent(row.managementKey)}>開啟原交易管理</Link>}
+          {current?.result?.refundUnavailable && <p role="status">暫時無法查閱退款狀態。</p>}
+          {current?.result?.refunds?.map((refund,i)=><p key={i}>
+            {refundSources[refund.source] ?? "退款"} · {refundStatuses[refund.status] ?? refund.status}
+            {refund.bagOrdinal!==null && " · 第 "+refund.bagOrdinal+" 袋"}
+            {refund.amount!==null && " · "+formatTwd(refund.amount)}
+            {refund.recordedAt && " · "+new Date(refund.recordedAt).toLocaleDateString("zh-TW",{timeZone:"Asia/Taipei"})}
+          </p>)}
+        </>}
+      </article>;
+    })}
     {detail ? <button type="button" className={inputClass} onClick={()=>setDetail(null)}>返回收據清單</button> :
       <nav className="flex flex-wrap gap-2" aria-label="收據分頁">
         {page > 1 && <button type="button" className={inputClass} onClick={()=>go(page-1)}>上一頁</button>}
