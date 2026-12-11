@@ -7,7 +7,7 @@ import CourseBagPackagePurchase from "./CourseBagPackagePurchase";
 import Link from "next/link";
 import {OnsiteServiceAdjustment} from "@/features/calendar/OnsiteServiceAdjustment";
 import CheckoutVoucherList from "./CheckoutVoucherList";
-import { CheckoutTicketPicker, type CheckoutCoursePurchaseAction, type CheckoutTicketChoice } from "@/features/tickets/CheckoutTicketPicker";
+import { CheckoutTicketPicker, type CheckoutCoursePurchaseAction, type CheckoutCoursePurchaseSubmitOptions, type CheckoutTicketChoice } from "@/features/tickets/CheckoutTicketPicker";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Crown, X } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
@@ -372,7 +372,7 @@ export function CheckoutPanel({
   const [ticketChoice,setTicketChoice]=useState<CheckoutTicketChoice|null>(null);
   // 「用這張票買堂數」選好時，最下方主按鈕改成購買確認（票券框內不再有第二顆確認按鈕）。
   const [coursePurchaseAction,setCoursePurchaseAction]=useState<CheckoutCoursePurchaseAction|null>(null);
-  const coursePurchaseSubmitRef=useRef<(()=>Promise<void>)|null>(null);
+  const coursePurchaseSubmitRef=useRef<((options?:CheckoutCoursePurchaseSubmitOptions)=>Promise<boolean>)|null>(null);
   const [ticketPurchaseFeedback,setTicketPurchaseFeedback]=useState("");
   const [combinedPaymentMethod,setCombinedPaymentMethod]=useState<PaymentMethod|null>(null);
   const [pendingCoursePurchase,setPendingCoursePurchase]=useState<{transactionId:string;transactionNumber:string;quantity:number;total:number;combinedTotal:number;paymentMethod:string}|null>(null);
