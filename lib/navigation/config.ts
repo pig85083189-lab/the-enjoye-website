@@ -397,18 +397,6 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     roles: ["OWNER", "MANAGER"],
   },
   {
-    id: "ticket-checkout",
-    label: "票券結帳核銷",
-    href: "/staff/ticket-checkout",
-    icon: Ticket,
-    group: "sales",
-    status: "ready",
-    badge: "NEW",
-    description: "客人用票券結帳：產品打折、課程扣堂、儲值扣金額",
-    requiredPermissions: ["checkout.create"],
-    roles: ["OWNER", "MANAGER", "RECEPTIONIST", "STAFF"],
-  },
-  {
     id: "special-activities",
     label: "外觀設計",
     href: "/staff/special-activities",

@@ -1,5 +1,6 @@
-import { TicketCheckoutClient } from "@/features/tickets/TicketCheckoutClient";
+import { redirect } from "next/navigation";
 
+// 票券核銷已搬進結帳流程，紀錄改看交易紀錄裡的「票券紀錄」。
 export default function TicketCheckoutPage() {
-  return <TicketCheckoutClient />;
+  redirect("/staff/transactions?view=tickets");
 }
