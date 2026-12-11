@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { quoteTicketRedemption } from "./ticket-redemption";
+import { quoteCourseTicketPurchase, quoteTicketRedemption } from "./ticket-redemption";
 import { ticketTemplateSets } from "./ticket-templates";
 import type { TicketDefinition } from "./ticket-definitions";
 
@@ -100,6 +100,36 @@ describe("ticket redemption", () => {
     expect(stored.activities.map((a) => a.topUpAmount)).toEqual([6600, 10000, 20000]);
     expect(stored.activities[0].prizes.map((p) => p.weight)).toEqual([60, 30, 10]);
     expect(stored.tickets).toHaveLength(9);
-    expect(ticketTemplateSets[2].tickets.every((t) => t.usageLimit === 20)).toBe(true);
+    expect(ticketTemplateSets[2].tickets.every((t) => t.usageLimit === 1)).toBe(true);
+    expect(ticketTemplateSets[2].tickets.every((t) => t.maxPurchaseQuantity === 20)).toBe(true);
+  });
+
+  it("course price ticket buys 1-20 sessions at drawn price", () => {
+    const ticket = { ...base, kind: "course" as const, name: "課程單堂 $1,240 券", payRate: null, sessionPrice: 1240, appliesTo: [], usageLimit: 1, maxPurchaseQuantity: 20 };
+    const twenty = quoteCourseTicketPurchase({ ticket, quantity: 20, today });
+    if (typeof twenty === "string") throw new Error(twenty);
+    expect(twenty.total).toBe(24800);
+    const one = quoteCourseTicketPurchase({ ticket, quantity: 1, today });
+    if (typeof one === "string") throw new Error(one);
+    expect(one.total).toBe(1240);
+    expect(quoteCourseTicketPurchase({ ticket, quantity: 21, today })).toContain("最多可以買 20 堂");
+    // 沒設定上限時預設 20
+    const fallback = quoteCourseTicketPurchase({ ticket: { ...ticket, maxPurchaseQuantity: null }, quantity: 20, today });
+    if (typeof fallback === "string") throw new Error(fallback);
+    expect(fallback.maxPurchaseQuantity).toBe(20);
+  });
+
+  it("purchased session ticket (already paid) deducts one session for $0", () => {
+    const quote = quoteTicketRedemption({
+      ticket: { ...base, kind: "course", name: "已購買課程堂數（每堂 $1,240）", payRate: null, sessionPrice: 0, appliesTo: [], usageLimit: 1 },
+      remainingUses: 1,
+      remainingBalance: null,
+      lines: [{ name: "臉部護理", unitPrice: 2070, quantity: 1 }],
+      today,
+    });
+    if (typeof quote === "string") throw new Error(quote);
+    expect(quote.payableTotal).toBe(0);
+    expect(quote.usesConsumed).toBe(1);
+    expect(quote.remainingUsesAfter).toBe(0);
   });
 });

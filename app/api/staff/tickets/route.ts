@@ -13,6 +13,7 @@ import {
 } from "@/lib/tickets/ticket-game";
 import { ticketTemplateSets } from "@/lib/tickets/ticket-templates";
 import {
+  quoteCourseTicketPurchase,
   quoteTicketRedemption,
   validateRedemptionLines,
 } from "@/lib/tickets/ticket-redemption";
@@ -159,6 +160,22 @@ function isMissingRedemptionSetup(error: { code?: string; message?: string } | n
   );
 }
 
+const purchaseSetupMessage =
+  "課程票購買堂數的 SQL 還沒執行。請先在 Finance SQL Editor 執行「課程票購買堂數-2026-12-11.sql」，執行前請不要收款、也不要扣票。";
+
+function isMissingPurchaseSetup(error: { code?: string; message?: string } | null): boolean {
+  return Boolean(
+    error &&
+      (error.code === "PGRST202" ||
+        error.code === "PGRST204" ||
+        error.code === "42883" ||
+        error.code === "42703" ||
+        /max_purchase_quantity|purchase_quantity|purchase_unit_price|ticket_course_purchase/.test(
+          error.message ?? "",
+        )),
+  );
+}
+
 const redemptionSetupMessage =
   "票券核銷表還沒建立。請先在 Finance SQL Editor 執行「票券核銷-餘額與紀錄表」SQL，再回來結帳核銷。";
 
@@ -180,6 +197,9 @@ function ticketFromRow(row: Record<string, unknown>): TicketDefinition {
     sessionPrice: (row.session_price as number | null) ?? null,
     appliesTo: Array.isArray(row.applies_to) ? (row.applies_to as string[]) : [],
     usageLimit: (row.usage_limit as number | null) ?? null,
+    maxPurchaseQuantity:
+      (row.max_purchase_quantity as number | null | undefined) ??
+      (row.kind === "course" && Number(row.session_price ?? 0) > 0 ? 20 : null),
     expiresOn: (row.expires_on as string | null) ?? null,
     stock: Number(row.stock ?? 0),
   };
@@ -290,8 +310,16 @@ export async function GET(req: Request) {
       : { data: [], error: null };
     if (tickets.error) return reply({ error: "讀取會員票券失敗" }, 503);
     const byId = new Map((tickets.data ?? []).map((row) => [row.id, ticketFromRow(row)]));
+    const purchaseProbe = await db
+      .from("ticket_definitions")
+      .select("max_purchase_quantity")
+      .eq("organization_id", auth.orgId)
+      .limit(1);
+    const coursePurchaseSetupRequired = isMissingPurchaseSetup(purchaseProbe.error);
     return reply({
       setupRequired: false,
+      coursePurchaseSetupRequired,
+      coursePurchaseSetupMessage: coursePurchaseSetupRequired ? purchaseSetupMessage : "",
       wallet: (wallet.data ?? []).map((row) => ({
         id: row.id,
         memberKey: row.member_key,
@@ -342,7 +370,7 @@ export async function POST(req: Request) {
       ? DESIGN_ROLES
       : action === "listRedemptions"
         ? [...CHECKOUT_ROLES, "ACCOUNTANT"]
-        : action === "redeem"
+        : action === "redeem" || action === "purchaseCourseSessions"
           ? CHECKOUT_ROLES
           : DESIGN_ROLES;
   const auth = await authorizedOrg(db, actionRoles);
@@ -371,6 +399,10 @@ export async function POST(req: Request) {
       session_price: ticket.sessionPrice,
       applies_to: ticket.appliesTo,
       usage_limit: ticket.usageLimit,
+      max_purchase_quantity:
+        ticket.kind === "course" && ticket.sessionPrice != null && ticket.sessionPrice > 0
+          ? (ticket.maxPurchaseQuantity ?? 20)
+          : null,
       expires_on: ticket.expiresOn,
       stock: ticket.stock,
       created_by: auth.actor,
@@ -386,10 +418,31 @@ export async function POST(req: Request) {
             .select("*")
             .maybeSingle()
         : db.from("ticket_definitions").insert(values).select("*").single();
-    const result = await query;
+    let result = await query;
+    let purchaseSetupRequired = false;
+    if (result.error && isMissingPurchaseSetup(result.error)) {
+      // 購買堂數 SQL 還沒執行：先存其他欄位，明講「最多可以買幾堂」還沒存進去。
+      purchaseSetupRequired = true;
+      const { max_purchase_quantity: _ignored, ...rest } = values;
+      const retryQuery =
+        typeof ticket.id === "string" && uuidPattern.test(ticket.id)
+          ? db
+              .from("ticket_definitions")
+              .update(rest)
+              .eq("organization_id", auth.orgId)
+              .eq("id", ticket.id)
+              .select("*")
+              .maybeSingle()
+          : db.from("ticket_definitions").insert(rest).select("*").single();
+      result = await retryQuery;
+    }
     if (result.error) return isMissingTable(result.error) ? setupReply() : reply({ error: "儲存票券失敗" }, 503);
     if (!result.data) return reply({ error: "找不到這張票，請重新讀取" }, 404);
-    return reply({ ticket: ticketFromRow(result.data) });
+    return reply({
+      ticket: ticketFromRow(result.data),
+      setupRequired: purchaseSetupRequired,
+      message: purchaseSetupRequired ? purchaseSetupMessage : "",
+    });
   }
 
   if (x.action === "deleteTicket" && typeof x.id === "string" && uuidPattern.test(x.id)) {
@@ -642,13 +695,23 @@ export async function POST(req: Request) {
       const key = `${template.kind}:${template.name}`;
       const existing = existingByKey.get(key);
       if (existing) {
-        // 重新套用範例時，同步範例的堂數／次數上限（例如課程券改一張一堂）；
-        // 只改 usage_limit，不覆寫店家改過的價格、庫存等其他欄位，
-        // 也不影響已發出票券的剩餘堂數。
-        if ((existing.usage_limit ?? null) !== template.usageLimit) {
+        // 重新套用範例時，同步範例的堂數／次數上限與「最多可以買幾堂」
+        // （例如課程券一張一堂、最多買 20 堂）；不覆寫店家改過的價格、庫存，
+        // 也不影響已發出票券的剩餘堂數。購買堂數 SQL 未執行時只同步 usage_limit。
+        const hasMaxColumn = "max_purchase_quantity" in existing;
+        const nextValues: Record<string, unknown> = {
+          usage_limit: template.usageLimit,
+          updated_at: new Date().toISOString(),
+        };
+        if (hasMaxColumn) nextValues.max_purchase_quantity = template.maxPurchaseQuantity ?? null;
+        if (
+          (existing.usage_limit ?? null) !== template.usageLimit ||
+          (hasMaxColumn &&
+            (existing.max_purchase_quantity ?? null) !== (template.maxPurchaseQuantity ?? null))
+        ) {
           const updated = await db
             .from("ticket_definitions")
-            .update({ usage_limit: template.usageLimit, updated_at: new Date().toISOString() })
+            .update(nextValues)
             .eq("organization_id", auth.orgId)
             .eq("id", existing.id);
           if (updated.error) return reply({ error: "更新範例票券失敗" }, 503);
@@ -656,7 +719,7 @@ export async function POST(req: Request) {
         }
         continue;
       }
-      const inserted = await db
+      let inserted = await db
         .from("ticket_definitions")
         .insert({
           organization_id: auth.orgId,
@@ -666,6 +729,7 @@ export async function POST(req: Request) {
           session_price: template.sessionPrice,
           applies_to: template.appliesTo,
           usage_limit: template.usageLimit,
+          max_purchase_quantity: template.maxPurchaseQuantity ?? null,
           expires_on: template.expiresOn,
           stock: template.stock,
           created_by: auth.actor,
@@ -673,6 +737,25 @@ export async function POST(req: Request) {
         })
         .select("id")
         .single();
+      if (inserted.error && isMissingPurchaseSetup(inserted.error)) {
+        inserted = await db
+          .from("ticket_definitions")
+          .insert({
+            organization_id: auth.orgId,
+            kind: template.kind,
+            name: template.name,
+            pay_rate: template.payRate,
+            session_price: template.sessionPrice,
+            applies_to: template.appliesTo,
+            usage_limit: template.usageLimit,
+            expires_on: template.expiresOn,
+            stock: template.stock,
+            created_by: auth.actor,
+            updated_at: new Date().toISOString(),
+          })
+          .select("id")
+          .single();
+      }
       if (inserted.error) return reply({ error: "建立範例票券失敗" }, 503);
       byName.set(key, inserted.data.id as string);
       createdTickets += 1;
@@ -718,7 +801,7 @@ export async function POST(req: Request) {
       createdTickets,
       updatedTickets,
       createdActivities,
-      message: `已套用「${set.title}」：新增 ${createdTickets} 張票、更新 ${updatedTickets} 張票的堂數／次數上限、${createdActivities} 個活動草稿。請檢查數字後，在活動遊戲設計區按儲存並開始活動；不會自動開始販售。已發出的票券剩餘堂數不會改變。`,
+      message: `已套用「${set.title}」：新增 ${createdTickets} 張票、更新 ${updatedTickets} 張票的堂數／次數上限與最多可以買幾堂、${createdActivities} 個活動草稿。價格與庫存沒有被覆寫。請檢查數字後，在活動遊戲設計區按儲存並開始活動；不會自動開始販售。已發出的票券剩餘堂數不會改變。課程票最多可以買 20 堂要先執行「課程票購買堂數」SQL 才會存進雲端；還沒執行時畫面先以預設 20 堂顯示。`,
     });
   }
 
@@ -898,6 +981,91 @@ export async function POST(req: Request) {
     return reply({ redemption: inserted.data, quote, ticket });
   }
 
+
+  if (x.action === "purchaseCourseSessions") {
+    const walletEntryId = typeof x.walletEntryId === "string" ? x.walletEntryId : "";
+    const purchaseCustomerId = typeof x.customerId === "string" ? x.customerId.trim() : "";
+    let memberKey = typeof x.memberKey === "string" ? x.memberKey.trim() : "";
+    const quantity = Number(x.quantity);
+    const checkoutReference =
+      typeof x.checkoutReference === "string" ? x.checkoutReference.trim() : "";
+    const paymentMethod = typeof x.paymentMethod === "string" ? x.paymentMethod : "";
+    if (!uuidPattern.test(walletEntryId) || (!memberKey && !purchaseCustomerId) || memberKey.length > 120)
+      return reply({ error: "請選會員和一張課程價格券" }, 400);
+    if (!Number.isInteger(quantity) || quantity < 1)
+      return reply({ error: "請選要買幾堂（至少 1 堂）" }, 400);
+    if (!checkoutReference || checkoutReference.length > 120)
+      return reply({ error: "請填收據編號或付款編號，避免重複購買" }, 400);
+    if (!["CASH", "CARD", "TRANSFER", "OTHER"].includes(paymentMethod))
+      return reply({ error: "請選付款方式" }, 400);
+    if (x.paymentConfirmed !== true)
+      return reply({ error: "購買前請確認客人已付款" }, 400);
+
+    const wallet = await db
+      .from("ticket_wallet_entries")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("id", walletEntryId)
+      .maybeSingle();
+    if (wallet.error || !wallet.data) return reply({ error: "找不到這張會員票券" }, 404);
+    if (purchaseCustomerId) {
+      const phone = typeof x.memberPhone === "string" ? x.memberPhone.trim() : "";
+      const name = typeof x.memberName === "string" ? x.memberName.trim() : "";
+      const { keys } = await memberKeysForCustomer(db, auth.orgId, purchaseCustomerId, { phone, name });
+      if (!memberKeyMatches(keys, wallet.data.member_key))
+        return reply({ error: "這張票不是這位會員的，不能使用。請確認結帳會員電話和發券時填的電話相同。" }, 403);
+      memberKey = wallet.data.member_key;
+    } else if (!memberKeyMatches([memberKey], wallet.data.member_key)) {
+      return reply({ error: "這張票不是這位會員的，不能使用" }, 403);
+    }
+    if (wallet.data.status !== "available" || (wallet.data.remaining_uses != null && wallet.data.remaining_uses < 1))
+      return reply({ error: "這張票目前不能使用（已用完、已退回或已到期）" }, 409);
+    const ticketRow = await db
+      .from("ticket_definitions")
+      .select("*")
+      .eq("organization_id", auth.orgId)
+      .eq("id", wallet.data.ticket_definition_id)
+      .maybeSingle();
+    if (ticketRow.error || !ticketRow.data) return reply({ error: "找不到票券內容" }, 503);
+    const ticket = ticketFromRow(ticketRow.data);
+    const quote = quoteCourseTicketPurchase({
+      ticket,
+      quantity,
+      today: new Date().toISOString().slice(0, 10),
+    });
+    if (typeof quote === "string") return reply({ error: quote }, 400);
+
+    const purchased = await db.rpc("ticket_course_purchase", {
+      p_org: auth.orgId,
+      p_wallet_entry: walletEntryId,
+      p_member_key: memberKey,
+      p_quantity: quantity,
+      p_checkout_reference: checkoutReference,
+      p_payment_method: paymentMethod,
+      p_actor: auth.actor,
+    });
+    if (purchased.error) {
+      if (isMissingPurchaseSetup(purchased.error))
+        return reply({ setupRequired: true, error: purchaseSetupMessage }, 409);
+      const msg = purchased.error.message ?? "";
+      if (msg.includes("ticket_purchase_quantity_over_max"))
+        return reply({ error: `這張票最多可以買 ${quote.maxPurchaseQuantity} 堂，請選 ${quote.maxPurchaseQuantity} 堂以內` }, 400);
+      if (msg.includes("ticket_purchase_reference_used"))
+        return reply({ error: "這個收據／付款編號已經用過了，請換一個編號，不要重複收款" }, 409);
+      if (msg.includes("ticket_purchase_ticket_unavailable"))
+        return reply({ error: "這張票剛被使用或狀態改變，本次沒有購買，請重新讀取" }, 409);
+      if (msg.includes("ticket_purchase_member_mismatch"))
+        return reply({ error: "這張票不是這位會員的，不能使用" }, 403);
+      return reply({ error: "購買失敗，沒有扣票也沒有入帳，請稍後再試" }, 503);
+    }
+    return reply({
+      purchase: purchased.data,
+      ticket,
+      quote,
+      message: `已購買 ${quote.quantity} 堂，每堂 $${quote.unitPrice.toLocaleString()}，總額 $${quote.total.toLocaleString()}。抽到的票已用完，買到的 ${quote.quantity} 堂已放入會員票券包（已購買課程堂數），之後上課一堂扣一張、不用再付。收據／付款編號 ${checkoutReference}。`,
+    });
+  }
+
   if (x.action === "returnRedemption") {
     const redemptionId = typeof x.redemptionId === "string" ? x.redemptionId : "";
     if (!uuidPattern.test(redemptionId)) return reply({ error: "請選要退回的核銷紀錄" }, 400);
@@ -917,6 +1085,30 @@ export async function POST(req: Request) {
     if (!found.data) return reply({ error: "找不到這筆核銷紀錄" }, 404);
     if (found.data.status === "returned")
       return reply({ alreadyReturned: true, message: "這筆已經退回過了，不會重複加回。" });
+    if (found.data.purchase_quantity != null) {
+      const returnedPurchase = await db.rpc("ticket_course_purchase_return", {
+        p_org: auth.orgId,
+        p_redemption: redemptionId,
+        p_actor: auth.actor,
+      });
+      if (returnedPurchase.error) {
+        if (isMissingPurchaseSetup(returnedPurchase.error))
+          return reply({ setupRequired: true, error: purchaseSetupMessage }, 409);
+        if ((returnedPurchase.error.message ?? "").includes("ticket_purchase_credited_sessions_used"))
+          return reply(
+            {
+              error:
+                "買到的堂數已經有使用過，不能整筆退回購買。抽到的票和剩下的堂數都沒有動，請人工處理退款。",
+            },
+            409,
+          );
+        return reply({ error: "退回購買失敗，請稍後再試" }, 503);
+      }
+      return reply({
+        returned: true,
+        message: "購買已退回：抽到的票已退回客人，買到的未用堂數已收回。",
+      });
+    }
     const wallet = await db
       .from("ticket_wallet_entries")
       .select("*")

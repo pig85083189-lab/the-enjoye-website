@@ -20,8 +20,15 @@ export type TicketDefinition = {
   sessionPrice: number | null;
   /** 適用課程／產品名稱（店家自選，可複選；空陣列 = 全部適用） */
   appliesTo: string[];
-  /** 使用上限：堂數或次數；null = 不限 */
+  /** 使用上限：堂數或次數；null = 不限。課程價格券預設 1（一張票一次機會） */
   usageLimit: number | null;
+  /**
+   * 課程價格券「最多可以買幾堂」（預設 20）。
+   * 這是購買數量上限，和 usageLimit（一張票用幾堂）分開：
+   * 抽到單堂 $1,240 券，可選買 1–20 堂，總額 = 1,240 × 堂數。
+   * 非課程價格券為 null。
+   */
+  maxPurchaseQuantity?: number | null;
   /** 到期日 YYYY-MM-DD；null = 無期限 */
   expiresOn: string | null;
   /** 可發行張數（庫存） */
@@ -39,7 +46,7 @@ export const ticketKindLabels: Record<TicketKind, string> = {
 export const ticketKindHints: Record<TicketKind, string> = {
   stored_value: "例：儲值 8 折券。上課用這筆儲值金付時打折，金額用完自動失效。",
   product: "例：精油 7 折券。買適用產品時整筆打折，可設定不限品項、不限數量。",
-  course: "例：課程單堂 $1,240 券。一張票用一堂、用完失效，可混不同課程（店家開放的課程）。",
+  course: "例：課程單堂 $1,240 券。結帳時選這張票、選要買幾堂（最多可以買幾堂可設定，預設 20 堂），付單堂價 × 堂數，買到的堂數之後上課再一堂一堂扣。",
 };
 
 function example(
@@ -50,6 +57,7 @@ function example(
   appliesTo: string[],
   usageLimit: number | null,
   stock: number,
+  maxPurchaseQuantity: number | null = null,
 ): TicketDefinition {
   return {
     id: `example-${kind}-${name}`,
@@ -59,6 +67,7 @@ function example(
     sessionPrice,
     appliesTo,
     usageLimit,
+    maxPurchaseQuantity,
     expiresOn: null,
     stock,
     isExample: true,
@@ -80,10 +89,10 @@ export const exampleTickets: TicketDefinition[] = [
   example("product", "精油 75 折券", 75, null, ["精油全部"], null, 30),
   example("product", "精油 7 折券", 70, null, ["精油全部"], null, 20),
   example("product", "精油 6 折券", 60, null, ["精油全部"], null, 10),
-  example("course", "課程單堂 $1,440 券", null, 1440, [], 1, 40),
-  example("course", "課程單堂 $1,340 券", null, 1340, [], 1, 30),
-  example("course", "課程單堂 $1,240 券", null, 1240, [], 1, 20),
-  example("course", "課程單堂 $1,140 券", null, 1140, [], 1, 10),
+  example("course", "課程單堂 $1,440 券", null, 1440, [], 1, 40, 20),
+  example("course", "課程單堂 $1,340 券", null, 1340, [], 1, 30, 20),
+  example("course", "課程單堂 $1,240 券", null, 1240, [], 1, 20, 20),
+  example("course", "課程單堂 $1,140 券", null, 1140, [], 1, 10, 20),
 ];
 
 export function validateTicket(ticket: TicketDefinition): string | null {
@@ -96,6 +105,13 @@ export function validateTicket(ticket: TicketDefinition): string | null {
     if (ticket.payRate == null || !Number.isInteger(ticket.payRate) || ticket.payRate < 1 || ticket.payRate > 99)
       return "折扣請填實付百分比，例如 85 代表 85 折（1 到 99）";
   }
+  if (
+    ticket.maxPurchaseQuantity != null &&
+    (!Number.isInteger(ticket.maxPurchaseQuantity) ||
+      ticket.maxPurchaseQuantity < 1 ||
+      ticket.maxPurchaseQuantity > 999)
+  )
+    return "最多可以買幾堂請填 1 到 999 的整數";
   if (ticket.usageLimit != null && (!Number.isInteger(ticket.usageLimit) || ticket.usageLimit < 1 || ticket.usageLimit > 9999))
     return "使用上限請填正整數，或選不限";
   if (!Number.isInteger(ticket.stock) || ticket.stock < 0 || ticket.stock > 100000)
@@ -124,7 +140,19 @@ export function ticketSummary(ticket: TicketDefinition): string {
         ? "一張票用一堂、用完失效"
         : `限 ${ticket.usageLimit} ${ticket.kind === "course" ? "堂" : "次"}`;
   const expiry = ticket.expiresOn ? `到期 ${ticket.expiresOn}` : "無期限";
-  return [value, scope, limit, expiry, `庫存 ${ticket.stock} 張`].filter(Boolean).join(" · ");
+  const maxBuy =
+    ticket.kind === "course" && ticket.sessionPrice != null && ticket.sessionPrice > 0
+      ? `最多可以買 ${courseMaxPurchaseQuantity(ticket)} 堂`
+      : "";
+  return [value, scope, limit, maxBuy, expiry, `庫存 ${ticket.stock} 張`]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** 課程價格券最多可以買幾堂；沒設定時預設 20 堂。 */
+export function courseMaxPurchaseQuantity(ticket: TicketDefinition): number {
+  const value = ticket.maxPurchaseQuantity;
+  return value != null && Number.isInteger(value) && value >= 1 ? value : 20;
 }
 
 /** 對應既有獎品政策的摘要（下一步串接活動獎品池時使用）。 */
