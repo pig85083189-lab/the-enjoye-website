@@ -60,24 +60,92 @@ async function authorizedOrg(db: Db, roles: string[] = DESIGN_ROLES) {
 
 /**
  * 結帳時用會員資料找票：發券時填的是會員姓名或電話（member_key），
- * 結帳選的是正式會員（customerId），所以兩邊要對起來。
- * 回傳這位會員可能的 member_key 清單（電話、姓名、會員編號）。
+ * 結帳選的會員編號可能是預約系統的 app_id、Finance 的 customers.id，
+ * 或預約來源的 customer key，三種都要能對到同一位會員。
+ * 回傳這位會員可能的 member_key 清單（電話各種格式、姓名、會員編號），
+ * resolved 表示有在 Finance 會員資料找到這個人。
  */
-async function memberKeysForCustomer(db: Db, orgId: string, customerId: string): Promise<string[] | null> {
-  if (!uuidPattern.test(customerId)) return null;
-  const found = await db
-    .from("customers")
-    .select("id,full_name,phone")
-    .eq("organization_id", orgId)
-    .eq("id", customerId)
-    .maybeSingle();
-  if (found.error || !found.data) return null;
+function phoneVariants(raw: unknown): string[] {
+  const text = String(raw ?? "").trim();
+  const digits = text.replace(/\D/g, "");
+  if (!digits) return text ? [text] : [];
+  const variants = new Set<string>([text, digits]);
+  if (digits.startsWith("886") && digits.length >= 11) {
+    variants.add("0" + digits.slice(3));
+    variants.add("+" + digits);
+  }
+  if (digits.startsWith("0") && digits.length >= 9) {
+    variants.add("886" + digits.slice(1));
+    variants.add("+886" + digits.slice(1));
+  }
+  return [...variants].filter(Boolean);
+}
+
+function canonicalPhone(raw: unknown): string {
+  const digits = String(raw ?? "").replace(/\D/g, "");
+  if (digits.startsWith("886") && digits.length >= 11) return "0" + digits.slice(3);
+  return digits;
+}
+
+/** member_key 是否屬於這位會員：編號／姓名完全相同，或電話去掉格式後相同。 */
+function memberKeyMatches(keys: string[], memberKey: string): boolean {
+  const target = String(memberKey ?? "").trim();
+  if (!target) return false;
+  if (keys.some((key) => key.trim() === target)) return true;
+  const targetPhone = canonicalPhone(target);
+  if (targetPhone.length < 8) return false;
+  return keys.some((key) => canonicalPhone(key) === targetPhone);
+}
+
+async function memberKeysForCustomer(
+  db: Db,
+  orgId: string,
+  customerId: string,
+  hints: { phone?: string; name?: string } = {},
+): Promise<{ keys: string[]; resolved: boolean }> {
   const keys = new Set<string>([customerId]);
-  const phone = String(found.data.phone ?? "").replace(/\D/g, "");
-  if (phone) keys.add(phone);
-  if (found.data.phone) keys.add(String(found.data.phone).trim());
-  if (found.data.full_name) keys.add(String(found.data.full_name).trim());
-  return [...keys].filter(Boolean);
+  for (const variant of phoneVariants(hints.phone)) keys.add(variant);
+  if (hints.name?.trim()) keys.add(hints.name.trim());
+
+  type CustomerRow = { id: string; app_id: string | null; full_name: string | null; phone: string | null };
+  const select = "id,app_id,full_name,phone";
+  let customer: CustomerRow | null = null;
+
+  // 療程結帳傳的是 app_id，商品結帳傳的可能是 Finance id，兩種都查。
+  const byAppId = await db
+    .from("customers").select(select)
+    .eq("organization_id", orgId).eq("app_id", customerId).limit(2);
+  if (!byAppId.error && byAppId.data?.length === 1) customer = byAppId.data[0] as CustomerRow;
+  if (!customer && uuidPattern.test(customerId)) {
+    const byId = await db
+      .from("customers").select(select)
+      .eq("organization_id", orgId).eq("id", customerId).limit(2);
+    if (!byId.error && byId.data?.length === 1) customer = byId.data[0] as CustomerRow;
+  }
+  if (!customer && uuidPattern.test(customerId)) {
+    // 預約來源的會員 key，透過對應表找到 Finance 會員（與套票查詢同一套對應）。
+    const link = await db
+      .from("booking_source_customer_links")
+      .select("finance_booking_customer_id")
+      .eq("organization_id", orgId)
+      .eq("source_customer_key", customerId)
+      .eq("status", "ACTIVE").limit(2);
+    if (!link.error && link.data?.length === 1) {
+      const mapped = await db
+        .from("customers").select(select)
+        .eq("organization_id", orgId)
+        .eq("id", link.data[0]!.finance_booking_customer_id).limit(2);
+      if (!mapped.error && mapped.data?.length === 1) customer = mapped.data[0] as CustomerRow;
+    }
+  }
+
+  if (customer) {
+    keys.add(customer.id);
+    if (customer.app_id) keys.add(customer.app_id);
+    for (const variant of phoneVariants(customer.phone)) keys.add(variant);
+    if (customer.full_name) keys.add(String(customer.full_name).trim());
+  }
+  return { keys: [...keys].filter(Boolean), resolved: Boolean(customer) };
 }
 
 function isMissingRedemptionSetup(error: { code?: string; message?: string } | null): boolean {
@@ -170,14 +238,17 @@ export async function GET(req: Request) {
   const params = new URL(req.url).searchParams;
   const memberKey = params.get("memberKey")?.trim() ?? "";
   const customerId = params.get("customerId")?.trim() ?? "";
+  const memberPhone = params.get("memberPhone")?.trim() ?? "";
+  const memberName = params.get("memberName")?.trim() ?? "";
   if (memberKey || customerId) {
     const auth = await authorizedOrg(db, CHECKOUT_ROLES);
     if (!auth) return reply({ error: "無操作權限" }, 403);
-    if (memberKey.length > 120) return reply({ error: "會員姓名或電話太長" }, 400);
-    const memberKeys = customerId
-      ? await memberKeysForCustomer(db, auth.orgId, customerId)
-      : [memberKey];
-    if (!memberKeys) return reply({ error: "找不到這位會員" }, 404);
+    if (memberKey.length > 120 || memberPhone.length > 40 || memberName.length > 120)
+      return reply({ error: "會員姓名或電話太長" }, 400);
+    const resolved = customerId
+      ? await memberKeysForCustomer(db, auth.orgId, customerId, { phone: memberPhone, name: memberName })
+      : { keys: [memberKey], resolved: true };
+    const memberKeys = resolved.keys;
     const wallet = await db
       .from("ticket_wallet_entries")
       .select("*")
@@ -190,6 +261,28 @@ export async function GET(req: Request) {
       return isMissingTable(wallet.error)
         ? reply({ setupRequired: true, message: redemptionSetupMessage, wallet: [] })
         : reply({ error: "讀取會員票券失敗" }, 503);
+    }
+    // 發券時電話可能填了不同格式（0980-929-616、+886…），精確比對找不到時，
+    // 再用去掉格式的電話／姓名比對一次，避免明明有票卻顯示找不到。
+    if (!wallet.data?.length) {
+      const scan = await db
+        .from("ticket_wallet_entries")
+        .select("*")
+        .eq("organization_id", auth.orgId)
+        .eq("status", "available")
+        .order("created_at", { ascending: false })
+        .limit(1000);
+      if (!scan.error && scan.data?.length) {
+        wallet.data = scan.data.filter((row) => memberKeyMatches(memberKeys, row.member_key));
+      }
+    }
+    if (!wallet.data?.length && customerId && !resolved.resolved) {
+      return reply({
+        setupRequired: false,
+        wallet: [],
+        message:
+          "這位會員的資料和發券時填的姓名／電話對不起來，所以找不到票。請確認結帳選的會員電話，和活動抽獎／發送時填的電話是同一個號碼；如果會員資料還沒留電話，先到會員資料補上電話，再回來結帳選票。",
+      });
     }
     const ticketIds = [...new Set((wallet.data ?? []).map((row) => row.ticket_definition_id))];
     const tickets = ticketIds.length
@@ -660,11 +753,16 @@ export async function POST(req: Request) {
       .maybeSingle();
     if (wallet.error || !wallet.data) return reply({ error: "找不到這張會員票券" }, 404);
     if (redeemCustomerId) {
-      const keys = await memberKeysForCustomer(db, auth.orgId, redeemCustomerId);
-      if (!keys || !keys.includes(wallet.data.member_key))
-        return reply({ error: "這張票不是這位會員的，不能使用" }, 403);
+      const redeemPhone = typeof x.memberPhone === "string" ? x.memberPhone.trim() : "";
+      const redeemName = typeof x.memberName === "string" ? x.memberName.trim() : "";
+      const { keys } = await memberKeysForCustomer(db, auth.orgId, redeemCustomerId, {
+        phone: redeemPhone,
+        name: redeemName,
+      });
+      if (!memberKeyMatches(keys, wallet.data.member_key))
+        return reply({ error: "這張票不是這位會員的，不能使用。請確認結帳會員電話和發券時填的電話相同。" }, 403);
       memberKey = wallet.data.member_key;
-    } else if (wallet.data.member_key !== memberKey) {
+    } else if (!memberKeyMatches([memberKey], wallet.data.member_key)) {
       return reply({ error: "這張票不是這位會員的，不能使用" }, 403);
     }
     if (wallet.data.status !== "available")

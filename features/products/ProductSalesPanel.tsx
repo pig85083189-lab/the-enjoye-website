@@ -444,6 +444,7 @@ export function ProductSalesPanel({
                 </div>
                 {!paidChoice && lines.length > 0 && <CheckoutTicketPicker
                   customerId={member.id}
+                  memberName={member.name}
                   kinds={["product"]}
                   lines={lines.filter(line=>line.product).map(line=>({name:line.product!.name,unitPrice:line.product!.priceMinor,quantity:line.quantity}))}
                   disabled={busy || Boolean(pending)}
