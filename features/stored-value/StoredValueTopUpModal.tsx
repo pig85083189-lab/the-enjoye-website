@@ -333,7 +333,7 @@ export function StoredValueTopUpModal({
                 </button>
               ))}
             </div>
-          </section>}
+          </section>
 
           {selected && <section className="mt-4 grid grid-cols-2 gap-3 rounded-2xl border border-[#eaded1] bg-[#faf5ee] p-3">
             <div>
