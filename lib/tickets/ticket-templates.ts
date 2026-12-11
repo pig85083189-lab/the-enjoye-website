@@ -116,14 +116,14 @@ export const ticketTemplateSets: TicketTemplateSet[] = [
     id: "course",
     title: "課程福袋範例",
     description:
-      "買福袋 500 抽獎，抽課程單堂固定價 1,440／1,340／1,240／1,140，限 20 堂，可混店家開放的課程。數字可改。",
+      "買福袋 500 抽獎，抽課程單堂固定價 1,440／1,340／1,240／1,140，一張票用一堂、用完失效，可混店家開放的課程。數字可改。",
     tickets: [1440, 1340, 1240, 1140].map((price, index) => ({
       kind: "course" as const,
       name: `課程單堂 $${price.toLocaleString()} 券`,
       payRate: null,
       sessionPrice: price,
       appliesTo: [],
-      usageLimit: 20,
+      usageLimit: 1,
       expiresOn: null,
       stock: [40, 30, 20, 10][index],
     })),

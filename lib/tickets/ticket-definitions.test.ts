@@ -16,7 +16,7 @@ describe("ticket definitions", () => {
   it("summarises a course fixed-price ticket in plain language", () => {
     const course = exampleTickets.find((t) => t.sessionPrice === 1240)!;
     expect(ticketSummary(course)).toContain("單堂 $1,240");
-    expect(ticketSummary(course)).toContain("限 20 堂");
+    expect(ticketSummary(course)).toContain("一張票用一堂、用完失效");
     expect(ticketAwardPolicyHint(course)).toContain("fixed_price");
   });
 

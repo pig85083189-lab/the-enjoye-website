@@ -39,7 +39,7 @@ export const ticketKindLabels: Record<TicketKind, string> = {
 export const ticketKindHints: Record<TicketKind, string> = {
   stored_value: "例：儲值 8 折券。上課用這筆儲值金付時打折，金額用完自動失效。",
   product: "例：精油 7 折券。買適用產品時整筆打折，可設定不限品項、不限數量。",
-  course: "例：課程單堂 $1,240 券。限買堂數內，可混不同課程（店家開放的課程）。",
+  course: "例：課程單堂 $1,240 券。一張票用一堂、用完失效，可混不同課程（店家開放的課程）。",
 };
 
 function example(
@@ -80,10 +80,10 @@ export const exampleTickets: TicketDefinition[] = [
   example("product", "精油 75 折券", 75, null, ["精油全部"], null, 30),
   example("product", "精油 7 折券", 70, null, ["精油全部"], null, 20),
   example("product", "精油 6 折券", 60, null, ["精油全部"], null, 10),
-  example("course", "課程單堂 $1,440 券", null, 1440, [], 20, 40),
-  example("course", "課程單堂 $1,340 券", null, 1340, [], 20, 30),
-  example("course", "課程單堂 $1,240 券", null, 1240, [], 20, 20),
-  example("course", "課程單堂 $1,140 券", null, 1140, [], 20, 10),
+  example("course", "課程單堂 $1,440 券", null, 1440, [], 1, 40),
+  example("course", "課程單堂 $1,340 券", null, 1340, [], 1, 30),
+  example("course", "課程單堂 $1,240 券", null, 1240, [], 1, 20),
+  example("course", "課程單堂 $1,140 券", null, 1140, [], 1, 10),
 ];
 
 export function validateTicket(ticket: TicketDefinition): string | null {
@@ -120,7 +120,9 @@ export function ticketSummary(ticket: TicketDefinition): string {
       ? ticket.kind === "stored_value"
         ? "金額用完失效"
         : "不限次數／數量"
-      : `限 ${ticket.usageLimit} ${ticket.kind === "course" ? "堂" : "次"}`;
+      : ticket.kind === "course" && ticket.usageLimit === 1
+        ? "一張票用一堂、用完失效"
+        : `限 ${ticket.usageLimit} ${ticket.kind === "course" ? "堂" : "次"}`;
   const expiry = ticket.expiresOn ? `到期 ${ticket.expiresOn}` : "無期限";
   return [value, scope, limit, expiry, `庫存 ${ticket.stock} 張`].filter(Boolean).join(" · ");
 }
