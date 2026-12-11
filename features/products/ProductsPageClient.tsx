@@ -135,6 +135,12 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
     [query, rows, statusFilter],
   );
 
+  // Current-location stock per product, from the inventory ledger (SUM of movements).
+  const stockByProductId = useMemo(
+    () => Object.fromEntries(rows.map(row => [row.productId, row.currentLocationStock])),
+    [rows],
+  );
+
   const summary = useMemo(() => countProductSummary(rows), [rows]);
 
   const selectedStillVisible = !shouldResetProductSelection({
@@ -244,7 +250,7 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
     if (!currentCatalog) return <p role={catalogError ? "alert" : "status"}>{catalogError || "正在載入商品交易管理…"}</p>;
     return <ProductSalesPanel historyOnly
       key={organization.id + ":" + locationId} organizationId={organization.id} locationId={locationId}
-      products={products} canRefund={catalogManager} onStockChanged={() => setReload(value => value + 1)}
+      products={products} canRefund={catalogManager} onStockChanged={() => setReload(value => value + 1)} stockByProductId={stockByProductId}
     />;
   }
 
@@ -271,7 +277,7 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
         </header>
         <ProductSalesPanel defaultOpen
           key={organization.id + ":" + locationId} organizationId={organization.id} locationId={locationId}
-          products={products} canRefund={catalogManager} onStockChanged={() => setReload(value => value + 1)}
+          products={products} canRefund={catalogManager} onStockChanged={() => setReload(value => value + 1)} stockByProductId={stockByProductId}
         />
       </div>
     );
