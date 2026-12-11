@@ -1,0 +1,104 @@
+"use client";
+
+import { useEffect, useState, type FormEvent } from "react";
+import { useOrganization } from "@/lib/tenant/OrganizationContext";
+import { formatTwd } from "@/lib/commerce/money";
+
+type Receipt = {
+  id: string;
+  transaction_number: string;
+  completed_at: string;
+  status: string;
+  total_minor: number;
+  member: { full_name: string | null } | null;
+  lines?: { name_snapshot: string; quantity: number; line_total_minor: number }[];
+  payments?: { method: string; amount_minor: number }[];
+};
+type Result = { receipts: Receipt[]; more: boolean; locations: { id: string; app_id: string | null; name: string }[] };
+const tenderLabels: Record<string, string> = {CASH:"現金", CARD:"信用卡", TRANSFER:"轉帳", STORED_VALUE:"儲值金扣款", OTHER:"其他"};
+const inputClass = "min-w-0 rounded border border-border bg-surface p-2";
+
+export function ReceiptSearch() {
+  const { organization, membership } = useOrganization();
+  return <ScopedReceiptSearch key={organization.id + ":" + (membership?.locationIds ?? []).join(",")} organizationId={organization.id} />;
+}
+
+function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
+  const [query, setQuery] = useState("source=booking&page=1");
+  const [detail, setDetail] = useState("");
+  const [view, setView] = useState<{ key: string; result?: Result; error?: string }>();
+  const [locations, setLocations] = useState<Result["locations"]>([]);
+  const key = query + "&detail=" + detail;
+  const current = view?.key === key ? view : undefined;
+  const params = new URLSearchParams(query);
+  const page = Number(params.get("page"));
+  useEffect(() => {
+    const controller = new AbortController();
+    const screen = new URLSearchParams(query);
+    screen.set("organizationId", organizationId);
+    screen.set("view", "receipts");
+    if (detail) screen.set("detail", detail);
+    fetch("/api/staff/transactions?" + screen, { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error(response.status === 403 ? "沒有查閱收據的權限。" : "收據讀取失敗，請重新搜尋。");
+        return await response.json() as Result;
+      }).then(result => {
+        if (controller.signal.aborted) return;
+        setView({ key, result });
+        setLocations(result.locations);
+      }).catch(error => {
+        if (!controller.signal.aborted) setView({ key, error: error.message });
+      });
+    return () => controller.abort();
+  }, [organizationId, query, detail, key]);
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const next = new URLSearchParams();
+    for (const [name, value] of new FormData(event.currentTarget)) {
+      if (typeof value === "string" && value) next.set(name, value);
+    }
+    next.set("page", "1");
+    setDetail("");
+    setQuery(next.toString());
+  }
+  function go(nextPage: number) {
+    const next = new URLSearchParams(query);
+    next.set("page", String(nextPage));
+    setDetail("");
+    setQuery(next.toString());
+  }
+
+  return <section className="min-w-0 space-y-3 rounded-xl border border-border bg-surface p-4" aria-label="正式收據搜尋">
+    <h2 className="font-semibold">正式收據搜尋</h2>
+    <form onSubmit={submit} className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      <label className="grid min-w-0 gap-1">資料來源<select className={inputClass} name="source" defaultValue="booking"><option value="booking">Booking</option><option value="finance">Finance</option></select></label>
+      <label className="grid min-w-0 gap-1">會員姓名或電話<input className={inputClass} name="member" maxLength={60} /></label>
+      <label className="grid min-w-0 gap-1">收據編號<input className={inputClass} name="receipt" maxLength={80} /></label>
+      <label className="grid min-w-0 gap-1">門市<select className={inputClass} name="location"><option value="">授權門市</option>{locations.filter(l=>l.app_id).map(l=><option key={l.id} value={l.app_id!}>{l.name}</option>)}</select></label>
+      <label className="grid min-w-0 gap-1">起始日<input className={inputClass} name="from" type="date" /></label>
+      <label className="grid min-w-0 gap-1">結束日<input className={inputClass} name="to" type="date" /></label>
+      <label className="grid min-w-0 gap-1">付款方式<select className={inputClass} name="method"><option value="">全部</option>{Object.entries(tenderLabels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+      <label className="grid min-w-0 gap-1">分類<select className={inputClass} name="type"><option value="">全部</option><option value="SERVICE">課程</option><option value="PRODUCT">商品</option><option value="PACKAGE_PURCHASE">套票</option><option value="STORED_VALUE_TOP_UP">儲值</option><option value="CUSTOM">其他</option></select></label>
+      <label className="grid min-w-0 gap-1">狀態<select className={inputClass} name="status"><option value="">全部</option><option value="COMPLETED">已完成</option><option value="VOIDED">已作廢</option></select></label>
+      <button className={inputClass} type="submit">搜尋收據</button>
+    </form>
+    {!current && <p role="status">載入收據…</p>}
+    {current?.error && <p role="alert">{current.error}</p>}
+    {current?.result?.receipts.length === 0 && <p>{detail ? "無法查閱此收據。" : "沒有符合條件的收據。"}</p>}
+    {current?.result?.receipts.map(row => <article key={row.id} className="min-w-0 break-words rounded border border-border p-3">
+      <p>{row.member?.full_name || "會員"} · {new Date(row.completed_at).toLocaleDateString("zh-TW", {timeZone:"Asia/Taipei"})}</p>
+      <p>{row.status === "VOIDED" ? "已作廢" : row.status === "COMPLETED" ? "已完成" : row.status} · {formatTwd(row.total_minor)}</p>
+      {!detail ? <button type="button" className="underline" onClick={()=>setDetail(row.id)}>查看明細</button> : <>
+        <p>收據編號 {row.transaction_number}</p>
+        {row.lines?.map((line,i)=><p key={i}>{line.name_snapshot} × {line.quantity} · {formatTwd(line.line_total_minor)}</p>)}
+        {row.payments?.map((payment,i)=><p key={i}>{tenderLabels[payment.method] ?? payment.method} · {formatTwd(payment.amount_minor)}</p>)}
+      </>}
+    </article>)}
+    {detail ? <button type="button" className={inputClass} onClick={()=>setDetail("")}>返回收據清單</button> :
+      <nav className="flex flex-wrap gap-2" aria-label="收據分頁">
+        {page > 1 && <button type="button" className={inputClass} onClick={()=>go(page-1)}>上一頁</button>}
+        {current?.result?.more && <button type="button" className={inputClass} onClick={()=>go(page+1)}>下一頁</button>}
+      </nav>}
+  </section>;
+}
