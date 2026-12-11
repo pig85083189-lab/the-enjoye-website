@@ -7,10 +7,11 @@
  *   有次數上限的券一次結帳扣 1 次。
  * - 課程券：固定單堂價或折扣，只算適用課程；買幾堂扣幾堂，
  *   不能超過剩餘堂數，可混不同適用課程。不適用課程原價。
- * - 儲值折扣券：折扣只用在課程，而且只到這筆儲值金額用完為止。
- *   例：儲值 6,600 抽到 85 折，上 1,800 的課付 1,530，
- *   這張券的可用金額從 6,600 變 4,800；金額變 0 就失效，無期限。
- *   課程金額超過可用金額時，超過的部分原價。
+ * - 儲值折扣券：比照舊活動儲值批次，折扣只用在課程，
+ *   折後金額直接扣這張票綁定的本金餘額（不扣一般儲值金）。
+ *   例：儲值 6,600 抽到 82 折，上 1,800 的課扣 1,476，
+ *   餘額從 6,600 變 5,124；餘額扣到 0 票失效，無期限。
+ *   餘額不足付折後金額時不能用（不混合付款，與舊批次相同）。
  */
 import type { TicketDefinition } from "./ticket-definitions";
 
@@ -85,18 +86,17 @@ export function quoteTicketRedemption(input: {
     if (input.remainingBalance == null)
       return "這張儲值券還沒有綁定儲值金額，請先執行票券核銷 SQL 後重新發券，或改用新發的券";
     if (input.remainingBalance <= 0) return "這張儲值券的金額已經用完";
-    let balanceLeft = input.remainingBalance;
-    let balanceConsumed = 0;
+    if (priced.some((line) => !line.applicable))
+      return "儲值票只適用課程，先移除其他品項";
     const resultLines = priced.map((line) => {
       const amount = line.unitPrice * line.quantity;
-      if (!line.applicable || balanceLeft <= 0) return { ...line, payable: amount };
-      const covered = Math.min(amount, balanceLeft);
-      balanceLeft -= covered;
-      balanceConsumed += covered;
-      const payable = Math.round((covered * ticket.payRate!) / 100) + (amount - covered);
-      return { ...line, payable };
+      return { ...line, payable: Math.round((amount * ticket.payRate!) / 100) };
     });
     const payableTotal = resultLines.reduce((sum, line) => sum + line.payable, 0);
+    if (payableTotal > input.remainingBalance)
+      return `儲值票餘額不足，差 $${(payableTotal - input.remainingBalance).toLocaleString()}`;
+    const balanceConsumed = payableTotal;
+    const balanceLeft = input.remainingBalance - balanceConsumed;
     return {
       originalTotal,
       discountTotal: originalTotal - payableTotal,

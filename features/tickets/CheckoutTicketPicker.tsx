@@ -560,7 +560,10 @@ export function CheckoutTicketPicker({
               {formatTwd(selectedQuote.discountTotal)} · 應收{" "}
               {formatTwd(selectedQuote.payableTotal)}
               {selectedQuote.usesConsumed > 0
-                ? ` · 本次扣 ${selectedQuote.usesConsumed} ${selected.entry.ticket.kind === "course" ? "堂" : "次"}，剩 ${selectedQuote.remainingUsesAfter ?? 0}${selectedQuote.remainingUsesAfter === 0 ? "" : ""}`
+                ? ` · 本次扣 ${selectedQuote.usesConsumed} ${selected.entry.ticket.kind === "course" ? "堂" : "次"}，剩 ${selectedQuote.remainingUsesAfter ?? 0}`
+                : ""}
+              {selected.entry.ticket.kind === "stored_value"
+                ? ` · 扣儲值票 ${formatTwd(selectedQuote.balanceConsumed)}，剩 ${formatTwd(selectedQuote.remainingBalanceAfter ?? 0)}`
                 : ""}
               
             </p>

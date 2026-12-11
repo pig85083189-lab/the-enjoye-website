@@ -16,6 +16,23 @@ type Redemption = {
   purchase_quantity?: number | null;
   purchase_unit_price?: number | null;
   purchase_payment_method?: string | null;
+  balance_after?: number | null;
+  status: string;
+  created_at: string;
+  returned_at?: string | null;
+};
+
+type StoredPurchase = {
+  id: string;
+  member_key: string;
+  ticket_name: string;
+  pay_rate: number;
+  top_up_amount: number;
+  bag_price: number;
+  total_amount: number;
+  payment_method: string;
+  payment_reference: string;
+  remaining_balance: number | null;
   status: string;
   created_at: string;
   returned_at?: string | null;
@@ -40,6 +57,8 @@ async function post(body: object) {
 
 export function TicketRecords() {
   const [redemptions, setRedemptions] = useState<Redemption[]>([]);
+  const [purchases, setPurchases] = useState<StoredPurchase[]>([]);
+  const [returnPurchaseId, setReturnPurchaseId] = useState("");
   const [message, setMessage] = useState("正在讀取票券紀錄…");
   const [busy, setBusy] = useState(false);
   const [returnConfirmId, setReturnConfirmId] = useState("");
@@ -48,15 +67,32 @@ export function TicketRecords() {
     try {
       const data = await post({ action: "listRedemptions" });
       setRedemptions(data.redemptions ?? []);
+      setPurchases(data.purchases ?? []);
       setMessage(
         data.setupRequired
           ? data.message
-          : data.redemptions?.length
-            ? ""
-            : "還沒有票券使用紀錄。客人結帳時選票，紀錄會出現在這裡。",
+          : data.storedSetupRequired
+            ? data.storedSetupMessage
+            : data.redemptions?.length || data.purchases?.length
+              ? ""
+              : "還沒有票券紀錄。",
       );
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "讀取票券紀錄失敗，請重新整理");
+    }
+  }
+
+  async function returnPurchase(id: string) {
+    setBusy(true);
+    try {
+      const data = await post({ action: "returnStoredValuePurchase", purchaseId: id, confirmed: true });
+      setMessage(data.message ?? "已退回購買，儲值票已收回。");
+      setReturnPurchaseId("");
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "退回失敗");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -83,13 +119,50 @@ export function TicketRecords() {
     <section className="rounded-2xl border border-stone-200 bg-white p-5">
       <h2 className="text-lg font-bold text-stone-900">票券紀錄</h2>
       <p className="mt-1 text-sm text-stone-500">
-        客人結帳時使用的票券會記錄在這裡。課程票買堂數也會記錄買幾堂、每堂多少、總額與收據編號。
-        這筆結帳退款或作廢時，按「退回票券」；買堂數的退回會把抽到的票退回、買到的未用堂數收回
-        （已用過堂數不能整筆退回）。
-        退回票券只有 OWNER／MANAGER 可以操作。
+        儲值票購買、抽中折扣、剩餘與每次扣款都在這裡。退回只有 OWNER／MANAGER；已使用過不能整筆退回，請人工退款。
       </p>
       {message ? (
         <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">{message}</p>
+      ) : null}
+      {purchases.length ? (
+        <ul className="mt-4 grid gap-2 text-sm">
+          {purchases.map((row) => (
+            <li key={row.id} className="rounded-xl border border-stone-200 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-stone-900">{row.member_key}</span>
+                <span className="font-bold text-pink-700">🎟 {row.ticket_name}</span>
+                <span className="rounded-full bg-stone-100 px-2 py-0.5 text-xs">
+                  {row.status === "returned" ? "已退回" : "儲值票購買"}
+                </span>
+              </div>
+              <p className="mt-1 text-stone-600">
+                儲值 ${row.top_up_amount.toLocaleString()} + 福袋 ${row.bag_price.toLocaleString()} = $
+                {row.total_amount.toLocaleString()} · 抽中 {row.pay_rate % 10 === 0 ? row.pay_rate / 10 : row.pay_rate} 折
+                {row.remaining_balance != null ? ` · 剩 $${row.remaining_balance.toLocaleString()}` : ""}
+                {" "}· {({ CASH: "現金", CREDIT_CARD: "刷卡", BANK_TRANSFER: "轉帳", OTHER: "其他" } as Record<string, string>)[row.payment_method] ?? row.payment_method}
+              </p>
+              <p className="mt-0.5 text-xs text-stone-500">
+                {new Date(row.created_at).toLocaleString("zh-TW")}
+                {row.returned_at ? ` · 退回 ${new Date(row.returned_at).toLocaleString("zh-TW")}` : ""}
+              </p>
+              {row.status === "active" ? (
+                returnPurchaseId === row.id ? (
+                  <p className="mt-2">
+                    確定已退款？未使用才可退回。
+                    <button type="button" disabled={busy} className="ml-2 font-bold text-pink-700 underline disabled:opacity-50" onClick={() => void returnPurchase(row.id)}>
+                      確定退回購買
+                    </button>
+                    <button type="button" className="ml-2 underline" onClick={() => setReturnPurchaseId("")}>取消</button>
+                  </p>
+                ) : (
+                  <button type="button" className="mt-2 font-bold text-pink-700 underline" onClick={() => setReturnPurchaseId(row.id)}>
+                    退回購買
+                  </button>
+                )
+              ) : null}
+            </li>
+          ))}
+        </ul>
       ) : null}
       {redemptions.length ? (
         <ul className="mt-4 grid gap-2 text-sm">
@@ -127,7 +200,7 @@ export function TicketRecords() {
                     {row.payable_total.toLocaleString()}
                     {row.uses_consumed ? ` · 扣 ${row.uses_consumed} 堂／次` : ""}
                     {row.balance_consumed
-                      ? ` · 扣儲值金額 $${row.balance_consumed.toLocaleString()}`
+                      ? ` · 扣儲值票 $${row.balance_consumed.toLocaleString()}${row.balance_after != null ? `，剩 $${row.balance_after.toLocaleString()}` : ""}`
                       : ""}
                   </>
                 )}

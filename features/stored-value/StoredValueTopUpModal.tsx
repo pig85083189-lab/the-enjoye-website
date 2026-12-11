@@ -18,6 +18,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { Customer } from "@/types";
 import { TopUpBagOperations } from "./TopUpBagOperations";
+import { StoredValueTicketPurchase } from "./StoredValueTicketPurchase";
 
 interface StoredValueTopUpModalProps {
   open: boolean;
@@ -38,7 +39,7 @@ export function StoredValueTopUpModal({
   initialCustomerId = null,
   onClose,
 }: StoredValueTopUpModalProps) {
-  const [mode, setMode] = useState<"general" | "activity">("general");
+  const [mode, setMode] = useState<"general" | "activity" | "ticket">("general");
   const [query, setQuery] = useState("");
   const [customerId, setCustomerId] = useState<string | null>(initialCustomerId);
   const [amountRaw, setAmountRaw] = useState("");
@@ -287,14 +288,14 @@ export function StoredValueTopUpModal({
             )}
           </section>
 
-          <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-[#f3eae1] p-1" role="group" aria-label="儲值類型">
-            {(["general", "activity"] as const).map(tab => (
+          <div className="mt-4 grid grid-cols-3 gap-1 rounded-xl bg-[#f3eae1] p-1" role="group" aria-label="儲值類型">
+            {(["general", "activity", "ticket"] as const).map(tab => (
               <button key={tab} type="button" aria-pressed={mode === tab}
                 disabled={submitting || Boolean(effectKey) || (tab === "general" && bagHold)}
                 className={cn("min-h-11 rounded-lg px-2 text-sm font-semibold disabled:opacity-50",
                   tab === mode ? "bg-white text-[#81152F]" : "text-[#6b5248]")}
                 onClick={() => { if (tab !== mode) setAmountRaw(""); setMode(tab); setReceived(false); setError(""); }}>
-                {tab === "general" ? "一般儲值" : "活動儲值"}
+                {tab === "general" ? "一般儲值" : tab === "activity" ? "活動儲值" : "儲值票"}
               </button>
             ))}
           </div>
@@ -302,7 +303,7 @@ export function StoredValueTopUpModal({
             此會員有活動儲值待核對，請切換至活動儲值續辦。
           </p>}
 
-          {!(mode === "activity" && bagHold) && <section className="mt-4">
+          {mode !== "ticket" && !(mode === "activity" && bagHold) && <section className="mt-4">
             <label className="mt-2 block text-[12px] text-secondary-text">
               {mode === "general" ? "本次儲值" : "本次儲值金額"}
               <div className="relative mt-1">
@@ -322,7 +323,7 @@ export function StoredValueTopUpModal({
             </label>
           </section>}
 
-          {(mode === "general" || activityCollecting) && <section className="mt-4">
+          {(mode === "general" || mode === "ticket" || activityCollecting) && <section className="mt-4">
             <p className="text-[13px] font-semibold text-text">付款方式</p>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {EXTERNAL_PAYMENT_METHODS.map((item) => (
@@ -367,6 +368,16 @@ export function StoredValueTopUpModal({
             method={method} planned={amountMinor} visible={mode === "activity"}
             onPreset={amount => { setAmountRaw(String(amount)); setReceived(false); }}
             onHoldChange={setBagHold} onCollectingChange={setActivityCollecting} onDone={onClose} />}
+
+          {selected && mode === "ticket" && !effectKey && !submitting && (
+            <StoredValueTicketPurchase
+              key={organizationId + ":" + selected.id}
+              memberKey={selected.phone || selected.id}
+              method={method}
+              disabled={bagHold}
+              onDone={onClose}
+            />
+          )}
 
           {error ? (
             <p className="mt-3 text-sm text-[#B07A4A]" role="alert">
