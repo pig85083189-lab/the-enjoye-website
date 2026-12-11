@@ -22,6 +22,21 @@ export type CheckoutTicketChoice = {
   quote: RedemptionQuote;
 };
 
+/**
+ * 「用這張票買堂數」選好時，通知結帳面板把最下方主按鈕換成購買確認。
+ * 票券框內不再放第二顆確認按鈕，避免兩個金額、兩顆按鈕讓人按錯。
+ */
+export type CheckoutCoursePurchaseAction = {
+  quantity: number;
+  total: number;
+  unitPrice: number;
+  /** 購買堂數需要的設定還沒完成（例如 SQL 未執行）：下方按鈕必須停用，不收款、不扣票。 */
+  setupRequired: boolean;
+  purchasing: boolean;
+  /** 試算有效才可以按下方按鈕購買。 */
+  valid: boolean;
+};
+
 type WalletEntry = {
   id: string;
   memberKey: string;
@@ -40,6 +55,9 @@ export function CheckoutTicketPicker({
   disabled = false,
   blockedReason = "",
   onChange,
+  onCoursePurchaseChange,
+  coursePurchaseSubmitRef,
+  onPurchaseFeedback,
 }: {
   customerId: string;
   /** 結帳畫面已知的會員電話／姓名，幫後端把發券時填的電話對到這位會員。 */
@@ -53,6 +71,12 @@ export function CheckoutTicketPicker({
   /** 有其他優惠已選時傳入原因，票券不能同時用（一筆結帳一個優惠來源）。 */
   blockedReason?: string;
   onChange: (choice: CheckoutTicketChoice | null) => void;
+  /** 買堂數模式的狀態（null = 不是買堂數模式，下方按鈕維持一般療程結帳）。 */
+  onCoursePurchaseChange?: (action: CheckoutCoursePurchaseAction | null) => void;
+  /** 結帳面板最下方按鈕按下時，呼叫這裡登記的購買函式。 */
+  coursePurchaseSubmitRef?: { current: (() => Promise<void>) | null };
+  /** 購買結果／錯誤訊息，同步顯示在結帳面板下方按鈕附近，不用捲到遠處找。 */
+  onPurchaseFeedback?: (message: string) => void;
 }) {
   const [wallet, setWallet] = useState<WalletEntry[] | null>(null);
   const [message, setMessage] = useState("");
@@ -68,6 +92,10 @@ export function CheckoutTicketPicker({
   const [purchaseMessage, setPurchaseMessage] = useState("");
   const kindsKey = kinds.join(",");
   const linesKey = JSON.stringify(lines);
+
+  useEffect(() => {
+    setPurchaseMessage("");
+  }, [customerId]);
 
   useEffect(() => {
     setSelectedId("");
@@ -232,6 +260,58 @@ export function CheckoutTicketPicker({
     }
   }
 
+  const purchaseAction: CheckoutCoursePurchaseAction | null =
+    isCoursePriceTicket && courseMode === "buy" && !blockedReason
+      ? {
+          quantity:
+            purchaseQuote && typeof purchaseQuote !== "string"
+              ? purchaseQuote.quantity
+              : purchaseQuantity,
+          total:
+            purchaseQuote && typeof purchaseQuote !== "string" ? purchaseQuote.total : 0,
+          unitPrice:
+            purchaseQuote && typeof purchaseQuote !== "string"
+              ? purchaseQuote.unitPrice
+              : (selectedTicket?.sessionPrice ?? 0),
+          setupRequired: purchaseSetupRequired,
+          purchasing,
+          valid: Boolean(purchaseQuote && typeof purchaseQuote !== "string"),
+        }
+      : null;
+  const purchaseActionKey = purchaseAction
+    ? [
+        purchaseAction.quantity,
+        purchaseAction.total,
+        purchaseAction.unitPrice,
+        purchaseAction.setupRequired,
+        purchaseAction.purchasing,
+        purchaseAction.valid,
+      ].join(":")
+    : "";
+
+  // 每次 render 都登記最新購買函式，讓最下方按鈕用到最新堂數與付款方式。
+  useEffect(() => {
+    if (coursePurchaseSubmitRef)
+      coursePurchaseSubmitRef.current = () => purchaseCourseSessions();
+  });
+  useEffect(
+    () => () => {
+      if (coursePurchaseSubmitRef) coursePurchaseSubmitRef.current = null;
+      onCoursePurchaseChange?.(null);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  useEffect(() => {
+    onCoursePurchaseChange?.(purchaseAction);
+    // 只在買堂數狀態真的改變時通知父層，避免重複 render。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [purchaseActionKey]);
+  useEffect(() => {
+    onPurchaseFeedback?.(purchaseMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [purchaseMessage]);
+
   // 購物車／明細改變時，重新通知父層最新試算；不適用就自動取消選票。
   useEffect(() => {
     if (!selectedId) return;
@@ -330,7 +410,7 @@ export function CheckoutTicketPicker({
                 <button
                   type="button"
                   disabled={disabled || purchasing}
-                  onClick={() => setCourseMode("buy")}
+                  onClick={() => { setPurchaseMessage(""); setCourseMode("buy"); }}
                   className={
                     courseMode === "buy"
                       ? "rounded-full bg-[#74243a] px-3 py-1.5 text-sm font-bold text-white"
@@ -342,7 +422,7 @@ export function CheckoutTicketPicker({
                 <button
                   type="button"
                   disabled={disabled || purchasing}
-                  onClick={() => setCourseMode("today")}
+                  onClick={() => { setPurchaseMessage(""); setCourseMode("today"); }}
                   className={
                     courseMode === "today"
                       ? "rounded-full bg-[#74243a] px-3 py-1.5 text-sm font-bold text-white"
@@ -358,7 +438,9 @@ export function CheckoutTicketPicker({
                     抽到的單堂價 {formatTwd(selected.entry.ticket.sessionPrice ?? 0)}，
                     最多可以買 {maxBuy} 堂。選要買幾堂，總額 = 單堂價 × 堂數；
                     付款後抽到的票用完，買到的堂數放入會員票券包，之後上課一堂扣一張、不用再付。
-                    這筆購買不會折抵今天的療程結帳。
+                    這筆購買不會折抵今天的療程結帳，也不會同時收今天療程的費用。
+                    選好堂數與付款方式後，請按結帳面板最下方的按鈕確認收款購買；
+                    今天的療程請在購買完成後另外結帳。
                   </p>
                   {purchaseSetupRequired ? (
                     <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
@@ -446,30 +528,20 @@ export function CheckoutTicketPicker({
                         ? `${purchaseQuote.quantity} 堂 × ${formatTwd(purchaseQuote.unitPrice)} = 總額 ${formatTwd(purchaseQuote.total)}`
                         : ""}
                   </p>
-                  <button
-                    type="button"
-                    disabled={
-                      disabled ||
-                      purchasing ||
-                      purchaseSetupRequired ||
-                      typeof purchaseQuote === "string" ||
-                      !purchaseQuote
-                    }
-                    onClick={() => void purchaseCourseSessions()}
-                    className="min-h-11 w-full rounded-lg bg-[#74243a] px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"
-                  >
+                  <p role="status" className="rounded-lg bg-[#faf5ed] px-3 py-2 text-sm font-medium">
                     {purchasing
-                      ? "正在購買堂數…"
+                      ? "正在購買堂數，請稍等，不要重複按…"
                       : purchaseSetupRequired
-                        ? "SQL 還沒執行，先不要收款"
+                        ? "設定還沒完成，最下方按鈕已停用。請先完成上方說明，執行前不要收款、也不要扣票。"
                         : purchaseQuote && typeof purchaseQuote !== "string"
-                          ? `確認已收款，購買 ${purchaseQuote.quantity} 堂 ${formatTwd(purchaseQuote.total)}`
-                          : "確認已收款，購買堂數"}
-                  </button>
+                          ? `確認無誤後，請按最下方「確認收款，購買 ${purchaseQuote.quantity} 堂 ${formatTwd(purchaseQuote.total)}」完成購買。這裡不會另外再收一次。`
+                          : "請先選要買幾堂，再按最下方按鈕確認收款購買。"}
+                  </p>
                 </>
               ) : (
                 <p className="text-sm">
-                  今天這堂用抽到的單堂價付，結帳完成後這張票用完，不會另外買堂數。
+                  今天這堂用抽到的單堂價付，請按最下方按鈕確認收款（按鈕會顯示今天應收金額）。
+                  結帳完成後這張票用完，不會另外買堂數。
                 </p>
               )}
               {purchaseMessage ? (

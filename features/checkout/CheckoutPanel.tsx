@@ -7,7 +7,7 @@ import CourseBagPackagePurchase from "./CourseBagPackagePurchase";
 import Link from "next/link";
 import {OnsiteServiceAdjustment} from "@/features/calendar/OnsiteServiceAdjustment";
 import CheckoutVoucherList from "./CheckoutVoucherList";
-import { CheckoutTicketPicker, type CheckoutTicketChoice } from "@/features/tickets/CheckoutTicketPicker";
+import { CheckoutTicketPicker, type CheckoutCoursePurchaseAction, type CheckoutTicketChoice } from "@/features/tickets/CheckoutTicketPicker";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Crown, X } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
@@ -370,6 +370,10 @@ export function CheckoutPanel({
 
   const [pendingVoucher,setPendingVoucher]=useState<{draftId:string;transactionId:string;tickets:string[]}|null>(null);
   const [ticketChoice,setTicketChoice]=useState<CheckoutTicketChoice|null>(null);
+  // 「用這張票買堂數」選好時，最下方主按鈕改成購買確認（票券框內不再有第二顆確認按鈕）。
+  const [coursePurchaseAction,setCoursePurchaseAction]=useState<CheckoutCoursePurchaseAction|null>(null);
+  const coursePurchaseSubmitRef=useRef<(()=>Promise<void>)|null>(null);
+  const [ticketPurchaseFeedback,setTicketPurchaseFeedback]=useState("");
   const [ticketAppliedKey,setTicketAppliedKey]=useState("");
   const [pendingTicket,setPendingTicket]=useState<{transactionId:string;transactionNumber:string;choice:CheckoutTicketChoice;lines:{name:string;unitPrice:number;quantity:number}[]}|null>(null);
   async function finishTicketRedemption(p:{transactionId:string;transactionNumber:string;choice:CheckoutTicketChoice;lines:{name:string;unitPrice:number;quantity:number}[]}){
@@ -1425,6 +1429,9 @@ export function CheckoutPanel({
                 lines={liveDraft.items.filter(line=>line.type==="SERVICE"||line.type==="CUSTOM").map(line=>({name:line.nameSnapshot,unitPrice:line.unitPrice,quantity:line.quantity}))}
                 disabled={submitting}
                 blockedReason={hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption ? "已使用其他優惠，一筆結帳只能用一個優惠來源；取消其他優惠後才能選票券。" : liveDraft.discounts.length>0 && !ticketChoice ? "已套用其他折扣，一筆結帳只能用一個優惠來源；清除折扣後才能選票券。" : ""}
+                onCoursePurchaseChange={setCoursePurchaseAction}
+                coursePurchaseSubmitRef={coursePurchaseSubmitRef}
+                onPurchaseFeedback={setTicketPurchaseFeedback}
                 onChange={(choice)=>{
                   setTicketChoice(choice);
                   const key=choice?choice.walletEntryId+":"+choice.quote.discountTotal:"";
@@ -1482,6 +1489,16 @@ export function CheckoutPanel({
 
         <div className="shrink-0 border-t border-border bg-surface px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <div ref={setWalletActionSlot} />
+          {ticketPurchaseFeedback && !readOnly ? (
+            <p role="status" className="mb-2 rounded-xl bg-[#faf5ed] px-3 py-2 text-[13px] font-medium text-text">
+              {ticketPurchaseFeedback}
+            </p>
+          ) : null}
+          {coursePurchaseAction && courseWalletActive && !readOnly ? (
+            <p role="status" className="mb-2 rounded-xl bg-[#faf5ed] px-3 py-2 text-[13px] font-medium text-text">
+              已使用其他優惠，一筆結帳只能用一個優惠來源；取消其他優惠後，才能用最下方按鈕購買堂數。
+            </p>
+          ) : null}
           {pendingTicket ? (
             <button type="button" disabled={submitting} className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-white" onClick={()=>{setSubmitting(true);void finishTicketRedemption(pendingTicket).catch((err:unknown)=>setError(err instanceof Error?err.message:"付款已完成，票券尚未扣堂，請重試。")).finally(()=>setSubmitting(false));}}>重試票券扣堂（不再付款）</button>
           ) : pendingVoucher ? (
@@ -1506,7 +1523,28 @@ export function CheckoutPanel({
               onClick={() => { void redeemSelectedRemotePackage(); }}>
               {submitting ? "正在確認核銷…" : bookedAddonTotal>0 ? "確認扣 1 堂並收取加購費用" : "確認使用 1 堂套票"}
             </button></div>
-          ) : courseWalletActive ? null : (
+          ) : courseWalletActive ? null : coursePurchaseAction ? (
+            <div className="space-y-2">
+              <p className="text-[12px] text-secondary-text">
+                下方按鈕只會購買堂數，不會同時收今天療程的費用。今天療程請在購買完成後另外結帳，或改選「今天用這張票付 1 堂」。
+              </p>
+              <button
+                type="button"
+                data-checkout-course-purchase-confirm
+                disabled={submitting || activityAwardActive || componentActive || coursePurchaseAction.setupRequired || coursePurchaseAction.purchasing || !coursePurchaseAction.valid}
+                className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => { void coursePurchaseSubmitRef.current?.(); }}
+              >
+                {coursePurchaseAction.purchasing
+                  ? "正在購買堂數，請稍等…"
+                  : coursePurchaseAction.setupRequired
+                    ? "SQL 還沒執行，先不要收款"
+                    : coursePurchaseAction.valid
+                      ? `確認收款，購買 ${coursePurchaseAction.quantity} 堂 ${formatTwd(coursePurchaseAction.total)}`
+                      : "請先選要買幾堂"}
+              </button>
+            </div>
+          ) : (
             <button
               type="button"
               data-checkout-confirm
@@ -1593,7 +1631,12 @@ export function CheckoutPanel({
                 });
               }}
             >
-              {tab === "stored" && !limitedFormalDraft && !liveDraft?.packageRedemption &&
+              {ticketChoice && ticketChoice.ticket.kind === "course" &&
+                ticketChoice.ticket.sessionPrice != null && ticketChoice.ticket.sessionPrice > 0
+                ? tab === "stored" && payments.length === 1 && payments[0].method === "STORED_VALUE"
+                  ? `確認扣款 ${formatTwd(svPaid)}，今天用票付 1 堂`
+                  : `確認收款 ${formatTwd(total)}，今天用票付 1 堂`
+                : tab === "stored" && !limitedFormalDraft && !liveDraft?.packageRedemption &&
                 payments.length === 1 && payments[0].method === "STORED_VALUE"
                 ? `確認扣款 ${formatTwd(svPaid)}`
                 : checkoutConfirmCtaLabel({
