@@ -3,7 +3,7 @@ import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { getProductionTransactionHistory, resolveHistoryScope } from "@/lib/commerce/production-transaction-history";
 
-import { parseReceiptSearch, readReceiptSearch } from "@/lib/commerce/receipt-search";
+import { parseReceiptSearch, readReceiptSearch, readBookingWalletOrigins } from "@/lib/commerce/receipt-search";
 
 const headers = { "Cache-Control": "private, no-store" };
 const readers = new Set(["OWNER","MANAGER","RECEPTIONIST","ACCOUNTANT"]);
@@ -29,7 +29,17 @@ export async function GET(request: Request) {
       }
       const db = filters.source === "booking" ? booking : finance;
       const scope = await resolveHistoryScope(db, organizationId, identity.membership.locationIds);
-      return Response.json(await readReceiptSearch(scope, filters), {headers});
+      const result = await readReceiptSearch(scope, filters);
+      const publicReceipt = ({ app_id: _appId, ...row }: (typeof result.receipts)[number]) => row;
+      if (filters.source === "booking" || !result.receipts.length) {
+        return Response.json({...result, receipts: result.receipts.map(publicReceipt)}, {headers});
+      }
+      const bookingScope = await resolveHistoryScope(booking, organizationId, identity.membership.locationIds);
+      const origins = await readBookingWalletOrigins(scope, bookingScope, result.receipts);
+      return Response.json({
+        ...result,
+        receipts: result.receipts.map(row=>({...publicReceipt(row), bookingWalletOrigin: origins.get(row.id)})),
+      }, {headers});
     }
     const [bookingScope,financeScope] = await Promise.all([
       resolveHistoryScope(booking,organizationId,identity.membership.locationIds),

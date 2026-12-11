@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { formatTwd } from "@/lib/commerce/money";
@@ -10,6 +11,7 @@ type Receipt = {
   completed_at: string;
   status: string;
   total_minor: number;
+  bookingWalletOrigin?: string;
   member: { full_name: string | null } | null;
   lines?: { name_snapshot: string; quantity: number; line_total_minor: number }[];
   payments?: { method: string; amount_minor: number }[];
@@ -83,12 +85,14 @@ function ScopedReceiptSearch({ organizationId }: { organizationId: string }) {
       <label className="grid min-w-0 gap-1">狀態<select className={inputClass} name="status"><option value="">全部</option><option value="COMPLETED">已完成</option><option value="VOIDED">已作廢</option></select></label>
       <button className={inputClass} type="submit">搜尋收據</button>
     </form>
+    {params.get("source")==="finance" && <p>Finance 原始收據包含財務入帳證據。跨庫核對成功的儲值金扣款會標示原交易。</p>}
     {!current && <p role="status">載入收據…</p>}
     {current?.error && <p role="alert">{current.error}</p>}
     {current?.result?.receipts.length === 0 && <p>{detail ? "無法查閱此收據。" : "沒有符合條件的收據。"}</p>}
     {current?.result?.receipts.map(row => <article key={row.id} className="min-w-0 break-words rounded border border-border p-3">
       <p>{row.member?.full_name || "會員"} · {new Date(row.completed_at).toLocaleDateString("zh-TW", {timeZone:"Asia/Taipei"})}</p>
       <p>{row.status === "VOIDED" ? "已作廢" : row.status === "COMPLETED" ? "已完成" : row.status} · {formatTwd(row.total_minor)}</p>
+      {row.bookingWalletOrigin && <p>儲值金扣款證據 · <Link href={"/staff/transactions?id="+encodeURIComponent(row.bookingWalletOrigin)}>查看 Booking 原交易</Link></p>}
       {!detail ? <button type="button" className="underline" onClick={()=>setDetail(row.id)}>查看明細</button> : <>
         <p>收據編號 {row.transaction_number}</p>
         {row.lines?.map((line,i)=><p key={i}>{line.name_snapshot} × {line.quantity} · {formatTwd(line.line_total_minor)}</p>)}

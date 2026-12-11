@@ -43,7 +43,7 @@ export async function readReceiptSearch(scope: Scope, f: Filter) {
   const locations = scope.locations.filter(l => !f.location || l.app_id === f.location);
   if (!locations.length) return { receipts: [], more: false, locations: scope.locations };
   const columns = [
-    "id", "transaction_number", "location_id", "status", "completed_at", "total_minor",
+    "id", "app_id", "transaction_number", "location_id", "status", "completed_at", "total_minor",
     "member:customers!transactions_customer_id_fkey!inner(full_name)",
     f.method ? "tender:transaction_payments!inner()" : "",
     f.type ? "category:transaction_items!inner()" : "",
@@ -65,7 +65,64 @@ export async function readReceiptSearch(scope: Scope, f: Filter) {
     .eq("payments.organization_id", scope.organizationId);
   const offset = (f.page - 1) * receiptPageSize;
   const { data, error } = await query.order("completed_at", { ascending: false }).order("id")
-    .range(f.detail ? 0 : offset, f.detail ? 0 : offset + receiptPageSize);
+    .range(f.detail ? 0 : offset, f.detail ? 0 : offset + receiptPageSize).returns<EvidenceReceipt[]>();
   if (error || !data) throw error ?? new Error("receipt_search_unavailable");
   return { receipts: data.slice(0, receiptPageSize), more: data.length > receiptPageSize, locations: scope.locations };
+}
+
+type EvidenceReceipt = { id: string; app_id: string | null; location_id: string };
+type WalletProof = { transaction_id: string; effect_key: string; amount_delta_minor: number };
+
+export async function readBookingWalletOrigins(
+  finance: Scope,
+  booking: Scope,
+  receipts: EvidenceReceipt[],
+): Promise<Map<string, string>> {
+  const prefix = "booking-checkout:";
+  const candidates = receipts.filter(row => row.app_id?.startsWith("stx-"));
+  if (!candidates.length || !booking.locations.length) return new Map();
+  const { data: entries, error: entryError } = await finance.db.from("stored_value_ledger_entries")
+    .select("transaction_id,effect_key,amount_delta_minor")
+    .eq("organization_id", finance.organizationId).eq("type", "PAYMENT")
+    .in("location_id", finance.locations.map(row=>row.id))
+    .in("transaction_id", candidates.map(row=>row.id)).like("effect_key", prefix + "%")
+    .returns<WalletProof[]>();
+  if (entryError || !entries) throw entryError ?? new Error("wallet_evidence_unavailable");
+
+  const proofByReceipt = new Map<string, WalletProof>();
+  const ambiguous = new Set<string>();
+  const appIdByReceipt = new Map(candidates.map(row=>[row.id,row.app_id]));
+  for (const entry of entries) {
+    if (!entry.effect_key.startsWith(prefix) || entry.amount_delta_minor >= 0 ||
+        appIdByReceipt.get(entry.transaction_id) !== "stx-" + entry.effect_key.slice(prefix.length)) continue;
+    if (proofByReceipt.has(entry.transaction_id)) ambiguous.add(entry.transaction_id);
+    proofByReceipt.set(entry.transaction_id, entry);
+  }
+  for (const id of ambiguous) proofByReceipt.delete(id);
+  const keys = [...new Set([...proofByReceipt.values()].map(proof=>proof.effect_key.slice(prefix.length)))];
+  if (!keys.length) return new Map();
+
+  const { data: original, error: originalError } = await booking.db.from("transactions")
+    .select("id,app_id,draft:checkout_drafts!transactions_checkout_draft_id_fkey!inner(app_id),payments:transaction_payments(amount_minor)")
+    .eq("organization_id", booking.organizationId)
+    .in("location_id", booking.locations.map(row=>row.id))
+    .eq("draft.organization_id", booking.organizationId).in("draft.app_id", keys)
+    .eq("payments.organization_id", booking.organizationId).eq("payments.method", "STORED_VALUE")
+    .returns<{ id: string; app_id: string | null; draft: { app_id: string }; payments: { amount_minor: number }[] }[]>();
+  if (originalError || !original) throw originalError ?? new Error("booking_evidence_unavailable");
+  const originalsByKey = new Map<string, typeof original>();
+  for (const row of original) {
+    const key = row.draft.app_id;
+    originalsByKey.set(key, [...(originalsByKey.get(key) ?? []),row]);
+  }
+  const result = new Map<string,string>();
+  for (const [id, proof] of proofByReceipt) {
+    const matches = originalsByKey.get(proof.effect_key.slice(prefix.length));
+    if (matches?.length !== 1) continue;
+    const row = matches[0];
+    if (row.payments.reduce((sum,payment)=>sum+payment.amount_minor,0) === -proof.amount_delta_minor) {
+      result.set(id, row.app_id ?? row.id);
+    }
+  }
+  return result;
 }
