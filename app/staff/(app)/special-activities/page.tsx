@@ -18,7 +18,7 @@ import { useState, useEffect, useRef } from "react";
 import { ruleKinds, type Rule } from "@/lib/special-activities/qualification";
 import { Gift, Sparkles, Upload } from "lucide-react";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
-const initial={eligibility:"manual",maxEntries:1,prizePool:[] as PrizeDraft[],startsAt:"",endsAt:"",sortOrder:0,title:"課程自由福袋",subtitle:"袋袋有獎・單堂最低 $1,140",button:"立即開啟我的福袋",color:"#8D1927",count:9,columns:3,cover:"",coverSlides:[] as string[],coverSeconds:5,background:"",bag:"",character:"",animation:"",audio:"",rules:"每袋售價 NT$500，課程費用另計",prizes:"$1,440\n$1,340\n$1,240\n$1,140"};
+const initial={eligibility:"manual",maxEntries:1,prizePool:[] as PrizeDraft[],startsAt:"",endsAt:"",sortOrder:0,title:"新活動",subtitle:"",button:"立即開啟我的福袋",color:"#8D1927",count:9,columns:3,cover:"",coverSlides:[] as string[],coverSeconds:5,background:"",bag:"",character:"",animation:"",audio:"",rules:"",prizes:""};
 type Draft=typeof initial;
 type Activity = { id: string; title: string; draft: Partial<Draft>; updated_at: string; status: string;
  qualification_activated_at?: string | null;

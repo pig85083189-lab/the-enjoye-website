@@ -203,7 +203,7 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
             }}><option value="">不使用</option><option value="oil">精油自由福袋</option><option value="course">課程自由福袋</option></select>
           </label>
           {bag&&<>
-            <label className="block">加購福袋商品（NT$500）
+            <label className="block">福袋商品（目前結帳以 NT$500 福袋商品為準，請先上架售價 NT$500 的福袋商品）
               <select className={field} value={bag.productId} onChange={event=>{
                 const productId=event.target.value;
                 setDraft(previous=>({...previous,...(bagKind==="oil"?{oilBag:{productId,eligibleProducts:oilSelection}}:{courseBag:{productId}})}));
@@ -222,10 +222,10 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
                 }} />
               <dl className="grid grid-cols-2 gap-2">
                 <div><dt>每袋抽獎</dt><dd>完成福袋付款後 1 次</dd></div>
-                <div><dt>會員購買次數</dt><dd>不限</dd></div>
+                <div><dt>每位會員可購買袋數</dt><dd>不限（每袋另計一次抽獎）</dd></div>
               </dl>
               <p>購買精油本身不會贈送抽獎資格。優惠使用期限及最低消費請至獎池設定。</p>
-            </> : <p>上方只設定一項療程條件，可複選正式品項。草稿儲存不會開放販售或抽獎。</p>}
+            </> : <p>適用課程可複選已上架的課程，抽中後只能用於這些課程，可混合不同課程使用。儲存草稿不會開放販售或抽獎。</p>}
           </>}
         </fieldset>}
         {draft.mode==="automatic"&&!legacy&&!bag&&<TopUpTierDrafts activity={activity} tiers={draft.topUpTiers} products={options.product??[]}
@@ -233,7 +233,7 @@ export default function QualificationRules({ activity, onChanged }: { activity: 
         {paidBag?<fieldset className={card}>
           <legend className={heading}>抽獎資格期限</legend>
           {limit("validDays")}
-          <p>每袋以付款後的逐袋資格為準；不走通用資格贈送。</p>
+          <p>每買一袋、完成付款後，發放一次抽獎資格。</p>
         </fieldset>:<fieldset className={card}>
           <legend className={heading}>贈送次數與上限</legend>
           <div className="grid gap-3 sm:grid-cols-2">{limit("perGrant")}{limit("activityCap")}</div>
