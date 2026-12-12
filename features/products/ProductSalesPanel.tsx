@@ -76,6 +76,10 @@ export function ProductSalesPanel({
   const [bagProductIds,setBagProductIds]=useState<string[]>([]);
   const [designatedIds,setDesignatedIds]=useState<string[]>([]);
   const [drawRetry,setDrawRetry]=useState<{transactionId:string;message:string}|null>(null);
+  // Draw result stays beside the checkout button until staff close it or
+  // start the next sale (new member / add product). It must not be only a
+  // small notice at the page bottom: staff missed it there in production.
+  const [drawResult,setDrawResult]=useState<string[]|null>(null);
   const [bagIdsState,setBagIdsState]=useState<"loading"|"ready"|"setup"|"failed">("loading");
   useEffect(()=>{
     const controller=new AbortController();
@@ -145,6 +149,7 @@ export function ProductSalesPanel({
   const visibleProducts = active.filter(product => (!category || product.category === category)
     && `${product.name} ${product.sku ?? ""} ${product.category ?? ""}`.toLocaleLowerCase().includes(productSearch.trim().toLocaleLowerCase()));
   function changeQty(productId: string, next: number) {
+    setDrawResult(null);
     if (next <= 0) {
       setCart(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== productId)));
     } else {
@@ -210,6 +215,8 @@ export function ProductSalesPanel({
     setMore(false);
     setConfirmed(false);
     setRefund(null);
+    setDrawResult(null);
+    setDrawRetry(null);
     setNotice("");
     if (historyOnly) void run(() => readHistory(customer.id, 0));
   }
@@ -256,8 +263,8 @@ export function ProductSalesPanel({
       const drawnNames = (result.draws ?? []).map((draw) => draw.ticketName);
       setDrawRetry(result.drawError && result.transactionId
         ? { transactionId: result.transactionId, message: result.drawError } : null);
-      setNotice(drawnNames.length
-        ? `結帳完成，抽中：${drawnNames.join("、")}。已進會員票券包，下次結帳可用。`
+      setDrawResult(drawnNames.length ? drawnNames : null);
+      setNotice(drawnNames.length || result.drawError ? ""
         : sale.ticketWalletEntryId ? "商品結帳已完成，票券已扣次。" : "商品結帳已完成。");
       onStockChanged();
       if (historyOnly) await readHistory(sale.customerId, 0);
@@ -375,6 +382,7 @@ export function ProductSalesPanel({
                           </div>
                         ) : (
                           <Button type="button" className="mt-auto" disabled={Object.keys(cart).length>=30} onClick={()=>{
+                            setDrawResult(null);
                             setCart(previous=>({...previous,[product.id]:1}));
                             clearQuote();
                           }}>加入購物車</Button>
@@ -479,6 +487,25 @@ export function ProductSalesPanel({
                 {bagIdsState==="setup" && cartHasBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋活動未設定，請到活動設計選指定商品並開始活動。</p>}
                 {cartHasUnlinkedBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋未連結活動，請到活動設計選指定商品並開始活動。</p>}
                 {stockShortage?.product && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">庫存不足：{stockShortage.product.name} 庫存 {stockByProductId?.[stockShortage.id] ?? 0}，購物車 {stockShortage.quantity} 件。</p>}
+                {drawResult && <div role="status" className="mt-3 rounded-xl border-2 border-[#74243a] bg-[#faf0f3] p-3">
+                  <p className="text-base font-bold text-[#74243a]">結帳完成，自動抽獎結果</p>
+                  <ul className="mt-1 space-y-1">
+                    {drawResult.map((name,index)=><li key={index} className="text-base font-semibold text-text">抽中：{name}</li>)}
+                  </ul>
+                  <p className="mt-1 text-sm text-secondary-text">已進會員票券包，下次結帳可用。</p>
+                  <Button type="button" variant="secondary" className="mt-2" onClick={()=>setDrawResult(null)}>關閉</Button>
+                </div>}
+                {drawRetry && <div role="alert" className="mt-3 rounded-xl border-2 border-[#74243a] bg-[#faf0f3] p-3">
+                  <p className="text-base font-bold text-[#74243a]">抽獎未完成，請按重試抽獎（不再付款）</p>
+                  <p className="mt-1 text-sm text-secondary-text">{drawRetry.message}</p>
+                  <Button type="button" variant="secondary" className="mt-2" disabled={busy} onClick={() => void run(async () => {
+                    const result = await request<{draws?:{ticketName:string}[];drawError?:string}>({organizationId},
+                      {action:"retryDesignatedDraw",transactionId:drawRetry.transactionId});
+                    if (result.drawError) { setDrawRetry({...drawRetry,message:result.drawError}); return; }
+                    setDrawRetry(null);
+                    setDrawResult((result.draws??[]).map((d)=>d.ticketName));
+                  })}>重試抽獎（不再付款）</Button>
+                </div>}
                 <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || cartHasUnlinkedBag || Boolean(stockShortage) || ((bagIdsState==="failed" || bagIdsState==="setup") && cartHasBag) || (!pending && (!confirmed || !validSplit || !lines.length))}>
                   {pending && !busy ? "用原交易編號重試" : `完成商品結帳 · ${formatTwd(total)}`}
                 </Button>
@@ -534,14 +561,6 @@ export function ProductSalesPanel({
         </>}
       </>}
       {notice && <p role="status" className="text-sm text-secondary-text">{notice}</p>}
-      {drawRetry && <div className="space-y-2"><p role="alert" className="text-sm font-medium text-[#74243a]">{drawRetry.message}</p>
-        <Button type="button" variant="secondary" disabled={busy} onClick={() => void run(async () => {
-          const result = await request<{draws?:{ticketName:string}[];drawError?:string}>({organizationId},
-            {action:"retryDesignatedDraw",transactionId:drawRetry.transactionId});
-          if (result.drawError) { setDrawRetry({...drawRetry,message:result.drawError}); return; }
-          setDrawRetry(null);
-          setNotice(`抽中：${(result.draws??[]).map((d)=>d.ticketName).join("、")}。已進會員票券包。`);
-        })}>重試抽獎（不再付款）</Button></div>}
       {error && (historyOnly || !member) && <p role="alert" className="text-sm text-text">{error}</p>}
     </details>
   </Card>;
