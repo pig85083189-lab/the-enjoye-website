@@ -75,7 +75,10 @@ export function ProductSalesPanel({
   // bag-named products are also protected by name from the first render.
   const [bagProductIds,setBagProductIds]=useState<string[]>([]);
   const [designatedIds,setDesignatedIds]=useState<string[]>([]);
-  const [drawRetry,setDrawRetry]=useState<{transactionId:string;message:string}|null>(null);
+  const [designatedDrawModes,setDesignatedDrawModes]=useState<Record<string,string>>({});
+  const [memberDrawSetup,setMemberDrawSetup]=useState(false);
+  const [qualificationResult,setQualificationResult]=useState<number|null>(null);
+  const [drawRetry,setDrawRetry]=useState<{transactionId:string;message:string;kind?:string}|null>(null);
   // Draw result stays beside the checkout button until staff close it or
   // start the next sale (new member / add product). It must not be only a
   // small notice at the page bottom: staff missed it there in production.
@@ -88,6 +91,8 @@ export function ProductSalesPanel({
       .then(r=>{if(!controller.signal.aborted){
         setBagProductIds(Array.isArray(r?.bagProductIds)?r.bagProductIds.filter((id:unknown):id is string=>typeof id==="string"):[]);
         setDesignatedIds(Array.isArray(r?.designatedProductIds)?r.designatedProductIds.filter((id:unknown):id is string=>typeof id==="string"):[]);
+        setDesignatedDrawModes(r?.designatedDrawModes && typeof r.designatedDrawModes==="object" ? r.designatedDrawModes : {});
+        setMemberDrawSetup(Boolean(r?.memberDrawSetupRequired));
         setBagIdsState(r?.designatedSetupRequired ? "setup" : "ready");
       }})
       .catch(()=>{if(!controller.signal.aborted){setBagProductIds([]);setBagIdsState("failed");}});
@@ -149,7 +154,7 @@ export function ProductSalesPanel({
   const visibleProducts = active.filter(product => (!category || product.category === category)
     && `${product.name} ${product.sku ?? ""} ${product.category ?? ""}`.toLocaleLowerCase().includes(productSearch.trim().toLocaleLowerCase()));
   function changeQty(productId: string, next: number) {
-    setDrawResult(null);
+    setDrawResult(null); setQualificationResult(null);
     if (next <= 0) {
       setCart(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== productId)));
     } else {
@@ -168,6 +173,7 @@ export function ProductSalesPanel({
   // Only a failed designated-activity read blocks bag checkout; a cart with
   // no bag product checks out normally and shows no bag warning.
   const cartHasBag = lines.some(line=>products.find(product=>product.id===line.id)?.name.includes("福袋"));
+  const cartHasDesignatedBag = lines.some(line=>designatedIds.includes(line.id));
   const validSplit = !splitMethod || (method !== splitMethod && Number.isInteger(firstAmount) && firstAmount > 0 && firstAmount < total);
   const stockShortage = lines.find(line => line.product && line.product.tracksInventory !== false
     && !designatedIds.includes(line.id)
@@ -215,7 +221,7 @@ export function ProductSalesPanel({
     setMore(false);
     setConfirmed(false);
     setRefund(null);
-    setDrawResult(null);
+    setDrawResult(null); setQualificationResult(null);
     setDrawRetry(null);
     setNotice("");
     if (historyOnly) void run(() => readHistory(customer.id, 0));
@@ -242,7 +248,7 @@ export function ProductSalesPanel({
     const sale = attempt;
     setPending(sale);
     void run(async () => {
-      let result: { transactionId?: string; draws?: {ticketName:string}[]; drawError?: string } = {};
+      let result: { transactionId?: string; draws?: {ticketName:string}[]; qualificationCount?: number; drawRetryKind?: string; drawError?: string } = {};
       try {
         result = await request({ organizationId }, sale);
       } catch (cause) {
@@ -262,9 +268,10 @@ export function ProductSalesPanel({
       setTicketChoice(null);
       const drawnNames = (result.draws ?? []).map((draw) => draw.ticketName);
       setDrawRetry(result.drawError && result.transactionId
-        ? { transactionId: result.transactionId, message: result.drawError } : null);
+        ? { transactionId: result.transactionId, message: result.drawError, kind: result.drawRetryKind } : null);
       setDrawResult(drawnNames.length ? drawnNames : null);
-      setNotice(drawnNames.length || result.drawError ? ""
+      setQualificationResult(result.qualificationCount ? result.qualificationCount : null);
+      setNotice(drawnNames.length || result.qualificationCount || result.drawError ? ""
         : sale.ticketWalletEntryId ? "商品結帳已完成，票券已扣次。" : "商品結帳已完成。");
       onStockChanged();
       if (historyOnly) await readHistory(sale.customerId, 0);
@@ -299,7 +306,7 @@ export function ProductSalesPanel({
       const isPackage = refund.packageRefundStage !== undefined;
       const preparing = isPackage && refund.packageRefundStage === null;
       const prepareRetail = refund.retailBagRefundStage === null;
-      const result = await request<{ stage?: string }>({ organizationId }, {
+      const result = await request<{ stage?: string; message?: string }>({ organizationId }, {
         action: prepareRetail ? "prepareRetailBagRefund" : !isPackage ? "void" : preparing ? "preparePackageRefund" : "confirmPackageRefund",
         transactionId: refund.id, reason: reason.trim(), amountMinor: refund.total_minor, refundConfirmed: !preparing,
       });
@@ -309,7 +316,7 @@ export function ProductSalesPanel({
         setNotice(result.stage === "review" ? "此福袋已抽獎，已轉主管個案審查。"
           : "已暫停此筆福袋抽獎，依原收款方式全額退款後，請回到本筆交易登錄。");
       } else if (!isPackage) {
-        setNotice("退款已登錄，應回補的庫存已回補。");
+        setNotice(result.message ? `退款已登錄。${result.message}` : "退款已登錄，應回補的庫存已回補。");
         onStockChanged();
       } else {
         setNotice(result.stage === "review" ? "此套票有使用或異動紀錄，已轉主管個案審查。"
@@ -365,7 +372,7 @@ export function ProductSalesPanel({
                       <div className="relative flex h-[104px] items-center justify-center bg-primary-light text-3xl font-semibold text-primary" aria-hidden>
                         {product.name.slice(0,1)}
                         {designatedIds.includes(product.id)
-                          ? <span className="absolute right-2 top-2 rounded-full bg-[#74243a] px-2 py-0.5 text-[11px] font-medium text-white">活動福袋</span>
+                          ? <span className="absolute right-2 top-2 rounded-full bg-[#74243a] px-2 py-0.5 text-[11px] font-medium text-white">{designatedDrawModes[product.id]==="store" ? "結帳自動抽" : "會員站抽獎"}</span>
                           : stock!==undefined && <span className="absolute right-2 top-2 rounded-full bg-[#74243a] px-2 py-0.5 text-[11px] font-medium text-white">庫存 {stock}</span>}
                       </div>
                       <div className="flex flex-1 flex-col p-3">
@@ -382,7 +389,7 @@ export function ProductSalesPanel({
                           </div>
                         ) : (
                           <Button type="button" className="mt-auto" disabled={Object.keys(cart).length>=30} onClick={()=>{
-                            setDrawResult(null);
+                            setDrawResult(null); setQualificationResult(null);
                             setCart(previous=>({...previous,[product.id]:1}));
                             clearQuote();
                           }}>加入購物車</Button>
@@ -486,6 +493,7 @@ export function ProductSalesPanel({
                 {bagIdsState==="failed" && cartHasBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋清單讀取失敗，請重新整理。</p>}
                 {bagIdsState==="setup" && cartHasBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋活動未設定，請到活動設計選指定商品並開始活動。</p>}
                 {cartHasUnlinkedBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋未連結活動，請到活動設計選指定商品並開始活動。</p>}
+                {memberDrawSetup && cartHasDesignatedBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">SQL 未執行：會員站抽獎資格。先不要收款。</p>}
                 {stockShortage?.product && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">庫存不足：{stockShortage.product.name} 庫存 {stockByProductId?.[stockShortage.id] ?? 0}，購物車 {stockShortage.quantity} 件。</p>}
                 {drawResult && <div role="status" className="mt-3 rounded-xl border-2 border-[#74243a] bg-[#faf0f3] p-3">
                   <p className="text-base font-bold text-[#74243a]">結帳完成，自動抽獎結果</p>
@@ -495,18 +503,24 @@ export function ProductSalesPanel({
                   <p className="mt-1 text-sm text-secondary-text">已進會員票券包，下次結帳可用。</p>
                   <Button type="button" variant="secondary" className="mt-2" onClick={()=>setDrawResult(null)}>關閉</Button>
                 </div>}
+                {qualificationResult && <div role="status" className="mt-3 rounded-xl border-2 border-[#74243a] bg-[#faf0f3] p-3">
+                  <p className="text-base font-bold text-[#74243a]">結帳完成，已發抽獎資格</p>
+                  <p className="mt-1 text-base font-semibold text-text">已發抽獎資格，請客人到會員站抽獎 · {qualificationResult} 次</p>
+                  <Button type="button" variant="secondary" className="mt-2" onClick={()=>setQualificationResult(null)}>關閉</Button>
+                </div>}
                 {drawRetry && <div role="alert" className="mt-3 rounded-xl border-2 border-[#74243a] bg-[#faf0f3] p-3">
-                  <p className="text-base font-bold text-[#74243a]">抽獎未完成，請按重試抽獎（不再付款）</p>
+                  <p className="text-base font-bold text-[#74243a]">{drawRetry.kind==="member" ? "抽獎資格未發出，請按重試發資格（不再付款）" : "抽獎未完成，請按重試抽獎（不再付款）"}</p>
                   <p className="mt-1 text-sm text-secondary-text">{drawRetry.message}</p>
                   <Button type="button" variant="secondary" className="mt-2" disabled={busy} onClick={() => void run(async () => {
-                    const result = await request<{draws?:{ticketName:string}[];drawError?:string}>({organizationId},
+                    const result = await request<{draws?:{ticketName:string}[];qualificationCount?:number;drawError?:string}>({organizationId},
                       {action:"retryDesignatedDraw",transactionId:drawRetry.transactionId});
                     if (result.drawError) { setDrawRetry({...drawRetry,message:result.drawError}); return; }
                     setDrawRetry(null);
-                    setDrawResult((result.draws??[]).map((d)=>d.ticketName));
-                  })}>重試抽獎（不再付款）</Button>
+                    setDrawResult((result.draws??[]).length ? (result.draws??[]).map((d)=>d.ticketName) : null);
+                    setQualificationResult(result.qualificationCount ? result.qualificationCount : null);
+                  })}>{drawRetry.kind==="member" ? "重試發資格（不再付款）" : "重試抽獎（不再付款）"}</Button>
                 </div>}
-                <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || cartHasUnlinkedBag || Boolean(stockShortage) || ((bagIdsState==="failed" || bagIdsState==="setup") && cartHasBag) || (!pending && (!confirmed || !validSplit || !lines.length))}>
+                <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || cartHasUnlinkedBag || (memberDrawSetup && cartHasDesignatedBag) || Boolean(stockShortage) || ((bagIdsState==="failed" || bagIdsState==="setup") && cartHasBag) || (!pending && (!confirmed || !validSplit || !lines.length))}>
                   {pending && !busy ? "用原交易編號重試" : `完成商品結帳 · ${formatTwd(total)}`}
                 </Button>
               </aside>

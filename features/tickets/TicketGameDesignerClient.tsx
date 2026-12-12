@@ -9,8 +9,10 @@ import {
 import {
   prizeProbability,
   ticketGameActionLabels,
+  ticketDrawModeLabels,
   ticketGameLabels,
   ticketGameParticipationDefaults,
+  type TicketDrawMode,
   type TicketGameActivity,
   type TicketGameType,
 } from "@/lib/tickets/ticket-game";
@@ -41,6 +43,7 @@ function blankActivity(): TicketGameActivity {
     topUpAmount: null,
     designatedProductId: null,
     designatedProductName: null,
+    drawMode: "member",
     startsOn: null,
     endsOn: null,
     prizes: [],
@@ -54,6 +57,7 @@ export function TicketGameDesignerClient() {
   const [activities, setActivities] = useState<TicketGameActivity[]>([]);
   const [wallet, setWallet] = useState<WalletEntry[]>([]);
   const [setupRequired, setSetupRequired] = useState(false);
+  const [memberDrawSetupRequired, setMemberDrawSetupRequired] = useState(false);
   const [draft, setDraft] = useState<TicketGameActivity>(blankActivity);
   const [message, setMessage] = useState("讀取雲端票券中…");
   const [memberKey, setMemberKey] = useState("");
@@ -74,6 +78,7 @@ export function TicketGameDesignerClient() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "讀取失敗");
       setSetupRequired(Boolean(data.setupRequired));
+      setMemberDrawSetupRequired(Boolean(data.memberDrawSetupRequired));
       setTickets(data.tickets ?? []);
       setProducts(data.products ?? []);
       setActivities(data.activities ?? []);
@@ -300,6 +305,19 @@ export function TicketGameDesignerClient() {
               </select>
               <span className="text-xs text-stone-500">先到商品開福袋 500，再回來選。儲值活動不用選。</span>
             </label>
+            {draft.gameType !== "direct" && !draft.topUpAmount ? (
+              <label className={labelClass}>
+                抽獎方式
+                <select className={inputClass} value={draft.drawMode ?? "member"}
+                  onChange={(e) => setDraft({ ...draft, drawMode: e.target.value as TicketDrawMode })}>
+                  <option value="member">{ticketDrawModeLabels.member}（買福袋發資格，客人到會員站抽）</option>
+                  <option value="store">{ticketDrawModeLabels.store}（結帳完成馬上抽）</option>
+                </select>
+                {memberDrawSetupRequired && (draft.drawMode ?? "member") === "member" ? (
+                  <span className="text-xs font-bold text-[#74243a]">SQL 未執行：會員站抽獎資格-2026-12-12.sql（Finance）。執行前不能儲存會員站抽獎、福袋不能收款。</span>
+                ) : null}
+              </label>
+            ) : null}
             <div className="grid grid-cols-2 gap-3">
               <label className={labelClass}>
                 福袋價格（NT$）
@@ -468,7 +486,7 @@ export function TicketGameDesignerClient() {
                       <span>
                         <b>{activity.name}</b>
                         <span className="block text-xs text-stone-500">
-                          {ticketGameLabels[activity.gameType]} · {activity.participation}{activity.designatedProductName ? ` · 指定商品：${activity.designatedProductName}` : ""}
+                          {ticketGameLabels[activity.gameType]} · {activity.participation}{activity.designatedProductName ? ` · 指定商品：${activity.designatedProductName}` : ""}{activity.gameType !== "direct" && !activity.topUpAmount ? ` · ${ticketDrawModeLabels[activity.drawMode ?? "member"]}` : ""}
                         </span>
                         <span className="block text-xs text-stone-500">
                           獎品：

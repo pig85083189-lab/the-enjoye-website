@@ -7,6 +7,8 @@
  */
 export type TicketGameType = "buy_bag_draw" | "wheel" | "scratch" | "direct";
 export type TicketGameStatus = "draft" | "active" | "paused";
+/** member=會員站自己抽（預設，結帳只發抽獎資格）；store=店家結帳自動抽。 */
+export type TicketDrawMode = "member" | "store";
 
 export type TicketPrize = {
   ticketId: string;
@@ -28,9 +30,16 @@ export type TicketGameActivity = {
   /** 購買指定商品（商品結帳買到就自動抽獎）；儲值活動不用 */
   designatedProductId: string | null;
   designatedProductName: string | null;
+  /** 舊資料／範例未填時視為 member（預設）。直接發送與儲值活動不受影響。 */
+  drawMode?: TicketDrawMode;
   startsOn: string | null;
   endsOn: string | null;
   prizes: TicketPrize[];
+};
+
+export const ticketDrawModeLabels: Record<TicketDrawMode, string> = {
+  member: "會員站自己抽",
+  store: "店家結帳自動抽",
 };
 
 export const ticketGameLabels: Record<TicketGameType, string> = {
@@ -67,6 +76,8 @@ export function validateTicketGame(activity: TicketGameActivity): string | null 
     return "儲值活動不用指定商品，請到儲值管理購買";
   if (activity.designatedProductId && activity.gameType === "direct")
     return "直接發送不用指定商品";
+  if (activity.drawMode != null && !["member", "store"].includes(activity.drawMode))
+    return "請選擇抽獎方式：會員站自己抽或店家結帳自動抽";
   if (!activity.participation.trim()) return "請填參加方式，例：買福袋 500，一次付款後轉轉盤";
   if (activity.participation.length > 200) return "參加方式太長（最多 200 字）";
   for (const [value, label] of [

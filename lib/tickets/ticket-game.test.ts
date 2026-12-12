@@ -42,6 +42,13 @@ describe("validateTicketGame", () => {
     expect(validateTicketGame({ ...activity, designatedProductId: id })).toContain("儲值活動不用指定商品");
   });
 
+  it("draw mode defaults to member and rejects unknown modes", () => {
+    const id = "123e4567-e89b-12d3-a456-426614174000";
+    expect(validateTicketGame({ ...activity, topUpAmount: null, designatedProductId: id, drawMode: "member" })).toBeNull();
+    expect(validateTicketGame({ ...activity, topUpAmount: null, designatedProductId: id, drawMode: "store" })).toBeNull();
+    expect(validateTicketGame({ ...activity, drawMode: "auto" as never })).toContain("抽獎方式");
+  });
+
   it("rejects duplicate prizes", () => {
     expect(
       validateTicketGame({
