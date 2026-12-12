@@ -57,9 +57,9 @@ const hexPattern = /^#[0-9a-fA-F]{6}$/;
 
 export function defaultAppearance(gameType: AppearanceGameType): ActivityAppearance {
   const buttonText: Record<AppearanceGameType, string> = {
-    buy_bag_draw: "開啟我的福袋",
+    buy_bag_draw: "開啟福袋",
     wheel: "開始轉盤",
-    scratch: "刮開刮刮樂",
+    scratch: "開始刮刮",
     direct: "領取票券",
   };
   const coverEmoji: Record<AppearanceGameType, string> = {
@@ -147,6 +147,16 @@ function text(value: unknown, fallback: string): string {
   return typeof value === "string" ? value : fallback;
 }
 
+/** 各遊戲歷來用過的預設按鈕文字；切換遊戲後舊預設換新遊戲的，自訂文字保留。 */
+const knownDefaultButtons = new Set([
+  "開啟我的福袋", "開啟福袋", "馬上抽獎",
+  "開始轉盤", "刮開刮刮樂", "開始刮刮", "領取票券",
+]);
+
+export function isKnownDefaultButton(value: string): boolean {
+  return knownDefaultButtons.has(value.trim());
+}
+
 /** 把資料庫／前端傳來的 appearance 補齊成完整結構；無效顏色退回預設。 */
 export function normalizeAppearance(
   value: unknown,
@@ -175,7 +185,10 @@ export function normalizeAppearance(
     introText: text(row.introText, "").slice(0, 300),
     howToText: text(row.howToText, "").slice(0, 300),
     prizeDisplay: row.prizeDisplay === "card" ? "card" : "tag",
-    buttonText: text(row.buttonText, fallback.buttonText) || fallback.buttonText,
+    buttonText: (() => {
+      const button = text(row.buttonText, fallback.buttonText) || fallback.buttonText;
+      return knownDefaultButtons.has(button.trim()) ? fallback.buttonText : button;
+    })(),
     winTitle: text(row.winTitle, fallback.winTitle) || fallback.winTitle,
     winText: text(row.winText, fallback.winText),
     gameStyle: {
