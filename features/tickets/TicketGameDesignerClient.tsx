@@ -16,6 +16,7 @@ import {
   type TicketGameActivity,
   type TicketGameType,
 } from "@/lib/tickets/ticket-game";
+import { ticketTemplateSets } from "@/lib/tickets/ticket-templates";
 
 type WalletEntry = {
   id: string;
@@ -58,6 +59,9 @@ export function TicketGameDesignerClient() {
   const [wallet, setWallet] = useState<WalletEntry[]>([]);
   const [setupRequired, setSetupRequired] = useState(false);
   const [memberDrawSetupRequired, setMemberDrawSetupRequired] = useState(false);
+  const [appearanceSetupRequired, setAppearanceSetupRequired] = useState(false);
+  const [exampleSetId, setExampleSetId] = useState(ticketTemplateSets[0].id);
+  const [applyingExample, setApplyingExample] = useState(false);
   const [draft, setDraft] = useState<TicketGameActivity>(blankActivity);
   const [message, setMessage] = useState("讀取雲端票券中…");
   const [memberKey, setMemberKey] = useState("");
@@ -79,6 +83,7 @@ export function TicketGameDesignerClient() {
       if (!response.ok) throw new Error(data.error ?? "讀取失敗");
       setSetupRequired(Boolean(data.setupRequired));
       setMemberDrawSetupRequired(Boolean(data.memberDrawSetupRequired));
+      setAppearanceSetupRequired(Boolean(data.appearanceSetupRequired));
       setTickets(data.tickets ?? []);
       setProducts(data.products ?? []);
       setActivities(data.activities ?? []);
@@ -130,6 +135,20 @@ export function TicketGameDesignerClient() {
       await load();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "操作失敗");
+    }
+  }
+
+  async function applyExample() {
+    if (applyingExample) return;
+    setApplyingExample(true);
+    try {
+      const data = await post({ action: "applyExamples", setId: exampleSetId });
+      setMessage(data.message ?? "範例已套用。檢查數字後再開始活動。");
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "套用範例失敗");
+    } finally {
+      setApplyingExample(false);
     }
   }
 
@@ -235,11 +254,28 @@ export function TicketGameDesignerClient() {
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-6">
-      <h1 className="text-2xl font-bold text-stone-900">活動遊戲設計區</h1>
-      <p className="mt-1 text-sm text-stone-500">
-        先在<a className="font-bold text-pink-700 underline" href="/staff/tickets">票券製作器</a>
-        做票，再回來設計活動讓客人拿到票券；客人結帳時去票券結帳核銷使用。這是唯一的活動系統。
-      </p>
+      <h1 className="text-2xl font-bold text-stone-900">活動遊戲設計</h1>
+      <ol className="mt-3 grid grid-cols-2 gap-2 text-sm font-bold sm:grid-cols-4">
+        <li className="rounded-xl border border-stone-200 bg-white px-3 py-2">
+          1{" "}
+          <a className="text-pink-700 underline" href="/staff/tickets">
+            做票券
+          </a>
+        </li>
+        <li className="rounded-xl bg-pink-700 px-3 py-2 text-white">2 設計活動</li>
+        <li className="rounded-xl border border-stone-200 bg-white px-3 py-2">
+          3{" "}
+          <a className="text-pink-700 underline" href="/staff/special-activities">
+            外觀設計
+          </a>
+        </li>
+        <li className="rounded-xl border border-stone-200 bg-white px-3 py-2">4 開始活動</li>
+      </ol>
+      {appearanceSetupRequired ? (
+        <p className="mt-2 text-sm font-bold text-[#74243a]">
+          外觀設計 SQL 未執行：活動外觀設計-2026-12-12.sql（Finance）。活動設計與開始活動不受影響。
+        </p>
+      ) : null}
       <p className="mt-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">{message}</p>
       {setupRequired ? (
         <p className="mt-2 text-sm text-stone-600">
@@ -249,8 +285,8 @@ export function TicketGameDesignerClient() {
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <section className="rounded-2xl border border-stone-200 bg-white p-5">
-          <h2 className="font-bold text-stone-900">設計一個活動</h2>
-          <p className="mt-1 text-xs text-stone-500">用什麼遊戲獲得票券？</p>
+          <h2 className="font-bold text-stone-900">2 設計活動</h2>
+          <p className="mt-1 text-xs text-stone-500">選遊戲</p>
           <div className="mt-3 flex flex-wrap gap-2">
             {(Object.keys(ticketGameLabels) as TicketGameType[]).map((gameType) => (
               <button
@@ -441,7 +477,33 @@ export function TicketGameDesignerClient() {
             </ul>
           )}
 
-          <div className="mt-5 flex flex-wrap gap-2">
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            <select
+              aria-label="選擇範例"
+              className="rounded-xl border border-stone-300 px-3 py-3 text-sm"
+              value={exampleSetId}
+              onChange={(e) => setExampleSetId(e.target.value as typeof exampleSetId)}
+            >
+              {ticketTemplateSets.map((set) => (
+                <option key={set.id} value={set.id}>
+                  {set.title}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={applyingExample}
+              onClick={() => void applyExample()}
+              className="rounded-xl border border-stone-300 px-4 py-3 font-bold text-stone-700 disabled:opacity-50"
+            >
+              {applyingExample ? "套用中…" : "套用範例"}
+            </button>
+            <a
+              href="/staff/special-activities"
+              className="rounded-xl border border-pink-700 px-4 py-3 font-bold text-pink-700"
+            >
+              3 外觀設計
+            </a>
             <button
               type="button"
               onClick={() => void save("saveActivity")}
@@ -454,7 +516,7 @@ export function TicketGameDesignerClient() {
               onClick={() => void save("startActivity")}
               className="rounded-xl bg-pink-700 px-4 py-3 font-bold text-white"
             >
-              儲存並開始活動
+              4 儲存並開始活動
             </button>
             {draft.id ? (
               <button

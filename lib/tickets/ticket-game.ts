@@ -5,6 +5,8 @@
  * 從票券庫選獎品票並設定機率（權重）與庫存。客人付款後抽獎，
  * 抽中的票發到會員票券包，結帳時在票券結帳核銷使用。
  */
+import type { ActivityAppearance } from "./ticket-appearance";
+
 export type TicketGameType = "buy_bag_draw" | "wheel" | "scratch" | "direct";
 export type TicketGameStatus = "draft" | "active" | "paused";
 /** member=會員站自己抽（預設，結帳只發抽獎資格）；store=店家結帳自動抽。 */
@@ -35,6 +37,8 @@ export type TicketGameActivity = {
   startsOn: string | null;
   endsOn: string | null;
   prizes: TicketPrize[];
+  /** 外觀設計（appearance jsonb）；null／未填＝會員站用預設外觀。 */
+  appearance?: ActivityAppearance | null;
 };
 
 export const ticketDrawModeLabels: Record<TicketDrawMode, string> = {

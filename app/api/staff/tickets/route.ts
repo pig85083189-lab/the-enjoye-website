@@ -13,6 +13,10 @@ import {
 } from "@/lib/tickets/ticket-game";
 import { ticketTemplateSets } from "@/lib/tickets/ticket-templates";
 import {
+  normalizeAppearance,
+  validateAppearance,
+} from "@/lib/tickets/ticket-appearance";
+import {
   quoteCourseTicketPurchase,
   quoteTicketRedemption,
   validateRedemptionLines,
@@ -192,6 +196,18 @@ function isMissingStoredValueSetup(error: { code?: string; message?: string } | 
   );
 }
 
+const appearanceSetupMessage =
+  "SQL 未執行：活動外觀設計-2026-12-12.sql（Finance）。執行前外觀不能儲存，活動設計、結帳與抽獎資格不受影響。";
+
+function isMissingAppearanceSetup(error: { code?: string; message?: string } | null): boolean {
+  return Boolean(
+    error &&
+      (error.code === "PGRST204" ||
+        error.code === "42703" ||
+        /appearance/.test(error.message ?? "")),
+  );
+}
+
 const redemptionSetupMessage =
   "票券核銷表還沒建立。請先在 Finance SQL Editor 執行「票券核銷-餘額與紀錄表」SQL，再回來結帳核銷。";
 
@@ -238,6 +254,10 @@ function activityFromRow(row: Record<string, unknown>): TicketGameActivity {
     prizes: Array.isArray(row.prizes)
       ? (row.prizes as TicketGameActivity["prizes"])
       : [],
+    appearance:
+      row.appearance && typeof row.appearance === "object"
+        ? normalizeAppearance(row.appearance, row.game_type as TicketGameActivity["gameType"])
+        : null,
   };
 }
 
@@ -275,7 +295,11 @@ async function loadAll(db: Db, orgId: string) {
   const drawModeProbe = await db.from("ticket_game_activities").select("draw_mode").eq("organization_id", orgId).limit(1);
   const qualificationProbe = await db.from("ticket_draw_qualifications").select("id").eq("organization_id", orgId).limit(1);
   const memberDrawSetupRequired = Boolean(drawModeProbe.error || qualificationProbe.error);
+  const appearanceProbe = await db.from("ticket_game_activities").select("appearance").eq("organization_id", orgId).limit(1);
+  const appearanceSetupRequired = isMissingAppearanceSetup(appearanceProbe.error);
   return {
+    appearanceSetupRequired,
+    appearanceSetupMessage: appearanceSetupRequired ? appearanceSetupMessage : "",
     memberDrawSetupRequired,
     memberDrawSetupMessage: memberDrawSetupRequired
       ? "SQL 未執行：會員站抽獎資格-2026-12-12.sql（Finance）。執行前會員站抽獎活動不能儲存、福袋不能收款；店家結帳自動抽、直接發送、儲值不受影響。"
@@ -506,6 +530,10 @@ export async function POST(req: Request) {
     if (!activity || typeof activity !== "object") return reply({ error: "格式錯誤" }, 400);
     const error = validateTicketGame(activity);
     if (error) return reply({ error }, 400);
+    if (activity.appearance != null) {
+      const appearanceError = validateAppearance(activity.appearance);
+      if (appearanceError) return reply({ error: appearanceError }, 400);
+    }
     const ticketIds = activity.prizes.map((prize) => prize.ticketId);
     if (ticketIds.some((id) => !uuidPattern.test(id))) {
       return reply({ error: "獎品票要先儲存到雲端票券庫，才能選進活動" }, 400);
@@ -544,6 +572,10 @@ export async function POST(req: Request) {
       starts_on: activity.startsOn,
       ends_on: activity.endsOn,
       prizes: activity.prizes,
+      // 沒帶 appearance 就不覆寫既有外觀；帶了才存（SQL 未執行時下面 fail-closed）。
+      ...(activity.appearance != null
+        ? { appearance: normalizeAppearance(activity.appearance, activity.gameType) }
+        : {}),
       created_by: auth.actor,
       updated_at: new Date().toISOString(),
     };
@@ -569,6 +601,8 @@ export async function POST(req: Request) {
     }
     if (result.error && /designated_product/.test(result.error.message ?? ""))
       return reply({ setupRequired: true, error: "SQL 未執行：指定商品福袋抽獎-2026-12-11.sql。先不要開始活動。" }, 409);
+    if (result.error && isMissingAppearanceSetup(result.error))
+      return reply({ setupRequired: true, appearanceSetupRequired: true, error: appearanceSetupMessage }, 409);
     if (result.error) return isMissingTable(result.error) ? setupReply() : reply({ error: "儲存活動失敗" }, 503);
     if (!result.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
     // 指定商品福袋是虛擬活動商品：關閉庫存追蹤，避免庫存 0 卡住商品結帳。
@@ -577,6 +611,40 @@ export async function POST(req: Request) {
         .eq("organization_id", auth.orgId).eq("id", activity.designatedProductId);
       if (policy.error) console.error("[tickets] designated bag inventory policy update failed:", policy.error.code ?? "", policy.error.message ?? "");
     }
+    return reply({ activity: activityFromRow(result.data) });
+  }
+
+  if (x.action === "saveAppearance") {
+    const activityId = typeof x.activityId === "string" ? x.activityId : "";
+    if (!uuidPattern.test(activityId)) return reply({ error: "請先選活動" }, 400);
+    const appearanceError = validateAppearance(x.appearance);
+    if (appearanceError) return reply({ error: appearanceError }, 400);
+    const found = await db
+      .from("ticket_game_activities")
+      .select("id,game_type")
+      .eq("organization_id", auth.orgId)
+      .eq("id", activityId)
+      .maybeSingle();
+    if (found.error) return isMissingTable(found.error) ? setupReply() : reply({ error: "讀取活動失敗" }, 503);
+    if (!found.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
+    const appearance = normalizeAppearance(
+      x.appearance,
+      found.data.game_type as TicketGameActivity["gameType"],
+    );
+    // coverPath 只能是自己店上傳的圖，避免存進別店 storage 路徑。
+    if (appearance.coverPath && !appearance.coverPath.startsWith(`${auth.orgId}/appearance/`))
+      return reply({ error: "封面圖片路徑錯誤，請重新上傳" }, 400);
+    const result = await db
+      .from("ticket_game_activities")
+      .update({ appearance, updated_at: new Date().toISOString() })
+      .eq("organization_id", auth.orgId)
+      .eq("id", activityId)
+      .select("*")
+      .maybeSingle();
+    if (result.error && isMissingAppearanceSetup(result.error))
+      return reply({ setupRequired: true, appearanceSetupRequired: true, error: appearanceSetupMessage }, 409);
+    if (result.error) return isMissingTable(result.error) ? setupReply() : reply({ error: "儲存外觀失敗" }, 503);
+    if (!result.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
     return reply({ activity: activityFromRow(result.data) });
   }
 
@@ -1356,6 +1424,7 @@ export async function POST(req: Request) {
           name: activity.name,
           topUpAmount: activity.topUpAmount,
           bagPrice: activity.bagPrice,
+          appearance: activity.appearance ?? null,
           totalAmount: (activity.topUpAmount ?? 0) + (activity.bagPrice ?? 0),
         })),
     });
