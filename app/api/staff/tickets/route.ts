@@ -553,6 +553,12 @@ export async function POST(req: Request) {
       return reply({ setupRequired: true, error: "SQL 未執行：指定商品福袋抽獎-2026-12-11.sql。先不要開始活動。" }, 409);
     if (result.error) return isMissingTable(result.error) ? setupReply() : reply({ error: "儲存活動失敗" }, 503);
     if (!result.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
+    // 指定商品福袋是虛擬活動商品：關閉庫存追蹤，避免庫存 0 卡住商品結帳。
+    if (activity.designatedProductId) {
+      const policy = await db.from("products").update({ tracks_inventory: false })
+        .eq("organization_id", auth.orgId).eq("id", activity.designatedProductId);
+      if (policy.error) console.error("[tickets] designated bag inventory policy update failed:", policy.error.code ?? "", policy.error.message ?? "");
+    }
     return reply({ activity: activityFromRow(result.data) });
   }
 

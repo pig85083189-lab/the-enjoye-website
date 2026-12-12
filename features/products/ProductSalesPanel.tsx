@@ -157,6 +157,9 @@ export function ProductSalesPanel({
   // no bag product checks out normally and shows no bag warning.
   const cartHasBag = lines.some(line=>products.find(product=>product.id===line.id)?.name.includes("福袋"));
   const validSplit = !splitMethod || (method !== splitMethod && Number.isInteger(firstAmount) && firstAmount > 0 && firstAmount < total);
+  const stockShortage = lines.find(line => line.product && line.product.tracksInventory !== false
+    && !designatedIds.includes(line.id)
+    && stockByProductId?.[line.id] !== undefined && line.quantity > (stockByProductId?.[line.id] ?? 0));
 
   async function run(task: () => Promise<void>) {
     if (running.current) return;
@@ -230,8 +233,9 @@ export function ProductSalesPanel({
         result = await request({ organizationId }, sale);
       } catch (cause) {
         if (cause instanceof ReceiptRequestError && cause.rolledBack) {
+          // 資料庫已 rollback、沒有收款：保留購物車、會員與勾選，
+          // 員工照錯誤訊息修正後直接再按結帳即可。
           setPending(null);
-          clearQuote();
           onStockChanged();
         }
         throw cause;
@@ -346,7 +350,9 @@ export function ProductSalesPanel({
                       className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface">
                       <div className="relative flex h-[104px] items-center justify-center bg-primary-light text-3xl font-semibold text-primary" aria-hidden>
                         {product.name.slice(0,1)}
-                        {stock!==undefined && <span className="absolute right-2 top-2 rounded-full bg-[#74243a] px-2 py-0.5 text-[11px] font-medium text-white">庫存 {stock}</span>}
+                        {designatedIds.includes(product.id)
+                          ? <span className="absolute right-2 top-2 rounded-full bg-[#74243a] px-2 py-0.5 text-[11px] font-medium text-white">活動福袋</span>
+                          : stock!==undefined && <span className="absolute right-2 top-2 rounded-full bg-[#74243a] px-2 py-0.5 text-[11px] font-medium text-white">庫存 {stock}</span>}
                       </div>
                       <div className="flex flex-1 flex-col p-3">
                         <p className="min-h-[2.6rem] text-sm font-medium leading-snug">{product.name}</p>
@@ -465,7 +471,8 @@ export function ProductSalesPanel({
                 {bagIdsState==="failed" && cartHasBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋清單讀取失敗，請重新整理。</p>}
                 {bagIdsState==="setup" && cartHasBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋活動未設定，請到活動設計選指定商品並開始活動。</p>}
                 {cartHasUnlinkedBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋未連結活動，請到活動設計選指定商品並開始活動。</p>}
-                <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || cartHasUnlinkedBag || ((bagIdsState==="failed" || bagIdsState==="setup") && cartHasBag) || (!pending && (!confirmed || !validSplit || !lines.length))}>
+                {stockShortage?.product && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">庫存不足：{stockShortage.product.name} 庫存 {stockByProductId?.[stockShortage.id] ?? 0}，購物車 {stockShortage.quantity} 件。</p>}
+                <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || cartHasUnlinkedBag || Boolean(stockShortage) || ((bagIdsState==="failed" || bagIdsState==="setup") && cartHasBag) || (!pending && (!confirmed || !validSplit || !lines.length))}>
                   {pending && !busy ? "用原交易編號重試" : `完成商品結帳 · ${formatTwd(total)}`}
                 </Button>
               </aside>
