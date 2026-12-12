@@ -100,6 +100,34 @@ async function designatedActivities(db: FinanceDb, org: string, productIds: stri
   };
 }
 
+// 福袋未連結時查真正原因：活動不存在、組織不一致、未開始、期間外、
+// 儲值/直接發送活動誤選指定商品、價格不符。只回短文案，不洩漏其他組織資料。
+async function designatedBagProblem(
+  db: FinanceDb, org: string, productIds: string[],
+): Promise<string> {
+  const fallback = "福袋未連結活動，請到活動設計選指定商品並開始活動。本次沒有收款。";
+  const result = await db.from("ticket_game_activities")
+    .select("organization_id,status,game_type,top_up_amount,bag_price,starts_on,ends_on,designated_product_id")
+    .in("designated_product_id", productIds);
+  if (result.error || !result.data?.length) return fallback;
+  const today = new Date().toISOString().slice(0, 10);
+  for (const row of result.data) {
+    if (String(row.organization_id) !== org)
+      return "福袋活動組織不一致，請在目前組織的活動設計重新選指定商品。本次沒有收款。";
+    if (row.status !== "active")
+      return `福袋活動未開始（狀態 ${row.status}），請到活動設計開始活動。本次沒有收款。`;
+    if (row.starts_on && today < row.starts_on)
+      return `福袋活動尚未開始（${row.starts_on} 起），請核對活動期間。本次沒有收款。`;
+    if (row.ends_on && today > row.ends_on)
+      return `福袋活動已結束（${row.ends_on} 止），請核對活動期間。本次沒有收款。`;
+    if (row.top_up_amount)
+      return "這是儲值活動，不能用指定商品抽獎，請改選一般福袋活動。本次沒有收款。";
+    if (row.game_type === "direct")
+      return "這是直接發送活動，不能買福袋抽獎，請改選抽獎活動。本次沒有收款。";
+  }
+  return fallback;
+}
+
 // 結帳前檢查：把資料庫函式/trigger 的通用失敗（23514/22023）提前拆成員工看得懂的
 // 具體原因。指定商品福袋是虛擬活動商品，不受一般商品庫存限制；一般商品庫存檢查保留。
 async function checkoutPreflight(
@@ -110,7 +138,7 @@ async function checkoutPreflight(
 ): Promise<string | null> {
   const customer = await db.from("customers").select("id,status,full_name")
     .eq("organization_id", org).eq("id", customerId).maybeSingle();
-  if (customer.error) return "會員資料暫時無法確認，請重新整理。本次沒有收款。";
+  if (customer.error) { console.error("[products/receipts] preflight customer read failed:", customer.error.code ?? "", customer.error.message ?? ""); return `會員資料讀取失敗（代碼 ${customer.error.code ?? "未知"}），本次沒有收款，請截圖回報。`; }
   if (!customer.data) return "找不到這位會員，請重新選擇會員。本次沒有收款。";
   if (customer.data.status !== "ACTIVE") return `會員狀態異常（${customer.data.full_name ?? "會員"}），請重新選擇會員。本次沒有收款。`;
 
@@ -118,7 +146,7 @@ async function checkoutPreflight(
   const products = await db.from("products")
     .select("id,name,price_minor,currency,is_active,tracks_inventory")
     .eq("organization_id", org).in("id", productIds);
-  if (products.error) return "商品資料暫時無法確認，請重新整理。本次沒有收款。";
+  if (products.error) { console.error("[products/receipts] preflight products read failed:", products.error.code ?? "", products.error.message ?? ""); return `商品資料讀取失敗（代碼 ${products.error.code ?? "未知"}），本次沒有收款，請截圖回報。`; }
   const byId = new Map((products.data ?? []).map((row) => [String(row.id), row]));
   const designatedIds = new Set(designated.activities.map((row) => String(row.designated_product_id)));
 
@@ -164,21 +192,51 @@ async function checkoutPreflight(
   return null;
 }
 
-// 資料庫函式/trigger 失敗訊息 → 員工短文案。不要再回通用一句。
-function settlementErrorMessage(error: { code?: string; message?: string } | null): string | null {
+// 資料庫函式/trigger 失敗訊息 → 員工短文案。不要再回通用一句：
+// 已知原因寫具體修正方式，未知原因顯示代碼與原始訊息方便截圖回報。
+function settlementErrorMessage(error: { code?: string; message?: string; details?: string } | null): string {
   const message = error?.message ?? "";
-  if (/Insufficient product stock/.test(message)) return "庫存不足，請核對商品庫存。本次沒有收款。";
-  if (/paid_bag_requires_dedicated_checkout/.test(message))
-    return "福袋未連結進行中活動，請到活動設計選指定商品並開始活動。本次沒有收款。";
-  if (/Retail location or customer unavailable/.test(message))
-    return "會員或分店狀態異常，請重新選擇。本次沒有收款。";
-  if (/Retail price or availability changed|Product unavailable or its price changed/.test(message))
-    return "商品價格或狀態已變更，請重新整理購物車。本次沒有收款。";
-  if (/award_invalid_member/.test(message)) return "會員狀態異常，中獎權益不能用。本次沒有收款。";
-  if (/award_product_unavailable/.test(message)) return "商品已下架，中獎權益不能用。本次沒有收款。";
-  if (/award_unavailable|award_repeated|award_protected/.test(message))
-    return "中獎權益已使用或不適用，請取消權益後再結帳。本次沒有收款。";
-  return null;
+  const code = error?.code ?? "";
+  const known: [RegExp, string][] = [
+    [/Insufficient product stock/, "庫存不足，請核對商品庫存。本次沒有收款。"],
+    [/paid_bag_requires_dedicated_checkout|paid_bag_requires_payment|manual_grant_not_allowed/,
+      "福袋未連結進行中活動，請到活動設計選指定商品並開始活動。本次沒有收款。"],
+    [/paid_bag_release_closed/, "福袋活動已關閉，請到活動設計重新開始活動。本次沒有收款。"],
+    [/paid_bag_invalid_scope|paid_bag_invalid_cart/, "福袋活動設定不完整，請到活動設計核對指定商品與獎品。本次沒有收款。"],
+    [/Retail location or customer unavailable|Retail location unavailable/, "分店狀態異常，請重新選擇分店。本次沒有收款。"],
+    [/Retail customer unavailable/, "會員狀態異常，請重新選擇會員。本次沒有收款。"],
+    [/Retail price or availability changed|Product unavailable or its price changed|Retail price or ticket discount changed/,
+      "商品價格或狀態已變更，請重新整理購物車。本次沒有收款。"],
+    [/Mixed product checkout is disabled|Product receipts require server settlement|Product receipt is not settled/,
+      "結帳後端設定不完整（收據保護），請截圖回報。本次沒有收款。"],
+    [/Invalid retail settlement|Invalid ticket retail settlement/, "結帳資料不完整，請重新確認會員、分店與收款方式。本次沒有收款。"],
+    [/Invalid product lines/, "購物車商品或數量有誤，請移出後重新加入。本次沒有收款。"],
+    [/Invalid payments|Award settlement required/, "收款方式或金額有誤，請重新確認。本次沒有收款。"],
+    [/Retail request payload changed/, "這筆結帳已送出且內容不同，請重新整理後再結帳。本次沒有收款。"],
+    [/award_invalid_member/, "會員狀態異常，中獎權益不能用。本次沒有收款。"],
+    [/award_product_unavailable/, "商品已下架，中獎權益不能用。本次沒有收款。"],
+    [/award_invalid_cart/, "中獎權益不適用這台購物車，請取消權益後再結帳。本次沒有收款。"],
+    [/award_unavailable|award_repeated|award_protected/, "中獎權益已使用或不適用，請取消權益後再結帳。本次沒有收款。"],
+    [/Ticket unavailable/, "票券不能用，請核對票券狀態。本次沒有收款、沒有扣票。"],
+    [/Ticket does not belong to customer/, "這張票不是這位會員的，請重新選擇會員或票券。本次沒有收款、沒有扣票。"],
+    [/Ticket is not a product ticket/, "這張票不能用在商品結帳，請改選產品票。本次沒有收款、沒有扣票。"],
+    [/Ticket expired/, "票券已到期，請取消票券後再結帳。本次沒有收款、沒有扣票。"],
+    [/Ticket uses exhausted/, "票券次數已用完，請取消票券後再結帳。本次沒有收款、沒有扣票。"],
+    [/Ticket does not apply/, "票券不適用購物車商品，請取消票券後再結帳。本次沒有收款、沒有扣票。"],
+  ];
+  for (const [pattern, text] of known) if (pattern.test(message)) return text;
+  const constraint = message.match(/violates check constraint "([^"]+)"/);
+  if (constraint) return `結帳資料不符規則（${constraint[1]}），本次沒有收款，請截圖回報。`;
+  const fk = message.match(/violates foreign key constraint "([^"]+)"/);
+  if (fk) return `結帳資料連結有誤（${fk[1]}），本次沒有收款，請截圖回報。`;
+  if (code === "23505") return "這筆結帳編號已使用，請重新整理後再結帳。本次沒有收款。";
+  if (code === "23502") return "結帳資料缺欄位，本次沒有收款，請截圖回報。";
+  if (["PGRST202", "42883", "42P01", "42703"].includes(code)
+    || /does not exist|Could not find the function/.test(message))
+    return `結帳後端未建立（代碼 ${code || "未知"}），本次沒有收款，請先執行診斷 SQL 並截圖回報。`;
+  if (code === "42501") return "結帳權限不足，請換有結帳權限的帳號。本次沒有收款。";
+  const detail = message.replace(/\s+/g, " ").trim().slice(0, 90);
+  return `結帳失敗（代碼 ${code || "未知"}${detail ? "：" + detail : ""}），本次沒有收款，請截圖回報。`;
 }
 
 async function drawDesignatedBags(
@@ -315,13 +373,18 @@ export async function GET(request: Request) {
     // "no bag" as fact; legacy-table failures never reach the client.
     try {
       const { ids, sources } = await protectedBagProductIds(scope.db, scope.organization);
-      const designated = await scope.db.from("ticket_game_activities").select("designated_product_id")
+      const designated = await scope.db.from("ticket_game_activities")
+        .select("designated_product_id,game_type,top_up_amount,starts_on,ends_on")
         .eq("organization_id", scope.organization).eq("status", "active")
         .not("designated_product_id", "is", null);
       const designatedSetupRequired = Boolean(designated.error && /designated_product/.test(designated.error.message ?? ""));
       if (designated.error && !designatedSetupRequired) throw new Error("designated activity read failed");
+      const today = new Date().toISOString().slice(0, 10);
       const designatedProductIds = designatedSetupRequired ? []
-        : [...new Set((designated.data ?? []).map((row) => String(row.designated_product_id)))];
+        : [...new Set((designated.data ?? [])
+          .filter((row) => row.game_type !== "direct" && !row.top_up_amount
+            && (!row.starts_on || today >= row.starts_on) && (!row.ends_on || today <= row.ends_on))
+          .map((row) => String(row.designated_product_id)))];
       return reply({ bagProductIds: [...ids].filter((id) => !designatedProductIds.includes(id)),
         designatedProductIds, designatedSetupRequired, sources });
     } catch {
@@ -737,8 +800,9 @@ export async function POST(request: Request) {
       return reject("福袋活動未設定，先不要收款。", 409);
     designatedActivitiesCache = designated.activities;
     const designatedIds = new Set(designated.activities.map((row) => String(row.designated_product_id)));
-    if (items.some(line => protectedIds.has(line.productId) && !designatedIds.has(line.productId))) {
-      return reject("福袋未連結活動，請到活動設計選指定商品並開始活動。", 400);
+    const unlinked = items.filter(line => protectedIds.has(line.productId) && !designatedIds.has(line.productId));
+    if (unlinked.length) {
+      return reject(await designatedBagProblem(db, organization, unlinked.map((line) => line.productId)), 400);
     }
   } catch {
     console.error("[products/receipts] protected bag product lookup failed, falling back to Finance trigger");
@@ -760,12 +824,10 @@ export async function POST(request: Request) {
       const missing = ticketSettlement.error.code === "PGRST202" || ticketSettlement.error.code === "42883"
         || /settle_standalone_product_ticket_checkout/.test(ticketSettlement.error.message ?? "");
       if (missing) return reply({ error: "結帳用票券的後端還沒建立。請先在 Finance SQL Editor 執行「票券結帳-商品結帳核銷函式」SQL，再回來結帳；本次沒有收款、沒有扣票。", rolledBack: true }, 409);
-      if (ticketSettlement.error.code === "23514" || ticketSettlement.error.code === "22023") {
-        console.error("[products/receipts] ticket settlement failed:", ticketSettlement.error.code, ticketSettlement.error.message ?? "");
-        return reply({ error: settlementErrorMessage(ticketSettlement.error)
-          ?? "票券不能用，請核對票券狀態。本次沒有收款、沒有扣票。", rolledBack: true }, 409);
-      }
-      return reject("票券結帳未確認，請核對交易紀錄，重試時請使用同一筆交易編號", 409);
+      console.error("[products/receipts] ticket settlement failed (step=settle_ticket):",
+        ticketSettlement.error.code ?? "", ticketSettlement.error.message ?? "",
+        ticketSettlement.error.details ?? "");
+      return reply({ error: settlementErrorMessage(ticketSettlement.error), rolledBack: true }, 409);
     }
     const drawn = await drawDesignatedBags(db, organization, staff.userId, body.customerId,
       String(ticketSettlement.data), items);
@@ -774,13 +836,12 @@ export async function POST(request: Request) {
   const settlement = includesAward
     ? await db.rpc("settle_standalone_product_award_checkout", { ...args, p_payments: payments })
     : await db.rpc("settle_standalone_product_checkout", { ...args, p_method: body.method });
-  if (settlement.error?.code === "23514" || settlement.error?.code === "22023") {
-    console.error("[products/receipts] settlement failed:", settlement.error.code, settlement.error.message ?? "");
-    return reply({ error: settlementErrorMessage(settlement.error)
-      ?? "結帳未完成，請重新整理後再試。本次沒有收款。", rolledBack: true }, 409);
+  if (settlement.error) {
+    // 單一 RPC 交易失敗即 rollback，沒有收款；保留購物車/會員/勾選讓員工修正後重按。
+    console.error("[products/receipts] settlement failed (step=settle):",
+      settlement.error.code ?? "", settlement.error.message ?? "", settlement.error.details ?? "");
+    return reply({ error: settlementErrorMessage(settlement.error), rolledBack: true }, 409);
   }
-  if (settlement.error)
-    return reject("商品交易未確認，請核對庫存、價格與交易紀錄，重試時請使用同一筆交易編號", 409);
   const drawn = await drawDesignatedBags(db, organization, staff.userId, body.customerId,
     String(settlement.data), items);
   return reply({ transactionId: settlement.data, ...drawn });

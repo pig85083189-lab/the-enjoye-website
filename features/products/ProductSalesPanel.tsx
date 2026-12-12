@@ -39,13 +39,20 @@ class ReceiptRequestError extends Error {
 }
 
 async function request<T>(params: Record<string, string>, payload?: object): Promise<T> {
-  const response = await fetch(path + "?" + new URLSearchParams(params), {
-    cache: "no-store",
-    ...(payload && { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ organizationId: params.organizationId, ...payload }) }),
-  });
-  const data = await response.json();
-  if (!response.ok) throw new ReceiptRequestError(data.error || "商品交易操作未完成", data.rolledBack === true);
+  let response: Response;
+  try {
+    response = await fetch(path + "?" + new URLSearchParams(params), {
+      cache: "no-store",
+      ...(payload && { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ organizationId: params.organizationId, ...payload }) }),
+    });
+  } catch {
+    throw new ReceiptRequestError("網路連不上，結帳未送出。本次沒有收款，請確認網路後再按結帳。", true);
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new ReceiptRequestError(
+    data?.error || `結帳失敗（代碼 HTTP ${response.status}），本次沒有收款，請截圖回報。`,
+    data?.rolledBack === true);
   return data;
 }
 
@@ -535,7 +542,7 @@ export function ProductSalesPanel({
           setDrawRetry(null);
           setNotice(`抽中：${(result.draws??[]).map((d)=>d.ticketName).join("、")}。已進會員票券包。`);
         })}>重試抽獎（不再付款）</Button></div>}
-      {error && <p role="alert" className="text-sm text-text">{error}</p>}
+      {error && (historyOnly || !member) && <p role="alert" className="text-sm text-text">{error}</p>}
     </details>
   </Card>;
 }
