@@ -36,3 +36,26 @@ test("切換後舊預設按鈕文字換新遊戲，自訂保留，遊戲樣式�
   const custom = normalizeAppearance({ buttonText: "抽我的好禮" }, "scratch");
   assert.equal(custom.buttonText, "抽我的好禮");
 });
+
+import { mergeAppearance, validateAppearance } from "./ticket-appearance";
+
+test("背景圖欄位正規化、驗證與部分更新保留", () => {
+  const withBg = normalizeAppearance({
+    backgroundUrl: "https://example.com/bg.jpg",
+    backgroundPath: "org/appearance/bg.jpg",
+  });
+  assert.equal(withBg.backgroundUrl, "https://example.com/bg.jpg");
+  assert.equal(withBg.backgroundPath, "org/appearance/bg.jpg");
+  assert.equal(validateAppearance(withBg), null);
+  assert.match(
+    validateAppearance({ ...withBg, backgroundUrl: "http://example.com/bg.jpg" }) ?? "",
+    /背景圖網址要用 https/,
+  );
+  assert.match(
+    validateAppearance({ ...withBg, backgroundPath: "../bg.jpg" }) ?? "",
+    /背景圖路徑錯誤/,
+  );
+  const merged = mergeAppearance(withBg, { buttonText: "抽好禮" });
+  assert.equal(merged.backgroundPath, "org/appearance/bg.jpg");
+  assert.equal(normalizeAppearance(null).backgroundUrl, "");
+});

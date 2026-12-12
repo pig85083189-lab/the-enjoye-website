@@ -580,6 +580,14 @@ export async function POST(req: Request) {
       mergedAppearance = mergeAppearance(existingAppearance, activity.appearance, activity.gameType);
       const appearanceError = validateAppearance(mergedAppearance);
       if (appearanceError) return reply({ error: appearanceError }, 400);
+      const normalizedForCheck = normalizeAppearance(mergedAppearance, activity.gameType);
+      if (
+        (normalizedForCheck.coverPath &&
+          !normalizedForCheck.coverPath.startsWith(`${auth.orgId}/appearance/`)) ||
+        (normalizedForCheck.backgroundPath &&
+          !normalizedForCheck.backgroundPath.startsWith(`${auth.orgId}/appearance/`))
+      )
+        return reply({ error: "圖片路徑錯誤，請重新上傳" }, 400);
     }
     const ticketIds = activity.prizes.map((prize) => prize.ticketId);
     if (ticketIds.some((id) => !uuidPattern.test(id))) {
@@ -698,9 +706,14 @@ export async function POST(req: Request) {
     const appearanceError = validateAppearance(merged);
     if (appearanceError) return reply({ error: appearanceError }, 400);
     const appearance = normalizeAppearance(merged, nextGameType);
-    // coverPath 只能是自己店上傳的圖，避免存進別店 storage 路徑。
+    // coverPath／backgroundPath 只能是自己店上傳的圖，避免存進別店 storage 路徑。
     if (appearance.coverPath && !appearance.coverPath.startsWith(`${auth.orgId}/appearance/`))
       return reply({ error: "封面圖片路徑錯誤，請重新上傳" }, 400);
+    if (
+      appearance.backgroundPath &&
+      !appearance.backgroundPath.startsWith(`${auth.orgId}/appearance/`)
+    )
+      return reply({ error: "背景圖路徑錯誤，請重新上傳" }, 400);
     // game_type 與 appearance 同一列一次更新（原子）：客人不會看到一半新一半舊。
     // 附帶原本 game_type 條件，兩人同時切換時後存的會失敗並提示重新讀取，不互相覆蓋。
     // 已發未抽資格不動：客人改用新遊戲抽同一獎品池，防重抽沿用資格原子 claim。
