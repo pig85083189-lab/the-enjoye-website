@@ -39,29 +39,34 @@ type FinanceDb = NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>;
 async function protectedBagProductIds(db: FinanceDb, org: string) {
   const ids = new Set<string>();
   const sources = { releases: 0, versions: 0, cartReleases: 0, nameMatched: 0 };
-  // A failed legacy read must not fail the whole bag list (that left staff with
-  // a generic "cannot read" message and no way to sell a designated bag):
-  // report partial instead. Bag-named products and the Finance trigger remain
-  // as backstops, and designated products are read separately.
-  let partial = false;
+  // Legacy bag tables only help identify old bag products. A failed legacy
+  // read must not affect the designated-product flow at all: no partial flag,
+  // no staff-facing warning. Bag-named products (name rule, also enforced in
+  // the client from the catalog) and the Finance trigger remain as backstops,
+  // and designated products are read separately. Log server-side only so the
+  // underlying cause stays diagnosable without scaring staff.
+  const logLegacy = (source: string, error: { code?: string; message?: string } | null) => {
+    if (error) console.error(`[products/receipts] legacy bag read failed (${source}):`, error.code ?? "", error.message ?? "");
+  };
   const readConfig = (config: unknown) => {
     const c = config as { oilBag?: { productId?: unknown }; courseBag?: { productId?: unknown } } | null;
     for (const value of [c?.oilBag?.productId, c?.courseBag?.productId]) if (typeof value === "string" && value) ids.add(value);
   };
   const releases = await db.from("special_activity_free_bag_releases").select("activity_id,version").eq("organization_id", org);
-  if (releases.error) partial = true;
+  logLegacy("releases", releases.error);
   sources.releases = releases.data?.length ?? 0;
   const activityIds = [...new Set((releases.data ?? []).map(row => row.activity_id))];
   const wanted = new Set((releases.data ?? []).map(row => row.activity_id + ":" + row.version));
   if (activityIds.length) {
     const versions = await db.from("special_activity_qualification_versions").select("activity_id,version,configuration").in("activity_id", activityIds);
-    if (versions.error) partial = true;
+    logLegacy("versions", versions.error);
     for (const row of versions.data ?? []) {
       if (!wanted.has(row.activity_id + ":" + row.version)) continue;
       sources.versions++;
       readConfig(row.configuration);
     }
     const cartReleases = await db.from("special_activity_oil_cart_releases").select("activity_id,version,configuration").in("activity_id", activityIds);
+    logLegacy("cartReleases", cartReleases.error);
     if (!cartReleases.error) for (const row of cartReleases.data ?? []) {
       if (!wanted.has(row.activity_id + ":" + row.version)) continue;
       sources.cartReleases++;
@@ -69,11 +74,11 @@ async function protectedBagProductIds(db: FinanceDb, org: string) {
     }
   }
   const named = await db.from("products").select("id,name").eq("organization_id", org).ilike("name", "%福袋%");
-  if (named.error) partial = true;
-  else for (const row of named.data ?? []) { ids.add(row.id); sources.nameMatched++; }
+  logLegacy("named", named.error);
+  if (!named.error) for (const row of named.data ?? []) { ids.add(row.id); sources.nameMatched++; }
   const courseBag = await db.from("products").select("id").eq("organization_id", org).eq("app_id", "special-activity-new-course-bag");
   if (!courseBag.error) for (const row of courseBag.data ?? []) ids.add(row.id);
-  return { ids, sources, partial };
+  return { ids, sources };
 }
 
 
@@ -224,10 +229,11 @@ export async function GET(request: Request) {
     // the Finance trigger special_activity_guard_paid_bag_receipt rejects them in a
     // standalone settle (paid_bag_requires_dedicated_checkout). Return their ids so
     // the checkout grid can hide them instead of letting staff add a bag that can
-    // never settle. A failed read answers 503 (never an empty list), so the client
-    // knows the list is unknown instead of treating "no bag" as fact.
+    // never settle. Only a failed designated-activity read answers 503 (never
+    // an empty list), so the client blocks bag checkout instead of treating
+    // "no bag" as fact; legacy-table failures never reach the client.
     try {
-      const { ids, sources, partial } = await protectedBagProductIds(scope.db, scope.organization);
+      const { ids, sources } = await protectedBagProductIds(scope.db, scope.organization);
       const designated = await scope.db.from("ticket_game_activities").select("designated_product_id")
         .eq("organization_id", scope.organization).eq("status", "active")
         .not("designated_product_id", "is", null);
@@ -236,7 +242,7 @@ export async function GET(request: Request) {
       const designatedProductIds = designatedSetupRequired ? []
         : [...new Set((designated.data ?? []).map((row) => String(row.designated_product_id)))];
       return reply({ bagProductIds: [...ids].filter((id) => !designatedProductIds.includes(id)),
-        designatedProductIds, designatedSetupRequired, partial, sources });
+        designatedProductIds, designatedSetupRequired, sources });
     } catch {
       return reject("暫時無法讀取福袋商品", 503);
     }
