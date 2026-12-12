@@ -37,7 +37,7 @@ export type TicketGameActivity = {
   startsOn: string | null;
   endsOn: string | null;
   prizes: TicketPrize[];
-  /** 外觀設計（appearance jsonb）；null／未填＝會員站用預設外觀。 */
+  /** 活動頁面設計（appearance jsonb）；null／未填＝會員站用預設頁面。 */
   appearance?: ActivityAppearance | null;
 };
 

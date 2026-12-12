@@ -266,14 +266,14 @@ export function TicketGameDesignerClient() {
         <li className="rounded-xl border border-stone-200 bg-white px-3 py-2">
           3{" "}
           <a className="text-pink-700 underline" href="/staff/special-activities">
-            外觀設計
+            活動頁面設計
           </a>
         </li>
         <li className="rounded-xl border border-stone-200 bg-white px-3 py-2">4 開始活動</li>
       </ol>
       {appearanceSetupRequired ? (
         <p className="mt-2 text-sm font-bold text-[#74243a]">
-          外觀設計 SQL 未執行：活動外觀設計-2026-12-12.sql（Finance）。活動設計與開始活動不受影響。
+          活動頁面設計 SQL 未執行：活動外觀設計-2026-12-12.sql（Finance）。活動設計與開始活動不受影響。
         </p>
       ) : null}
       <p className="mt-2 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">{message}</p>
@@ -502,7 +502,7 @@ export function TicketGameDesignerClient() {
               href="/staff/special-activities"
               className="rounded-xl border border-pink-700 px-4 py-3 font-bold text-pink-700"
             >
-              3 外觀設計
+              3 活動頁面設計
             </a>
             <button
               type="button"
