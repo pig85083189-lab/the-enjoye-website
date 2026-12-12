@@ -8,8 +8,10 @@ import {
 } from "@/lib/tickets/ticket-definitions";
 import {
   pickTicketPrize,
+  validateGameTypeSwitch,
   validateTicketGame,
   type TicketGameActivity,
+  type TicketGameType,
 } from "@/lib/tickets/ticket-game";
 import { ticketTemplateSets } from "@/lib/tickets/ticket-templates";
 import {
@@ -666,7 +668,7 @@ export async function POST(req: Request) {
       return reply({ error: "活動頁資料格式錯誤" }, 400);
     const found = await db
       .from("ticket_game_activities")
-      .select("id,game_type,appearance")
+      .select("id,game_type,appearance,status,top_up_amount")
       .eq("organization_id", auth.orgId)
       .eq("id", activityId)
       .maybeSingle();
@@ -674,32 +676,51 @@ export async function POST(req: Request) {
       return reply({ setupRequired: true, appearanceSetupRequired: true, error: appearanceSetupMessage }, 409);
     if (found.error) return isMissingTable(found.error) ? setupReply() : reply({ error: "讀取活動失敗" }, 503);
     if (!found.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
+    // 遊戲樣式切換（活動頁面設計）：只改 game_type，不動獎品池與已發未抽資格。
+    // 直接發送／儲值活動維持原玩法；沒帶 gameType 就維持原本遊戲。
+    const currentGameType = found.data.game_type as TicketGameType;
+    const nextGameType = (x.gameType ?? currentGameType) as TicketGameType;
+    if (nextGameType !== currentGameType) {
+      const switchError = validateGameTypeSwitch(currentGameType, x.gameType, {
+        topUpAmount: typeof found.data.top_up_amount === "number"
+          ? found.data.top_up_amount
+          : null,
+      });
+      if (switchError) return reply({ error: switchError }, 400);
+    }
     // 部分更新：沒帶的欄位保留既有活動頁設定，不覆寫。
+    // 外觀以切換後的新遊戲正規化：舊預設按鈕文字自動換新遊戲的。
     const merged = mergeAppearance(
       found.data.appearance ?? null,
       x.appearance,
-      found.data.game_type as TicketGameActivity["gameType"],
+      nextGameType,
     );
     const appearanceError = validateAppearance(merged);
     if (appearanceError) return reply({ error: appearanceError }, 400);
-    const appearance = normalizeAppearance(
-      merged,
-      found.data.game_type as TicketGameActivity["gameType"],
-    );
+    const appearance = normalizeAppearance(merged, nextGameType);
     // coverPath 只能是自己店上傳的圖，避免存進別店 storage 路徑。
     if (appearance.coverPath && !appearance.coverPath.startsWith(`${auth.orgId}/appearance/`))
       return reply({ error: "封面圖片路徑錯誤，請重新上傳" }, 400);
+    // game_type 與 appearance 同一列一次更新（原子）：客人不會看到一半新一半舊。
+    // 附帶原本 game_type 條件，兩人同時切換時後存的會失敗並提示重新讀取，不互相覆蓋。
+    // 已發未抽資格不動：客人改用新遊戲抽同一獎品池，防重抽沿用資格原子 claim。
     const result = await db
       .from("ticket_game_activities")
-      .update({ appearance, updated_at: new Date().toISOString() })
+      .update({
+        appearance,
+        game_type: nextGameType,
+        updated_at: new Date().toISOString(),
+      })
       .eq("organization_id", auth.orgId)
       .eq("id", activityId)
+      .eq("game_type", currentGameType)
       .select("*")
       .maybeSingle();
     if (result.error && isMissingAppearanceSetup(result.error))
       return reply({ setupRequired: true, appearanceSetupRequired: true, error: appearanceSetupMessage }, 409);
     if (result.error) return isMissingTable(result.error) ? setupReply() : reply({ error: "儲存活動頁失敗" }, 503);
-    if (!result.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
+    if (!result.data)
+      return reply({ error: "活動剛被其他人改過，請重新讀取再儲存" }, 409);
     return reply({ activity: activityFromRow(result.data) });
   }
 

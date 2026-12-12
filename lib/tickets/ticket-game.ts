@@ -139,3 +139,25 @@ export function prizeProbability(prize: TicketPrize, prizes: TicketPrize[]): num
   const total = prizes.reduce((sum, item) => sum + Math.max(item.weight, 0), 0);
   return total > 0 ? Math.round((prize.weight / total) * 1000) / 10 : 0;
 }
+
+/** 活動頁面設計可切換的遊戲樣式（直接發送維持，不切換）。 */
+export const switchableGameTypes: TicketGameType[] = ["buy_bag_draw", "wheel", "scratch"];
+
+/**
+ * 切換遊戲樣式的安全檢查：只在買福袋抽獎／幸運轉盤／刮刮樂之間切換，
+ * 直接發送與儲值活動維持原玩法。切換只改活動的 game_type，
+ * 已發未抽資格（ticket_draw_qualifications）與獎品池（prizes）都不動，
+ * 客人用新遊戲抽同一獎品池，資格消耗與防重抽沿用原本原子 claim。
+ * 通過回傳 null，否則回傳給員工看的短訊息。
+ */
+export function validateGameTypeSwitch(
+  current: TicketGameType,
+  next: unknown,
+  options: { topUpAmount?: number | null } = {},
+): string | null {
+  if (typeof next !== "string" || !switchableGameTypes.includes(next as TicketGameType))
+    return "遊戲樣式請選買福袋抽獎、幸運轉盤或刮刮樂";
+  if (current === "direct") return "直接發送活動維持原玩法，不能切換遊戲樣式";
+  if (options.topUpAmount) return "儲值活動維持原玩法，不能切換遊戲樣式";
+  return null;
+}
