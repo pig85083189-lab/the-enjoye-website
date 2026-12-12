@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   appearanceExamples,
   defaultAppearance,
+  mergeAppearance,
   normalizeAppearance,
   validateAppearance,
 } from "./ticket-appearance";
@@ -31,6 +32,77 @@ describe("activity appearance", () => {
     expect(normalized.gameStyle.wheelColors.length).toBeGreaterThanOrEqual(2);
     expect(normalized.buttonText).toBe("刮開刮刮樂");
     expect(normalizeAppearance(null)).toEqual(defaultAppearance("buy_bag_draw"));
+  });
+
+  it("old appearance without page fields normalizes with defaults", () => {
+    const old = {
+      version: 1,
+      coverUrl: "",
+      coverPath: "",
+      coverEmoji: "🧧",
+      primaryColor: "#be123c",
+      buttonText: "開啟我的福袋",
+      winTitle: "恭喜抽中！",
+      winText: "票券已放進你的票券包。",
+      gameStyle: {
+        bagEmoji: "🧧",
+        bagColor: "#fff1f2",
+        wheelColors: ["#fbcfe8", "#fde68a"],
+        scratchCoverColor: "#fda4af",
+        scratchText: "刮開看看",
+        directEmoji: "🎟️",
+      },
+    };
+    const normalized = normalizeAppearance(old, "wheel");
+    expect(normalized.introText).toBe("");
+    expect(normalized.howToText).toBe("");
+    expect(normalized.prizeDisplay).toBe("tag");
+    expect(normalized.gameStyle.scratchImageUrl).toBe("");
+    expect(validateAppearance(normalized)).toBeNull();
+    expect(normalizeAppearance({ ...old, prizeDisplay: "grid" }).prizeDisplay).toBe("tag");
+    expect(normalizeAppearance({ ...old, prizeDisplay: "card" }).prizeDisplay).toBe("card");
+  });
+
+  it("validates page text, prize display and scratch image", () => {
+    const base = defaultAppearance("scratch");
+    expect(validateAppearance({ ...base, introText: "介紹", howToText: "怎麼參加" })).toBeNull();
+    expect(validateAppearance({ ...base, introText: "x".repeat(301) })).toContain("活動介紹");
+    expect(validateAppearance({ ...base, howToText: 123 })).toContain("怎麼參加");
+    expect(validateAppearance({ ...base, prizeDisplay: "grid" })).toContain("獎品展示");
+    expect(
+      validateAppearance({
+        ...base,
+        gameStyle: { ...base.gameStyle, scratchImageUrl: "http://example.com/a.png" },
+      }),
+    ).toContain("https");
+    expect(
+      validateAppearance({
+        ...base,
+        gameStyle: { ...base.gameStyle, scratchImageUrl: "https://example.com/a.png" },
+      }),
+    ).toBeNull();
+  });
+
+  it("merge keeps fields the patch does not carry", () => {
+    const existing = {
+      ...defaultAppearance("buy_bag_draw"),
+      introText: "原本介紹",
+      prizeDisplay: "card" as const,
+      gameStyle: { ...defaultAppearance("buy_bag_draw").gameStyle, bagEmoji: "🌸" },
+    };
+    const merged = mergeAppearance(existing, {
+      howToText: "新的怎麼參加",
+      gameStyle: { bagColor: "#fdf2f8" },
+    });
+    const normalized = normalizeAppearance(merged);
+    expect(normalized.introText).toBe("原本介紹");
+    expect(normalized.howToText).toBe("新的怎麼參加");
+    expect(normalized.prizeDisplay).toBe("card");
+    expect(normalized.gameStyle.bagEmoji).toBe("🌸");
+    expect(normalized.gameStyle.bagColor).toBe("#fdf2f8");
+    expect(validateAppearance(merged)).toBeNull();
+    // 沒帶任何欄位＝原樣保留
+    expect(normalizeAppearance(mergeAppearance(existing, {}))).toEqual(existing);
   });
 
   it("rejects non-https cover and bad paths", () => {

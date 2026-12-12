@@ -13,6 +13,7 @@ import {
 } from "@/lib/tickets/ticket-game";
 import { ticketTemplateSets } from "@/lib/tickets/ticket-templates";
 import {
+  mergeAppearance,
   normalizeAppearance,
   validateAppearance,
 } from "@/lib/tickets/ticket-appearance";
@@ -197,7 +198,7 @@ function isMissingStoredValueSetup(error: { code?: string; message?: string } | 
 }
 
 const appearanceSetupMessage =
-  "SQL 未執行：活動外觀設計-2026-12-12.sql（Finance）。執行前外觀不能儲存，活動設計、結帳與抽獎資格不受影響。";
+  "SQL 未執行：活動外觀設計-2026-12-12.sql（Finance）。執行前活動頁不能儲存，活動設計、結帳與抽獎資格不受影響。";
 
 function isMissingAppearanceSetup(error: { code?: string; message?: string } | null): boolean {
   return Boolean(
@@ -530,8 +531,26 @@ export async function POST(req: Request) {
     if (!activity || typeof activity !== "object") return reply({ error: "格式錯誤" }, 400);
     const error = validateTicketGame(activity);
     if (error) return reply({ error }, 400);
+    // 活動頁面設計部分更新：沒帶的欄位保留既有值，不覆寫。
+    let mergedAppearance: Record<string, unknown> | null = null;
     if (activity.appearance != null) {
-      const appearanceError = validateAppearance(activity.appearance);
+      if (typeof activity.appearance !== "object" || Array.isArray(activity.appearance))
+        return reply({ error: "活動頁資料格式錯誤" }, 400);
+      let existingAppearance: unknown = null;
+      if (typeof activity.id === "string" && uuidPattern.test(activity.id)) {
+        const existing = await db
+          .from("ticket_game_activities")
+          .select("appearance")
+          .eq("organization_id", auth.orgId)
+          .eq("id", activity.id)
+          .maybeSingle();
+        if (existing.error && isMissingAppearanceSetup(existing.error))
+          return reply({ setupRequired: true, appearanceSetupRequired: true, error: appearanceSetupMessage }, 409);
+        if (existing.error) return isMissingTable(existing.error) ? setupReply() : reply({ error: "讀取活動失敗" }, 503);
+        existingAppearance = existing.data?.appearance ?? null;
+      }
+      mergedAppearance = mergeAppearance(existingAppearance, activity.appearance, activity.gameType);
+      const appearanceError = validateAppearance(mergedAppearance);
       if (appearanceError) return reply({ error: appearanceError }, 400);
     }
     const ticketIds = activity.prizes.map((prize) => prize.ticketId);
@@ -572,9 +591,9 @@ export async function POST(req: Request) {
       starts_on: activity.startsOn,
       ends_on: activity.endsOn,
       prizes: activity.prizes,
-      // 沒帶 appearance 就不覆寫既有外觀；帶了才存（SQL 未執行時下面 fail-closed）。
-      ...(activity.appearance != null
-        ? { appearance: normalizeAppearance(activity.appearance, activity.gameType) }
+      // 沒帶 appearance 就不覆寫既有活動頁；帶了才存合併結果（SQL 未執行時下面 fail-closed）。
+      ...(mergedAppearance != null
+        ? { appearance: normalizeAppearance(mergedAppearance, activity.gameType) }
         : {}),
       created_by: auth.actor,
       updated_at: new Date().toISOString(),
@@ -617,18 +636,28 @@ export async function POST(req: Request) {
   if (x.action === "saveAppearance") {
     const activityId = typeof x.activityId === "string" ? x.activityId : "";
     if (!uuidPattern.test(activityId)) return reply({ error: "請先選活動" }, 400);
-    const appearanceError = validateAppearance(x.appearance);
-    if (appearanceError) return reply({ error: appearanceError }, 400);
+    if (!x.appearance || typeof x.appearance !== "object" || Array.isArray(x.appearance))
+      return reply({ error: "活動頁資料格式錯誤" }, 400);
     const found = await db
       .from("ticket_game_activities")
-      .select("id,game_type")
+      .select("id,game_type,appearance")
       .eq("organization_id", auth.orgId)
       .eq("id", activityId)
       .maybeSingle();
+    if (found.error && isMissingAppearanceSetup(found.error))
+      return reply({ setupRequired: true, appearanceSetupRequired: true, error: appearanceSetupMessage }, 409);
     if (found.error) return isMissingTable(found.error) ? setupReply() : reply({ error: "讀取活動失敗" }, 503);
     if (!found.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
-    const appearance = normalizeAppearance(
+    // 部分更新：沒帶的欄位保留既有活動頁設定，不覆寫。
+    const merged = mergeAppearance(
+      found.data.appearance ?? null,
       x.appearance,
+      found.data.game_type as TicketGameActivity["gameType"],
+    );
+    const appearanceError = validateAppearance(merged);
+    if (appearanceError) return reply({ error: appearanceError }, 400);
+    const appearance = normalizeAppearance(
+      merged,
       found.data.game_type as TicketGameActivity["gameType"],
     );
     // coverPath 只能是自己店上傳的圖，避免存進別店 storage 路徑。
@@ -643,7 +672,7 @@ export async function POST(req: Request) {
       .maybeSingle();
     if (result.error && isMissingAppearanceSetup(result.error))
       return reply({ setupRequired: true, appearanceSetupRequired: true, error: appearanceSetupMessage }, 409);
-    if (result.error) return isMissingTable(result.error) ? setupReply() : reply({ error: "儲存外觀失敗" }, 503);
+    if (result.error) return isMissingTable(result.error) ? setupReply() : reply({ error: "儲存活動頁失敗" }, 503);
     if (!result.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
     return reply({ activity: activityFromRow(result.data) });
   }

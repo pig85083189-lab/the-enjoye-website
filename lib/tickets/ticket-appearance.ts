@@ -1,5 +1,5 @@
 /**
- * 活動外觀設計（存 ticket_game_activities.appearance jsonb）。
+ * 活動頁面設計（存 ticket_game_activities.appearance jsonb，每個活動自己一頁）。
  *
  * 會員站讀同一張表套用。結構固定如下，欄位缺漏時會員站用預設值：
  * {
@@ -9,6 +9,9 @@
  *                          // 會員站需在伺服器端換 signed URL，不要直接當圖片網址
  *   coverEmoji: string,    // 沒有封面圖時顯示
  *   primaryColor: string,  // #RRGGBB 主顏色（標題、按鈕）
+ *   introText: string,     // 活動介紹，"" 表示用參加方式文字
+ *   howToText: string,     // 怎麼參加，"" 表示用參加方式文字
+ *   prizeDisplay: "tag" | "card", // 獎品展示：標籤式／卡片式
  *   buttonText: string,    // 參加按鈕文字
  *   winTitle: string,      // 抽中畫面標題
  *   winText: string,       // 抽中畫面說明（票券名稱由會員站另外顯示）
@@ -17,6 +20,7 @@
  *     bagColor: string,          // 買福袋抽獎：福袋底色 #RRGGBB
  *     wheelColors: string[],     // 轉盤：扇形顏色 #RRGGBB，2-8 色循環
  *     scratchCoverColor: string, // 刮刮樂：刮開前底色 #RRGGBB
+ *     scratchImageUrl: string,   // 刮刮樂：刮開前底圖 https 網址，"" 表示不用
  *     scratchText: string,       // 刮刮樂：刮開前文字
  *     directEmoji: string        // 直接發送：票券圖案
  *   }
@@ -24,6 +28,7 @@
  */
 
 export type AppearanceGameType = "buy_bag_draw" | "wheel" | "scratch" | "direct";
+export type PrizeDisplay = "tag" | "card";
 
 export type ActivityAppearance = {
   version: 1;
@@ -31,6 +36,9 @@ export type ActivityAppearance = {
   coverPath: string;
   coverEmoji: string;
   primaryColor: string;
+  introText: string;
+  howToText: string;
+  prizeDisplay: PrizeDisplay;
   buttonText: string;
   winTitle: string;
   winText: string;
@@ -39,6 +47,7 @@ export type ActivityAppearance = {
     bagColor: string;
     wheelColors: string[];
     scratchCoverColor: string;
+    scratchImageUrl: string;
     scratchText: string;
     directEmoji: string;
   };
@@ -65,6 +74,9 @@ export function defaultAppearance(gameType: AppearanceGameType): ActivityAppeara
     coverPath: "",
     coverEmoji: coverEmoji[gameType],
     primaryColor: "#be123c",
+    introText: "",
+    howToText: "",
+    prizeDisplay: "tag",
     buttonText: buttonText[gameType],
     winTitle: "恭喜抽中！",
     winText: "票券已放進你的票券包，結帳時可以使用。",
@@ -73,6 +85,7 @@ export function defaultAppearance(gameType: AppearanceGameType): ActivityAppeara
       bagColor: "#fff1f2",
       wheelColors: ["#fbcfe8", "#fde68a", "#bbf7d0", "#bfdbfe", "#e9d5ff", "#fed7aa"],
       scratchCoverColor: "#fda4af",
+      scratchImageUrl: "",
       scratchText: "刮開看看",
       directEmoji: "🎟️",
     },
@@ -98,6 +111,7 @@ export const appearanceExamples: { id: string; title: string; appearance: Activi
       ...defaultAppearance("buy_bag_draw"),
       coverEmoji: "🌸",
       primaryColor: "#db2777",
+      prizeDisplay: "card",
       buttonText: "抽我的好禮",
       winTitle: "抽到了！",
       gameStyle: {
@@ -158,6 +172,9 @@ export function normalizeAppearance(
     coverPath: text(row.coverPath, ""),
     coverEmoji: text(row.coverEmoji, fallback.coverEmoji) || fallback.coverEmoji,
     primaryColor: color(row.primaryColor, fallback.primaryColor),
+    introText: text(row.introText, "").slice(0, 300),
+    howToText: text(row.howToText, "").slice(0, 300),
+    prizeDisplay: row.prizeDisplay === "card" ? "card" : "tag",
     buttonText: text(row.buttonText, fallback.buttonText) || fallback.buttonText,
     winTitle: text(row.winTitle, fallback.winTitle) || fallback.winTitle,
     winText: text(row.winText, fallback.winText),
@@ -166,6 +183,7 @@ export function normalizeAppearance(
       bagColor: color(style.bagColor, fallback.gameStyle.bagColor),
       wheelColors: wheelColors.length >= 2 ? wheelColors.slice(0, 8) : fallback.gameStyle.wheelColors,
       scratchCoverColor: color(style.scratchCoverColor, fallback.gameStyle.scratchCoverColor),
+      scratchImageUrl: text(style.scratchImageUrl, ""),
       scratchText: text(style.scratchText, fallback.gameStyle.scratchText),
       directEmoji:
         text(style.directEmoji, fallback.gameStyle.directEmoji) || fallback.gameStyle.directEmoji,
@@ -178,6 +196,17 @@ export function validateAppearance(value: unknown): string | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "外觀資料格式錯誤";
   const row = value as Record<string, unknown>;
   if (row.version != null && row.version !== 1) return "外觀版本不支援，請重新整理";
+  if (row.coverUrl != null && typeof row.coverUrl !== "string") return "封面圖片網址格式錯誤";
+  if (row.coverPath != null && typeof row.coverPath !== "string") return "封面圖片路徑錯誤，請重新上傳";
+  for (const [input, label] of [
+    [row.introText, "活動介紹"],
+    [row.howToText, "怎麼參加"],
+  ] as const) {
+    if (input != null && (typeof input !== "string" || input.length > 300))
+      return `${label}請填 300 字以內`;
+  }
+  if (row.prizeDisplay != null && row.prizeDisplay !== "tag" && row.prizeDisplay !== "card")
+    return "獎品展示請選標籤式或卡片式";
   const coverUrl = text(row.coverUrl, "");
   if (coverUrl) {
     if (coverUrl.length > 1000) return "封面圖片網址太長";
@@ -205,6 +234,19 @@ export function validateAppearance(value: unknown): string | null {
     return "主顏色格式錯誤";
   const style = row.gameStyle as Record<string, unknown> | undefined;
   if (!style || typeof style !== "object" || Array.isArray(style)) return "遊戲樣式格式錯誤";
+  if (style.scratchImageUrl != null) {
+    if (typeof style.scratchImageUrl !== "string" || style.scratchImageUrl.length > 1000)
+      return "刮刮樂底圖網址太長";
+    if (style.scratchImageUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(style.scratchImageUrl);
+      } catch {
+        return "刮刮樂底圖網址格式錯誤";
+      }
+      if (parsed.protocol !== "https:") return "刮刮樂底圖網址要用 https 開頭";
+    }
+  }
   for (const [input, label] of [
     [style.bagColor, "福袋底色"],
     [style.scratchCoverColor, "刮刮樂底色"],
@@ -227,4 +269,30 @@ export function validateAppearance(value: unknown): string | null {
   )
     return "轉盤顏色請選 2 到 8 種";
   return null;
+}
+
+/**
+ * 部分更新合併：patch 沒帶的欄位保留既有值（不覆寫），gameStyle 逐欄合併。
+ * 回傳合併後的原始物件，呼叫端再 validateAppearance + normalizeAppearance。
+ */
+export function mergeAppearance(
+  existing: unknown,
+  patch: unknown,
+  gameType: AppearanceGameType = "buy_bag_draw",
+): Record<string, unknown> {
+  const base = normalizeAppearance(existing, gameType) as unknown as Record<string, unknown>;
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return base;
+  const row = patch as Record<string, unknown>;
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(row)) {
+    if (key === "gameStyle" && value && typeof value === "object" && !Array.isArray(value)) {
+      merged.gameStyle = {
+        ...(base.gameStyle as Record<string, unknown>),
+        ...(value as Record<string, unknown>),
+      };
+    } else {
+      merged[key] = value;
+    }
+  }
+  return merged;
 }
