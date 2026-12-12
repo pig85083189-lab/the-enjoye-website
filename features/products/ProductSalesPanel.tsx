@@ -69,7 +69,7 @@ export function ProductSalesPanel({
   const [bagProductIds,setBagProductIds]=useState<string[]>([]);
   const [designatedIds,setDesignatedIds]=useState<string[]>([]);
   const [drawRetry,setDrawRetry]=useState<{transactionId:string;message:string}|null>(null);
-  const [bagIdsState,setBagIdsState]=useState<"loading"|"ready"|"partial"|"setup"|"failed">("loading");
+  const [bagIdsState,setBagIdsState]=useState<"loading"|"ready"|"setup"|"failed">("loading");
   useEffect(()=>{
     const controller=new AbortController();
     fetch(path+"?"+new URLSearchParams({organizationId,bagProductIds:"1"}),{cache:"no-store",signal:controller.signal})
@@ -77,7 +77,7 @@ export function ProductSalesPanel({
       .then(r=>{if(!controller.signal.aborted){
         setBagProductIds(Array.isArray(r?.bagProductIds)?r.bagProductIds.filter((id:unknown):id is string=>typeof id==="string"):[]);
         setDesignatedIds(Array.isArray(r?.designatedProductIds)?r.designatedProductIds.filter((id:unknown):id is string=>typeof id==="string"):[]);
-        setBagIdsState(r?.designatedSetupRequired ? "setup" : r?.partial ? "partial" : "ready");
+        setBagIdsState(r?.designatedSetupRequired ? "setup" : "ready");
       }})
       .catch(()=>{if(!controller.signal.aborted){setBagProductIds([]);setBagIdsState("failed");}});
     return ()=>controller.abort();
@@ -153,6 +153,9 @@ export function ProductSalesPanel({
   const splitMethod = saving > 0 && total > 1 ? secondMethod : "";
   const cartHasUnlinkedBag = lines.some(line=>protectedIds.has(line.id)
     || (line.product?.name.includes("福袋") && !designatedIds.includes(line.id)));
+  // Only a failed designated-activity read blocks bag checkout; a cart with
+  // no bag product checks out normally and shows no bag warning.
+  const cartHasBag = lines.some(line=>products.find(product=>product.id===line.id)?.name.includes("福袋"));
   const validSplit = !splitMethod || (method !== splitMethod && Number.isInteger(firstAmount) && firstAmount > 0 && firstAmount < total);
 
   async function run(task: () => Promise<void>) {
@@ -459,11 +462,10 @@ export function ProductSalesPanel({
                   已確認會員 {memberLabel(member)}，實收 {formatTwd(total)}
                 </label>
                 {error && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">{error}</p>}
-                {bagIdsState==="failed" && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋清單讀取失敗，請重新整理。</p>}
-                {bagIdsState==="partial" && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋清單讀取不完整，請重新整理。</p>}
-                {bagIdsState==="setup" && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋活動未設定，請到活動設計選指定商品並開始活動。</p>}
+                {bagIdsState==="failed" && cartHasBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋清單讀取失敗，請重新整理。</p>}
+                {bagIdsState==="setup" && cartHasBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋活動未設定，請到活動設計選指定商品並開始活動。</p>}
                 {cartHasUnlinkedBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋未連結活動，請到活動設計選指定商品並開始活動。</p>}
-                <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || cartHasUnlinkedBag || (!pending && (!confirmed || !validSplit || !lines.length))}>
+                <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || cartHasUnlinkedBag || ((bagIdsState==="failed" || bagIdsState==="setup") && cartHasBag) || (!pending && (!confirmed || !validSplit || !lines.length))}>
                   {pending && !busy ? "用原交易編號重試" : `完成商品結帳 · ${formatTwd(total)}`}
                 </Button>
               </aside>
