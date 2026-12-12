@@ -12,6 +12,11 @@ import {
   normalizeAppearance,
   type ActivityAppearance,
 } from "@/lib/tickets/ticket-appearance";
+import {
+  MAX_LIST_CAROUSEL_SLIDES,
+  normalizeListCarousel,
+  type ListCarouselSlide,
+} from "@/lib/tickets/list-carousel";
 
 const inputClass =
   "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900";
@@ -39,6 +44,11 @@ export function ActivityAppearanceClient() {
   const [message, setMessage] = useState("讀取活動中…");
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [carouselSlides, setCarouselSlides] = useState<ListCarouselSlide[]>([]);
+  const [carouselSetupRequired, setCarouselSetupRequired] = useState(false);
+  const [carouselMessage, setCarouselMessage] = useState("");
+  const [carouselSaving, setCarouselSaving] = useState(false);
+  const [carouselUploadingId, setCarouselUploadingId] = useState("");
 
   const activity = useMemo(
     () => activities.find((item) => item.id === activityId) ?? null,
@@ -56,6 +66,9 @@ export function ActivityAppearanceClient() {
       if (!response.ok) throw new Error(data.error ?? "讀取失敗");
       setSetupRequired(Boolean(data.setupRequired));
       setAppearanceSetupRequired(Boolean(data.appearanceSetupRequired));
+      setCarouselSetupRequired(Boolean(data.listCarouselSetupRequired));
+      setCarouselSlides(normalizeListCarousel(data.listCarousel).slides);
+      if (data.listCarouselSetupRequired) setCarouselMessage(data.listCarouselSetupMessage);
       const rows: TicketGameActivity[] = data.activities ?? [];
       setActivities(rows);
       const names: Record<string, string> = {};
@@ -152,6 +165,74 @@ export function ActivityAppearanceClient() {
     }
   }
 
+  function patchSlide(id: string, part: Partial<ListCarouselSlide>) {
+    setCarouselSlides((prev) =>
+      prev.map((slide) => (slide.id === id ? { ...slide, ...part } : slide)),
+    );
+  }
+
+  function moveSlide(id: string, direction: -1 | 1) {
+    setCarouselSlides((prev) => {
+      const index = prev.findIndex((slide) => slide.id === id);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }
+
+  async function uploadSlideImage(slideId: string, file: File) {
+    if (file.size > 3 * 1024 * 1024) {
+      setCarouselMessage("輪播圖限 3 MB 以內。");
+      return;
+    }
+    setCarouselUploadingId(slideId);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch("/api/staff/tickets/appearance-media", {
+        method: "POST",
+        body: form,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "上傳失敗");
+      patchSlide(slideId, { imagePath: data.path, imageUrl: "" });
+      setCarouselMessage("圖片已上傳。按儲存輪播圖才會存。");
+    } catch (error) {
+      setCarouselMessage(error instanceof Error ? error.message : "上傳失敗");
+    } finally {
+      setCarouselUploadingId("");
+    }
+  }
+
+  async function saveCarousel() {
+    if (carouselSaving) return;
+    setCarouselSaving(true);
+    setCarouselMessage("");
+    try {
+      const response = await fetch("/api/staff/tickets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "saveListCarousel",
+          listCarousel: { version: 1, slides: carouselSlides },
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        if (data.listCarouselSetupRequired) setCarouselSetupRequired(true);
+        throw new Error(data.error ?? "儲存失敗");
+      }
+      setCarouselSlides(normalizeListCarousel(data.listCarousel).slides);
+      setCarouselMessage("列表輪播圖已儲存。會員站特殊活動列表上方會顯示。");
+    } catch (error) {
+      setCarouselMessage(error instanceof Error ? error.message : "儲存失敗");
+    } finally {
+      setCarouselSaving(false);
+    }
+  }
+
   const coverSrc = appearance.coverUrl
     ? appearance.coverUrl
     : appearance.coverPath
@@ -179,6 +260,152 @@ export function ActivityAppearanceClient() {
           SQL 未執行前只能預覽，不能儲存活動頁。請先在 Finance 執行「活動外觀設計-2026-12-12.sql」。
         </p>
       ) : null}
+
+      <section className="mt-4 rounded-2xl border border-stone-200 bg-white p-5" aria-label="列表輪播圖">
+        <h2 className="text-lg font-bold text-stone-900">列表輪播圖</h2>
+        <p className="mt-1 text-sm text-stone-500">
+          會員站特殊活動列表最上方的輪播圖。建議尺寸 1200 × 675（16:9），最多 {MAX_LIST_CAROUSEL_SLIDES} 張。
+          沒設定時，會員站自動用進行中活動封面輪播。
+        </p>
+        {carouselSetupRequired ? (
+          <p className="mt-2 text-sm font-bold text-[#74243a]">
+            SQL 未執行：輪播圖不能儲存，會員站先用活動封面輪播。請先在 Finance 執行「活動列表輪播圖-2026-12-12.sql」。
+          </p>
+        ) : null}
+        <div className="mt-3 grid gap-3">
+          {carouselSlides.map((slide, index) => {
+            const src = slide.imageUrl
+              ? slide.imageUrl
+              : slide.imagePath
+                ? `/api/staff/tickets/appearance-media?path=${encodeURIComponent(slide.imagePath)}`
+                : "";
+            return (
+              <div key={slide.id} className="rounded-xl border border-stone-200 p-3">
+                <div className="flex flex-wrap items-start gap-3">
+                  {src ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={src}
+                      alt={`第 ${index + 1} 張輪播圖預覽`}
+                      className="aspect-[16/9] w-40 rounded-lg object-cover object-center"
+                    />
+                  ) : (
+                    <div className="flex aspect-[16/9] w-40 items-center justify-center rounded-lg bg-stone-100 text-sm text-stone-500">
+                      還沒選圖
+                    </div>
+                  )}
+                  <div className="min-w-[220px] flex-1">
+                    <p className="text-sm font-bold text-stone-800">第 {index + 1} 張</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      <label className="cursor-pointer rounded-xl border border-stone-300 px-3 py-2 text-sm font-bold text-stone-700">
+                        {carouselUploadingId === slide.id ? "上傳中…" : "上傳圖片"}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          className="sr-only"
+                          disabled={carouselUploadingId === slide.id}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void uploadSlideImage(slide.id, file);
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="rounded-xl border border-stone-300 px-3 py-2 text-sm font-bold text-stone-700 disabled:opacity-40"
+                        disabled={index === 0}
+                        onClick={() => moveSlide(slide.id, -1)}
+                      >
+                        上移
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded-xl border border-stone-300 px-3 py-2 text-sm font-bold text-stone-700 disabled:opacity-40"
+                        disabled={index === carouselSlides.length - 1}
+                        onClick={() => moveSlide(slide.id, 1)}
+                      >
+                        下移
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded-xl border border-red-200 px-3 py-2 text-sm font-bold text-red-700"
+                        onClick={() =>
+                          setCarouselSlides((prev) => prev.filter((item) => item.id !== slide.id))
+                        }
+                      >
+                        刪除
+                      </button>
+                    </div>
+                    <input
+                      className={`${inputClass} mt-2`}
+                      value={slide.imageUrl}
+                      placeholder="或貼 https 圖片網址（建議 1200 × 675）"
+                      onChange={(e) => patchSlide(slide.id, { imageUrl: e.target.value, imagePath: "" })}
+                    />
+                    <label className={`${labelClass} mt-2`}>
+                      點圖連結活動
+                      <select
+                        className={inputClass}
+                        value={slide.activityId ?? ""}
+                        onChange={(e) =>
+                          patchSlide(slide.id, { activityId: e.target.value || null })
+                        }
+                      >
+                        <option value="">不連結</option>
+                        {activities
+                          .filter((item) => item.status === "active" || item.id === slide.activityId)
+                          .map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name}
+                              {item.status !== "active" ? `（${statusLabels[item.status]}）` : ""}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          {carouselSlides.length === 0 ? (
+            <p className="text-sm text-stone-500">還沒有輪播圖。會員站先用進行中活動封面輪播。</p>
+          ) : null}
+        </div>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            className="rounded-xl border border-stone-300 px-4 py-3 text-sm font-bold text-stone-700 disabled:opacity-40"
+            disabled={carouselSlides.length >= MAX_LIST_CAROUSEL_SLIDES}
+            onClick={() =>
+              setCarouselSlides((prev) => [
+                ...prev,
+                {
+                  id: crypto.randomUUID(),
+                  imageUrl: "",
+                  imagePath: "",
+                  activityId: null,
+                },
+              ])
+            }
+          >
+            新增輪播圖
+          </button>
+          <button
+            type="button"
+            disabled={carouselSaving || setupRequired || carouselSetupRequired}
+            onClick={() => void saveCarousel()}
+            className="rounded-xl bg-pink-700 px-5 py-3 font-bold text-white disabled:opacity-50"
+          >
+            {carouselSaving ? "儲存中…" : "儲存輪播圖"}
+          </button>
+          <p className="text-sm text-stone-600" aria-live="polite">
+            {carouselSetupRequired
+              ? "SQL 未執行：不能儲存輪播圖。"
+              : carouselMessage}
+          </p>
+        </div>
+      </section>
 
       {activities.length ? (
         <div className="mt-4 flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="選活動">

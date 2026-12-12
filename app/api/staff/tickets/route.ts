@@ -18,6 +18,10 @@ import {
   validateAppearance,
 } from "@/lib/tickets/ticket-appearance";
 import {
+  normalizeListCarousel,
+  validateListCarousel,
+} from "@/lib/tickets/list-carousel";
+import {
   quoteCourseTicketPurchase,
   quoteTicketRedemption,
   validateRedemptionLines,
@@ -209,6 +213,18 @@ function isMissingAppearanceSetup(error: { code?: string; message?: string } | n
   );
 }
 
+const listCarouselSetupMessage =
+  "SQL 未執行：活動列表輪播圖-2026-12-12.sql（Finance）。執行前列表輪播圖不能儲存，會員站先用進行中活動封面輪播；活動頁、結帳與抽獎不受影響。";
+
+function isMissingListCarouselSetup(error: { code?: string; message?: string } | null): boolean {
+  return Boolean(
+    error &&
+      (error.code === "PGRST204" ||
+        error.code === "42703" ||
+        /activity_list_carousel/.test(error.message ?? "")),
+  );
+}
+
 const redemptionSetupMessage =
   "票券核銷表還沒建立。請先在 Finance SQL Editor 執行「票券核銷-餘額與紀錄表」SQL，再回來結帳核銷。";
 
@@ -298,7 +314,17 @@ async function loadAll(db: Db, orgId: string) {
   const memberDrawSetupRequired = Boolean(drawModeProbe.error || qualificationProbe.error);
   const appearanceProbe = await db.from("ticket_game_activities").select("appearance").eq("organization_id", orgId).limit(1);
   const appearanceSetupRequired = isMissingAppearanceSetup(appearanceProbe.error);
+  // 列表輪播圖存 organizations.activity_list_carousel（組織層級一份）。
+  // 欄位不存在（SQL 未執行）只停用輪播儲存，不擋其他讀取。
+  const carouselRow = await db.from("organizations")
+    .select("activity_list_carousel").eq("id", orgId).maybeSingle();
+  const listCarouselSetupRequired = isMissingListCarouselSetup(carouselRow.error);
   return {
+    listCarousel: listCarouselSetupRequired
+      ? { version: 1, slides: [] }
+      : normalizeListCarousel(carouselRow.data?.activity_list_carousel ?? null),
+    listCarouselSetupRequired,
+    listCarouselSetupMessage: listCarouselSetupRequired ? listCarouselSetupMessage : "",
     appearanceSetupRequired,
     appearanceSetupMessage: appearanceSetupRequired ? appearanceSetupMessage : "",
     memberDrawSetupRequired,
@@ -675,6 +701,42 @@ export async function POST(req: Request) {
     if (result.error) return isMissingTable(result.error) ? setupReply() : reply({ error: "儲存活動頁失敗" }, 503);
     if (!result.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
     return reply({ activity: activityFromRow(result.data) });
+  }
+
+  if (x.action === "saveListCarousel") {
+    // 權限：DESIGN_ROLES（OWNER/MANAGER），actionRoles 預設即是；只寫自己組織那一列。
+    const carouselError = validateListCarousel(x.listCarousel);
+    if (carouselError) return reply({ error: carouselError }, 400);
+    const listCarousel = normalizeListCarousel(x.listCarousel);
+    // imagePath 只能是自己店上傳的圖，避免存進別店 storage 路徑。
+    if (listCarousel.slides.some(
+      (slide) => slide.imagePath && !slide.imagePath.startsWith(`${auth.orgId}/appearance/`),
+    ))
+      return reply({ error: "輪播圖圖片路徑錯誤，請重新上傳" }, 400);
+    // 連結活動必須是自己組織的活動，避免連到別店活動。
+    const linkedIds = [...new Set(
+      listCarousel.slides.map((slide) => slide.activityId).filter(Boolean),
+    )] as string[];
+    if (linkedIds.length) {
+      const linked = await db.from("ticket_game_activities").select("id")
+        .eq("organization_id", auth.orgId).in("id", linkedIds).limit(linkedIds.length);
+      if (linked.error) return reply({ error: "讀取活動失敗" }, 503);
+      if ((linked.data ?? []).length !== linkedIds.length)
+        return reply({ error: "連結活動不存在，請重新選" }, 400);
+    }
+    const result = await db.from("organizations")
+      .update({ activity_list_carousel: listCarousel })
+      .eq("id", auth.orgId)
+      .select("activity_list_carousel")
+      .maybeSingle();
+    if (result.error && isMissingListCarouselSetup(result.error))
+      return reply(
+        { setupRequired: true, listCarouselSetupRequired: true, error: listCarouselSetupMessage },
+        409,
+      );
+    if (result.error) return reply({ error: "儲存列表輪播圖失敗" }, 503);
+    if (!result.data) return reply({ error: "找不到店家資料，請重新讀取" }, 404);
+    return reply({ listCarousel: normalizeListCarousel(result.data.activity_list_carousel) });
   }
 
   if (x.action === "draw") {
