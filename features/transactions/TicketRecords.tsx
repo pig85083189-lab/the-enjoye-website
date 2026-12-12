@@ -27,6 +27,13 @@ type DrawRecord = {
   payment_reference: string; status: string; created_at: string;
 };
 
+type Qualification = {
+  id: string; activity_name?: string | null; member_name?: string | null;
+  member_phone?: string | null; source_receipt_number: string;
+  qualification_index: number; status: string; won_ticket_name?: string | null;
+  created_at: string; drawn_at?: string | null; cancelled_at?: string | null;
+};
+
 type StoredPurchase = {
   id: string;
   member_key: string;
@@ -64,6 +71,7 @@ export function TicketRecords() {
   const [redemptions, setRedemptions] = useState<Redemption[]>([]);
   const [purchases, setPurchases] = useState<StoredPurchase[]>([]);
   const [draws, setDraws] = useState<DrawRecord[]>([]);
+  const [qualifications, setQualifications] = useState<Qualification[]>([]);
   const [returnPurchaseId, setReturnPurchaseId] = useState("");
   const [message, setMessage] = useState("正在讀取票券紀錄…");
   const [busy, setBusy] = useState(false);
@@ -75,12 +83,15 @@ export function TicketRecords() {
       setRedemptions(data.redemptions ?? []);
       setPurchases(data.purchases ?? []);
       setDraws(data.draws ?? []);
+      setQualifications(data.qualifications ?? []);
       setMessage(
         data.setupRequired
           ? data.message
+          : data.qualificationSetupRequired
+            ? data.qualificationSetupMessage
           : data.storedSetupRequired
             ? data.storedSetupMessage
-            : data.redemptions?.length || data.purchases?.length || data.draws?.length
+            : data.redemptions?.length || data.purchases?.length || data.draws?.length || data.qualifications?.length
               ? ""
               : "還沒有票券紀錄。",
       );
@@ -130,6 +141,22 @@ export function TicketRecords() {
       </p>
       {message ? (
         <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">{message}</p>
+      ) : null}
+{qualifications.length ? (
+        <ul className="mt-4 grid gap-2 text-sm">
+          {qualifications.map((row) => (
+            <li key={row.id} className="rounded-xl border border-stone-200 px-4 py-3">
+              <b>{row.member_name ?? row.member_phone ?? "會員"}</b> · 抽獎資格
+              {row.activity_name ? `（${row.activity_name}）` : ""} ·{" "}
+              {row.status === "pending" ? "未抽" : row.status === "drawn" ? `已抽${row.won_ticket_name ? `：${row.won_ticket_name}` : ""}` : "已取消"}
+              <span className="block text-xs text-stone-500">
+                來源收據 {row.source_receipt_number} · 第 {row.qualification_index} 次 · 發放 {new Date(row.created_at).toLocaleString("zh-TW")}
+                {row.drawn_at ? ` · 抽獎 ${new Date(row.drawn_at).toLocaleString("zh-TW")}` : ""}
+                {row.cancelled_at ? ` · 取消 ${new Date(row.cancelled_at).toLocaleString("zh-TW")}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
       ) : null}
 {draws.length ? (
         <ul className="mt-4 grid gap-2 text-sm">

@@ -232,6 +232,7 @@ function activityFromRow(row: Record<string, unknown>): TicketGameActivity {
     topUpAmount: (row.top_up_amount as number | null) ?? null,
     designatedProductId: (row.designated_product_id as string | null) ?? null,
     designatedProductName: (row.designated_product_name as string | null) ?? null,
+    drawMode: row.draw_mode === "store" ? "store" : "member",
     startsOn: (row.starts_on as string | null) ?? null,
     endsOn: (row.ends_on as string | null) ?? null,
     prizes: Array.isArray(row.prizes)
@@ -271,7 +272,14 @@ async function loadAll(db: Db, orgId: string) {
       id: String(row.id), name: String(row.name ?? ""),
       price: Number(row.price_minor ?? row.price ?? 0),
     })).filter((row) => row.name);
+  const drawModeProbe = await db.from("ticket_game_activities").select("draw_mode").eq("organization_id", orgId).limit(1);
+  const qualificationProbe = await db.from("ticket_draw_qualifications").select("id").eq("organization_id", orgId).limit(1);
+  const memberDrawSetupRequired = Boolean(drawModeProbe.error || qualificationProbe.error);
   return {
+    memberDrawSetupRequired,
+    memberDrawSetupMessage: memberDrawSetupRequired
+      ? "SQL 未執行：會員站抽獎資格-2026-12-12.sql（Finance）。執行前會員站抽獎活動不能儲存、福袋不能收款；店家結帳自動抽、直接發送、儲值不受影響。"
+      : "",
     tickets: (tickets.data ?? []).map((row) => ticketFromRow(row)),
     activities: (activities.data ?? []).map((row) => activityFromRow(row)),
     wallet: wallet.data ?? [],
@@ -532,23 +540,33 @@ export async function POST(req: Request) {
       top_up_amount: activity.topUpAmount,
       designated_product_id: activity.designatedProductId ?? null,
       designated_product_name: designatedName,
+      draw_mode: activity.drawMode === "store" ? "store" : "member",
       starts_on: activity.startsOn,
       ends_on: activity.endsOn,
       prizes: activity.prizes,
       created_by: auth.actor,
       updated_at: new Date().toISOString(),
     };
-    const query =
+    const saveQuery = (vals: Record<string, unknown>) =>
       typeof activity.id === "string" && uuidPattern.test(activity.id)
         ? db
             .from("ticket_game_activities")
-            .update(values)
+            .update(vals)
             .eq("organization_id", auth.orgId)
             .eq("id", activity.id)
             .select("*")
             .maybeSingle()
-        : db.from("ticket_game_activities").insert(values).select("*").single();
-    const result = await query;
+        : db.from("ticket_game_activities").insert(vals).select("*").single();
+    let result = await saveQuery(values);
+    if (result.error && /draw_mode/.test(result.error.message ?? "")) {
+      // SQL 未執行：會員站抽獎不能先存（存了會變店家自動抽，誤發）。
+      // 店家自動抽／直接發送／儲值是舊流程，不受影響，拿掉 draw_mode 照常儲存。
+      const unaffected = values.draw_mode === "store" || activity.gameType === "direct" || Boolean(activity.topUpAmount);
+      if (!unaffected)
+        return reply({ setupRequired: true, error: "SQL 未執行：會員站抽獎資格-2026-12-12.sql（Finance）。請先執行 SQL，或改選店家結帳自動抽。本次沒有儲存。" }, 409);
+      const { draw_mode: _ignored, ...rest } = values;
+      result = await saveQuery(rest);
+    }
     if (result.error && /designated_product/.test(result.error.message ?? ""))
       return reply({ setupRequired: true, error: "SQL 未執行：指定商品福袋抽獎-2026-12-11.sql。先不要開始活動。" }, 409);
     if (result.error) return isMissingTable(result.error) ? setupReply() : reply({ error: "儲存活動失敗" }, 503);
@@ -587,6 +605,9 @@ export async function POST(req: Request) {
     const activity = activityFromRow(found.data);
     if (activity.gameType === "direct") {
       return reply({ error: "這是直接發送活動，請用直接發送，不要抽獎" }, 409);
+    }
+    if (activity.drawMode === "member" && activity.designatedProductId) {
+      return reply({ error: "這是會員站抽獎：客人買福袋後到會員站自己抽，店家不用代抽。" }, 409);
     }
     if (activity.status !== "active") return reply({ error: "活動還沒開始，請先儲存並開始活動" }, 409);
     const today = new Date().toISOString().slice(0, 10);
@@ -930,7 +951,32 @@ export async function POST(req: Request) {
       ? await db.from("ticket_definitions").select("id,name").eq("organization_id", auth.orgId).in("id", drawDefinitionIds)
       : { data: [] as { id: string; name: string }[] };
     const drawName = new Map((drawDefinitions.data ?? []).map((row) => [row.id, row.name]));
+    const qualificationRows = await db.from("ticket_draw_qualifications").select("*")
+      .eq("organization_id", auth.orgId).order("created_at", { ascending: false }).limit(50);
+    const qualificationSetupRequired = Boolean(qualificationRows.error);
+    const qualificationActivityIds = [...new Set((qualificationRows.data ?? []).map((row) => row.activity_id))];
+    const qualificationActivities = qualificationActivityIds.length
+      ? await db.from("ticket_game_activities").select("id,name").eq("organization_id", auth.orgId).in("id", qualificationActivityIds)
+      : { data: [] as { id: string; name: string }[] };
+    const qualificationActivityName = new Map((qualificationActivities.data ?? []).map((row) => [row.id, row.name]));
     return reply({
+      qualificationSetupRequired,
+      qualificationSetupMessage: qualificationSetupRequired
+        ? "SQL 未執行：會員站抽獎資格-2026-12-12.sql（Finance），抽獎資格紀錄還不能顯示。"
+        : "",
+      qualifications: (qualificationRows.data ?? []).map((row) => ({
+        id: row.id,
+        activity_name: qualificationActivityName.get(row.activity_id) ?? null,
+        member_name: row.member_name ?? null,
+        member_phone: row.member_phone ?? null,
+        source_receipt_number: row.source_receipt_number,
+        qualification_index: row.qualification_index,
+        status: row.status,
+        won_ticket_name: row.won_ticket_name ?? null,
+        created_at: row.created_at,
+        drawn_at: row.drawn_at ?? null,
+        cancelled_at: row.cancelled_at ?? null,
+      })),
       setupRequired: false,
       draws: (drawRows.data ?? []).map((row) => ({
         id: row.id, member_key: row.member_key, ticket_name: drawName.get(row.ticket_definition_id) ?? null,
