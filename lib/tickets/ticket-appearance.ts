@@ -7,6 +7,9 @@
  *   coverUrl: string,      // https 圖片網址，"" 表示不用
  *   coverPath: string,     // storage bucket special-activity-media 的路徑，"" 表示不用；
  *                          // 會員站需在伺服器端換 signed URL，不要直接當圖片網址
+ *   backgroundUrl: string, // 活動頁背景圖 https 網址，"" 表示用預設柔和背景
+ *   backgroundPath: string,// 背景圖 storage 路徑（同封面 bucket），"" 表示不用；
+ *                          // 建議手機直式 1080×1920，會員站伺服器端換 signed URL
  *   coverEmoji: string,    // 沒有封面圖時顯示
  *   primaryColor: string,  // #RRGGBB 主顏色（標題、按鈕）
  *   introText: string,     // 活動介紹，"" 表示用參加方式文字
@@ -34,6 +37,8 @@ export type ActivityAppearance = {
   version: 1;
   coverUrl: string;
   coverPath: string;
+  backgroundUrl: string;
+  backgroundPath: string;
   coverEmoji: string;
   primaryColor: string;
   introText: string;
@@ -72,6 +77,8 @@ export function defaultAppearance(gameType: AppearanceGameType): ActivityAppeara
     version: 1,
     coverUrl: "",
     coverPath: "",
+    backgroundUrl: "",
+    backgroundPath: "",
     coverEmoji: coverEmoji[gameType],
     primaryColor: "#be123c",
     introText: "",
@@ -180,6 +187,8 @@ export function normalizeAppearance(
     version: 1,
     coverUrl: text(row.coverUrl, ""),
     coverPath: text(row.coverPath, ""),
+    backgroundUrl: text(row.backgroundUrl, ""),
+    backgroundPath: text(row.backgroundPath, ""),
     coverEmoji: text(row.coverEmoji, fallback.coverEmoji) || fallback.coverEmoji,
     primaryColor: color(row.primaryColor, fallback.primaryColor),
     introText: text(row.introText, "").slice(0, 300),
@@ -211,6 +220,10 @@ export function validateAppearance(value: unknown): string | null {
   if (row.version != null && row.version !== 1) return "外觀版本不支援，請重新整理";
   if (row.coverUrl != null && typeof row.coverUrl !== "string") return "封面圖片網址格式錯誤";
   if (row.coverPath != null && typeof row.coverPath !== "string") return "封面圖片路徑錯誤，請重新上傳";
+  if (row.backgroundUrl != null && typeof row.backgroundUrl !== "string")
+    return "背景圖網址格式錯誤";
+  if (row.backgroundPath != null && typeof row.backgroundPath !== "string")
+    return "背景圖路徑錯誤，請重新上傳";
   for (const [input, label] of [
     [row.introText, "活動介紹"],
     [row.howToText, "怎麼參加"],
@@ -220,20 +233,27 @@ export function validateAppearance(value: unknown): string | null {
   }
   if (row.prizeDisplay != null && row.prizeDisplay !== "tag" && row.prizeDisplay !== "card")
     return "獎品展示請選標籤式或卡片式";
-  const coverUrl = text(row.coverUrl, "");
-  if (coverUrl) {
-    if (coverUrl.length > 1000) return "封面圖片網址太長";
+  for (const [url, label] of [
+    [text(row.coverUrl, ""), "封面圖片"],
+    [text(row.backgroundUrl, ""), "背景圖"],
+  ] as const) {
+    if (!url) continue;
+    if (url.length > 1000) return `${label}網址太長`;
     let parsed: URL;
     try {
-      parsed = new URL(coverUrl);
+      parsed = new URL(url);
     } catch {
-      return "封面圖片網址格式錯誤";
+      return `${label}網址格式錯誤`;
     }
-    if (parsed.protocol !== "https:") return "封面圖片網址要用 https 開頭";
+    if (parsed.protocol !== "https:") return `${label}網址要用 https 開頭`;
   }
-  const coverPath = text(row.coverPath, "");
-  if (coverPath && (coverPath.length > 300 || coverPath.includes("..") || coverPath.startsWith("/")))
-    return "封面圖片路徑錯誤，請重新上傳";
+  for (const [path, label] of [
+    [text(row.coverPath, ""), "封面圖片"],
+    [text(row.backgroundPath, ""), "背景圖"],
+  ] as const) {
+    if (path && (path.length > 300 || path.includes("..") || path.startsWith("/")))
+      return `${label}路徑錯誤，請重新上傳`;
+  }
   for (const [input, label, max] of [
     [row.coverEmoji, "封面圖案", 8],
     [row.buttonText, "按鈕文字", 30],

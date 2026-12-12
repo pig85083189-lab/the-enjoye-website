@@ -52,6 +52,7 @@ export function ActivityAppearanceClient() {
   const [message, setMessage] = useState("讀取活動中…");
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadingBackground, setUploadingBackground] = useState(false);
   const [carouselSlides, setCarouselSlides] = useState<ListCarouselSlide[]>([]);
   const [carouselSetupRequired, setCarouselSetupRequired] = useState(false);
   const [carouselMessage, setCarouselMessage] = useState("");
@@ -139,12 +140,14 @@ export function ActivityAppearanceClient() {
     );
   }
 
-  async function uploadCover(file: File) {
+  async function uploadAppearanceImage(file: File, kind: "cover" | "background") {
+    const label = kind === "cover" ? "封面圖" : "背景圖";
     if (file.size > 3 * 1024 * 1024) {
-      setMessage("封面圖限 3 MB 以內。");
+      setMessage(`${label}限 3 MB 以內。`);
       return;
     }
-    setUploading(true);
+    if (kind === "cover") setUploading(true);
+    else setUploadingBackground(true);
     try {
       const form = new FormData();
       form.append("file", file);
@@ -154,12 +157,14 @@ export function ActivityAppearanceClient() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "上傳失敗");
-      patch({ coverPath: data.path, coverUrl: "" });
-      setMessage("封面圖已上傳。按儲存活動頁才會存進活動。");
+      if (kind === "cover") patch({ coverPath: data.path, coverUrl: "" });
+      else patch({ backgroundPath: data.path, backgroundUrl: "" });
+      setMessage(`${label}已上傳，右邊預覽已更新。按儲存活動頁才會存進活動。`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "上傳失敗");
     } finally {
-      setUploading(false);
+      if (kind === "cover") setUploading(false);
+      else setUploadingBackground(false);
     }
   }
 
@@ -282,6 +287,11 @@ export function ActivityAppearanceClient() {
     ? appearance.coverUrl
     : appearance.coverPath
       ? `/api/staff/tickets/appearance-media?path=${encodeURIComponent(appearance.coverPath)}`
+      : "";
+  const backgroundSrc = appearance.backgroundUrl
+    ? appearance.backgroundUrl
+    : appearance.backgroundPath
+      ? `/api/staff/tickets/appearance-media?path=${encodeURIComponent(appearance.backgroundPath)}`
       : "";
   const prizeNames = (activity?.prizes ?? []).map(
     (prize) => ticketNames[prize.ticketId] || "獎品票券",
@@ -539,7 +549,7 @@ export function ActivityAppearanceClient() {
                     disabled={uploading || !activity}
                     onChange={(e) => {
                       const file = e.target.files?.[0];
-                      if (file) void uploadCover(file);
+                      if (file) void uploadAppearanceImage(file, "cover");
                       e.target.value = "";
                     }}
                   />
@@ -578,6 +588,53 @@ export function ActivityAppearanceClient() {
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div>
+              <p className={labelClass}>活動頁背景圖</p>
+              <p className="mt-1 text-xs text-stone-500">
+                建議尺寸 1080 × 1920（手機直式），會鋪滿整個活動頁，內容卡半透明確保文字清楚。
+                沒設定就用預設柔和背景。
+              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <label className="cursor-pointer rounded-xl border border-stone-300 px-4 py-2 text-sm font-bold text-stone-700">
+                  {uploadingBackground ? "上傳中…" : "上傳背景圖"}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="sr-only"
+                    disabled={uploadingBackground || !activity}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void uploadAppearanceImage(file, "background");
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                {backgroundSrc ? (
+                  <>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={backgroundSrc}
+                      alt="背景圖預覽"
+                      className="aspect-[9/16] w-12 rounded-lg object-cover"
+                    />
+                    <button
+                      type="button"
+                      className="text-sm text-stone-600 underline"
+                      onClick={() => patch({ backgroundUrl: "", backgroundPath: "" })}
+                    >
+                      移除背景圖
+                    </button>
+                  </>
+                ) : null}
+              </div>
+              <input
+                className={`${inputClass} mt-2`}
+                value={appearance.backgroundUrl}
+                placeholder="或貼 https 圖片網址（建議 1080 × 1920）"
+                onChange={(e) => patch({ backgroundUrl: e.target.value, backgroundPath: "" })}
+              />
             </div>
 
             <div>
@@ -667,97 +724,382 @@ export function ActivityAppearanceClient() {
               <p className="font-bold text-stone-900">
                 {gameSwitchLabels[gameType]}樣式
               </p>
-              <div
-                className="mx-1 rounded-2xl border-2 p-4"
-                style={{
-                  borderColor: appearance.primaryColor,
-                  background: `color-mix(in srgb, ${appearance.primaryColor} 6%, #fff)`,
+              {gameType === "wheel" ? (
+                <p className="mt-2 text-sm text-stone-600">
+                  會員站是原創森林轉盤：金框木轉盤、粉彩獎品格、燈泡、花藤與紅寶石指針，
+                  格數依獎品池。右邊手機預覽即時顯示；背景圖在上方上傳。
+                </p>
+              ) : null}
+              {gameType === "buy_bag_draw" ? (
+                <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                  <label className={labelClass}>
+                    福袋圖案
+                    <input
+                      className={inputClass}
+                      value={appearance.gameStyle.bagEmoji}
+                      maxLength={8}
+                      onChange={(e) => patchStyle({ bagEmoji: e.target.value })}
+                    />
+                  </label>
+                  <label className={labelClass}>
+                    福袋底色
+                    <input
+                      type="color"
+                      className="mt-1 block h-10 w-16"
+                      value={appearance.gameStyle.bagColor}
+                      onChange={(e) => patchStyle({ bagColor: e.target.value })}
+                    />
+                  </label>
+                </div>
+              ) : null}
+              {gameType === "scratch" ? (
+                <div className="mt-2 grid gap-3">
+                  <label className={labelClass}>
+                    刮刮樂文字
+                    <input
+                      className={inputClass}
+                      value={appearance.gameStyle.scratchText}
+                      maxLength={20}
+                      onChange={(e) => patchStyle({ scratchText: e.target.value })}
+                    />
+                  </label>
+                  <label className={labelClass}>
+                    刮刮樂底圖網址（https，留空用底色）
+                    <input
+                      className={inputClass}
+                      value={appearance.gameStyle.scratchImageUrl}
+                      placeholder="https://…"
+                      onChange={(e) => patchStyle({ scratchImageUrl: e.target.value })}
+                    />
+                  </label>
+                  <label className={labelClass}>
+                    刮刮樂底色
+                    <input
+                      type="color"
+                      className="mt-1 block h-10 w-16"
+                      value={appearance.gameStyle.scratchCoverColor}
+                      onChange={(e) => patchStyle({ scratchCoverColor: e.target.value })}
+                    />
+                  </label>
+                </div>
+              ) : null}
+              {gameType === "direct" ? (
+                <label className={`${labelClass} mt-2`}>
+                  票券圖案
+                  <input
+                    className={inputClass}
+                    value={appearance.gameStyle.directEmoji}
+                    maxLength={8}
+                    onChange={(e) => patchStyle({ directEmoji: e.target.value })}
+                  />
+                </label>
+              ) : null}
+            </div>
+
+            <label className={labelClass}>
+              抽中畫面標題
+              <input
+                className={inputClass}
+                value={appearance.winTitle}
+                maxLength={40}
+                onChange={(e) => patch({ winTitle: e.target.value })}
+              />
+            </label>
+            <label className={labelClass}>
+              抽中畫面文字
+              <input
+                className={inputClass}
+                value={appearance.winText}
+                maxLength={120}
+                onChange={(e) => patch({ winText: e.target.value })}
+              />
+            </label>
+          </div>
+
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            {appearanceExamples.map((example) => (
+              <button
+                key={example.id}
+                type="button"
+                className="rounded-xl border border-stone-300 px-4 py-3 text-sm font-bold text-stone-700"
+                onClick={() => {
+                  setAppearance({
+                    ...example.appearance,
+                    coverUrl: appearance.coverUrl,
+                    coverPath: appearance.coverPath,
+                    backgroundUrl: appearance.backgroundUrl,
+                    backgroundPath: appearance.backgroundPath,
+                    introText: appearance.introText,
+                    howToText: appearance.howToText,
+                    buttonText: defaultAppearance(gameType).buttonText,
+                  });
+                  setMessage(`已套用「${example.title}」，封面、背景圖、介紹與怎麼參加保留原本設定。按儲存活動頁才會存。`);
                 }}
               >
+                套用{example.title}
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={!activity || saving || setupRequired || appearanceSetupRequired}
+              onClick={() => void save()}
+              className="rounded-xl bg-pink-700 px-5 py-3 font-bold text-white disabled:opacity-50"
+            >
+              {saving ? "儲存中…" : "儲存活動頁"}
+            </button>
+          </div>
+          <p className="mt-2 text-sm text-stone-600" aria-live="polite">
+            {activity
+              ? appearanceSetupRequired
+                ? "SQL 未執行：只能預覽，不能儲存活動頁。活動設計與結帳不受影響。"
+                : message
+              : "先選活動才能儲存活動頁。"}
+          </p>
+        </section>
+
+        <section aria-label="手機即時預覽" className="mx-auto w-full max-w-[360px]">
+          <p className="mb-2 text-center text-sm font-bold text-stone-600">
+            手機即時預覽（客人看到的活動頁）
+          </p>
+          <div className="overflow-hidden rounded-[36px] border-[8px] border-[#302925] shadow-lg">
+            <div
+              className="bg-cover bg-center p-3"
+              style={{
+                backgroundImage: backgroundSrc
+                  ? `linear-gradient(180deg, rgba(255,251,243,.78), rgba(250,245,237,.88)), url("${backgroundSrc.replace(/["\\]/g, "")}")`
+                  : "linear-gradient(180deg, #fdf6ec 0%, #f3f7ec 55%, #faf5ed 100%)",
+              }}
+            >
+              {coverSrc ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={coverSrc}
+                  alt="活動封面預覽"
+                  className="aspect-video w-full rounded-t-[27px] object-cover"
+                />
+              ) : (
+                <div
+                  className="flex aspect-video items-center justify-center rounded-t-[27px] text-6xl"
+                  style={{ background: appearance.gameStyle.bagColor }}
+                >
+                  {appearance.coverEmoji}
+                </div>
+              )}
+              <div className="space-y-3 rounded-b-[27px] bg-white/85 py-3 text-center backdrop-blur">
+                <h2 className="px-2 text-xl font-bold" style={{ color: appearance.primaryColor }}>
+                  {activity?.name ?? "活動名稱"}
+                </h2>
+                <p className="whitespace-pre-line px-3 text-sm text-stone-600">{introText}</p>
+
+                <div className="px-3 text-left">
+                  <p className="text-sm font-bold" style={{ color: appearance.primaryColor }}>
+                    可能抽中的票券
+                  </p>
+                  {prizeNames.length ? (
+                    appearance.prizeDisplay === "card" ? (
+                      <div className="mt-2 grid grid-cols-2 gap-2">
+                        {prizeNames.map((name, index) => (
+                          <div
+                            key={`${name}-${index}`}
+                            className="rounded-xl border bg-white p-3 text-center"
+                            style={{ borderColor: appearance.primaryColor }}
+                          >
+                            <p className="text-2xl">🎟️</p>
+                            <p className="mt-1 text-sm font-bold text-stone-800">{name}</p>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {prizeNames.map((name, index) => (
+                          <span
+                            key={`${name}-${index}`}
+                            className="rounded-full border bg-white px-3 py-1 text-sm font-bold"
+                            style={{ borderColor: appearance.primaryColor, color: appearance.primaryColor }}
+                          >
+                            {name}
+                          </span>
+                        ))}
+                      </div>
+                    )
+                  ) : (
+                    <p className="mt-1 text-sm text-stone-500">獎品會顯示在這裡</p>
+                  )}
+                </div>
+
                 <p
-                  className="mx-auto w-fit rounded-full px-4 py-1 text-sm font-bold text-white"
-                  style={{ background: appearance.primaryColor }}
+                  className="mx-auto w-fit rounded-full px-5 py-1.5 text-sm font-bold text-white"
+                  style={{
+                    background:
+                      gameType === "wheel"
+                        ? "linear-gradient(90deg,#b91c1c,#dc2626,#b91c1c)"
+                        : appearance.primaryColor,
+                    border: gameType === "wheel" ? "2px solid #fbbf24" : undefined,
+                  }}
                 >
                   你有 1 次機會（示意）
                 </p>
-                <div className="mt-3">
-                  {gameType === "buy_bag_draw" ? (
-                    <div
-                      className="mx-auto flex h-52 w-44 items-center justify-center text-8xl"
-                      style={{
-                        background: appearance.gameStyle.bagColor,
-                        borderRadius: "46% 46% 52% 52% / 38% 38% 58% 58%",
-                      }}
-                      aria-label="福袋預覽"
-                    >
-                      {appearance.gameStyle.bagEmoji}
-                    </div>
-                  ) : null}
-                  {gameType === "wheel" ? (
-                    <div
-                      aria-label="轉盤預覽"
-                      className="mx-auto grid h-64 w-64 max-w-full place-items-center rounded-full border-8 text-center font-bold"
-                      style={{
-                        borderColor: appearance.primaryColor,
-                        background: `conic-gradient(${appearance.gameStyle.wheelColors
-                          .map(
-                            (color, index, all) =>
-                              `${color} ${(index / all.length) * 360}deg ${((index + 1) / all.length) * 360}deg`,
-                          )
-                          .join(", ")})`,
-                      }}
-                    >
-                      <span className="rounded-full bg-white/90 px-3 py-2">轉盤</span>
-                    </div>
-                  ) : null}
-                  {gameType === "scratch" ? (
-                    <div
-                      className="rounded-2xl border-2 border-dashed bg-cover bg-center p-10 text-center text-xl font-bold"
-                      style={{
-                        backgroundColor: appearance.gameStyle.scratchCoverColor,
-                        backgroundImage: appearance.gameStyle.scratchImageUrl
-                          ? `url(${appearance.gameStyle.scratchImageUrl})`
-                          : undefined,
-                        borderColor: appearance.primaryColor,
-                        color: appearance.primaryColor,
-                      }}
-                    >
-                      {appearance.gameStyle.scratchText}
-                    </div>
-                  ) : null}
-                  {gameType === "direct" ? (
-                    <div className="rounded-2xl border-2 border-dashed border-pink-300 bg-pink-50 p-8 text-6xl">
-                      {appearance.gameStyle.directEmoji}
-                    </div>
-                  ) : null}
-                </div>
+
+                {gameType === "buy_bag_draw" ? (
+                  <div
+                    className="mx-auto flex h-44 w-40 items-center justify-center text-7xl"
+                    style={{
+                      background: appearance.gameStyle.bagColor,
+                      borderRadius: "46% 46% 52% 52% / 38% 38% 58% 58%",
+                    }}
+                    aria-label="福袋預覽"
+                  >
+                    {appearance.gameStyle.bagEmoji}
+                  </div>
+                ) : null}
+                {gameType === "wheel" ? (
+                  <ForestWheelPreview
+                    prizeNames={prizeNames.length ? prizeNames : ["獎品一", "獎品二", "獎品三", "獎品四", "獎品五", "獎品六", "獎品七", "獎品八"]}
+                    colors={appearance.gameStyle.wheelColors}
+                  />
+                ) : null}
+                {gameType === "scratch" ? (
+                  <div
+                    className="mx-3 rounded-2xl border-2 border-dashed bg-cover bg-center p-8 text-center font-bold"
+                    style={{
+                      backgroundColor: appearance.gameStyle.scratchCoverColor,
+                      backgroundImage: appearance.gameStyle.scratchImageUrl
+                        ? `url(${appearance.gameStyle.scratchImageUrl})`
+                        : undefined,
+                      borderColor: appearance.primaryColor,
+                      color: appearance.primaryColor,
+                    }}
+                  >
+                    {appearance.gameStyle.scratchText}
+                  </div>
+                ) : null}
+                {gameType === "direct" ? (
+                  <div className="mx-3 rounded-2xl border-2 border-dashed border-pink-300 bg-pink-50 p-6 text-5xl">
+                    {appearance.gameStyle.directEmoji}
+                  </div>
+                ) : null}
+
                 <button
                   type="button"
-                  className="mt-4 w-full rounded-full px-4 py-4 text-lg font-bold text-white"
-                  style={{ background: appearance.primaryColor }}
+                  className="w-[calc(100%-24px)] rounded-full px-4 py-3.5 font-bold text-white"
+                  style={{
+                    background:
+                      gameType === "wheel"
+                        ? "linear-gradient(180deg,#ef4444,#b91c1c)"
+                        : appearance.primaryColor,
+                    border: gameType === "wheel" ? "2px solid #fbbf24" : undefined,
+                  }}
                 >
                   {appearance.buttonText}
                 </button>
-              </div>
 
-              <div className="mx-1 rounded-2xl bg-white p-4 text-left">
-                <p className="text-sm font-bold" style={{ color: appearance.primaryColor }}>
-                  怎麼參加
-                </p>
-                <p className="mt-1 whitespace-pre-line text-sm text-stone-600">{howToText}</p>
-              </div>
-
-              <div className="mx-1 rounded-2xl bg-white p-4">
-                <p className="text-xs text-stone-500">抽中畫面預覽</p>
-                <p className="mt-1 font-bold" style={{ color: appearance.primaryColor }}>
-                  {appearance.winTitle}
-                </p>
-                <p className="mt-1 text-sm text-stone-600">{appearance.winText}</p>
+                <div className="mx-3 rounded-2xl bg-white/90 p-4 text-left">
+                  <p className="text-sm font-bold" style={{ color: appearance.primaryColor }}>
+                    怎麼參加
+                  </p>
+                  <p className="mt-1 whitespace-pre-line text-sm text-stone-600">{howToText}</p>
+                </div>
+                <div className="mx-3 rounded-2xl bg-white/90 p-4">
+                  <p className="text-xs text-stone-500">抽中畫面預覽</p>
+                  <p className="mt-1 font-bold" style={{ color: appearance.primaryColor }}>
+                    {appearance.winTitle}
+                  </p>
+                  <p className="mt-1 text-sm text-stone-600">{appearance.winText}</p>
+                </div>
               </div>
             </div>
           </div>
         </section>
       </div>
     </main>
+  );
+}
+
+/** 後台預覽用原創森林轉盤（與會員站同樣式：金框木框、燈泡、花藤、紅寶石指針）。 */
+function ForestWheelPreview({
+  prizeNames,
+  colors,
+}: {
+  prizeNames: string[];
+  colors: string[];
+}) {
+  const segment = 360 / prizeNames.length;
+  const leaves = ["🌿", "🍃", "🌸", "🌼", "🍀", "🌷", "🍃", "🌿"];
+  return (
+    <div className="relative mx-auto w-fit px-2 pt-5" aria-label="森林轉盤預覽">
+      <span className="absolute left-0 top-0 -rotate-12 text-lg" aria-hidden="true">🌿🌸🍃</span>
+      <span className="absolute right-0 top-0 rotate-12 text-lg" aria-hidden="true">🍃🌼🌿</span>
+      <div className="relative h-64 w-64 max-w-full">
+        <div
+          className="absolute left-1/2 top-[-14px] z-10 -translate-x-1/2"
+          aria-hidden="true"
+          style={{
+            width: 0,
+            height: 0,
+            borderLeft: "14px solid transparent",
+            borderRight: "14px solid transparent",
+            borderTop: "28px solid #b91c1c",
+          }}
+        >
+          <span
+            className="absolute left-1/2 top-[-40px] block h-5 w-5 -translate-x-1/2 rotate-45 rounded-[4px] border-[3px] border-[#d4af37]"
+            style={{ background: "linear-gradient(135deg,#fda4af,#e11d48 55%,#881337)" }}
+          />
+        </div>
+        {Array.from({ length: 16 }, (_, i) => (
+          <span
+            key={i}
+            aria-hidden="true"
+            className="absolute left-1/2 top-1/2 z-10 h-2.5 w-2.5 rounded-full"
+            style={{
+              margin: -5,
+              background: "radial-gradient(circle at 35% 35%, #fffbe6, #fbbf24 70%)",
+              boxShadow: "0 0 8px 2px rgba(251,191,36,.7)",
+              opacity: i % 2 ? 0.45 : 1,
+              transform: `rotate(${i * 22.5}deg) translateY(-130px)`,
+            }}
+          />
+        ))}
+        <div
+          className="relative h-full w-full rounded-full"
+          style={{
+            border: "12px solid #8a5a2b",
+            outline: "3px solid #d4af37",
+            outlineOffset: -19,
+            boxShadow: "inset 0 0 0 5px rgba(212,175,55,.85), 0 14px 28px rgba(101,67,33,.35)",
+            background: `conic-gradient(${prizeNames
+              .map(
+                (_, index) =>
+                  `${colors[index % colors.length]} ${index * segment}deg ${(index + 1) * segment}deg`,
+              )
+              .join(", ")})`,
+          }}
+        >
+          {prizeNames.map((name, index) => (
+            <span
+              key={`${name}-${index}`}
+              className="absolute left-1/2 top-1/2 grid w-20 -translate-x-1/2 justify-items-center text-center text-xs font-bold leading-tight text-stone-700"
+              style={{
+                marginLeft: -40,
+                transform: `rotate(${index * segment + segment / 2}deg) translateY(-96px)`,
+              }}
+            >
+              <span aria-hidden="true">{leaves[index % leaves.length]}</span>
+              {name}
+            </span>
+          ))}
+        </div>
+        <div
+          className="absolute left-1/2 top-1/2 z-10 grid h-20 w-20 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-4 border-[#d4af37] text-lg font-black text-[#7c2d12]"
+          style={{
+            background: "radial-gradient(circle at 35% 30%, #fff7ed, #fde68a 58%, #d97706)",
+            boxShadow: "0 8px 20px rgba(101,67,33,.4)",
+          }}
+          aria-hidden="true"
+        >
+          抽獎
+        </div>
+      </div>
+    </div>
   );
 }
