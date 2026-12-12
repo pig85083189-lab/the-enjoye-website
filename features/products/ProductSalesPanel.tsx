@@ -29,11 +29,8 @@ type Sale = {
   paymentConfirmed: true; method: keyof typeof methods; amountMinor: number;
   items: { productId: string; quantity: number; awardId?: string }[];
   ticketWalletEntryId?: string;
-  paidBag?: {activityId:string;bookingReceiptId?:string};
   payments?: {method: keyof typeof methods; amount: number}[];
 };
-
-type PaidBagOption = {id:string;title:string;kind:"oil"|"course";productId:string;price:number};
 
 type AwardChoice = { awardId: string; productId: string; name: string; saving: number };
 
@@ -61,46 +58,38 @@ export function ProductSalesPanel({
   /** Current-location stock per product id, derived from the inventory ledger in ProductsPageClient. */
   stockByProductId?: Readonly<Record<string, number>>;
 }) {
-  const [tab,setTab]=useState<"general"|"buy"|"offer">("general");
   const [productSearch,setProductSearch]=useState("");
   const [category,setCategory]=useState("");
   const [offerCount,setOfferCount]=useState<number|null>(null);
-  const [paidOptions,setPaidOptions]=useState<PaidBagOption[]>([]);
-  const [paidActivity,setPaidActivity]=useState("");
-  const [bookingReceipt,setBookingReceipt]=useState("");
-  // Product ids attached to a free-bag release. Finance rejects them in a standalone
-  // settle (paid_bag_requires_dedicated_checkout), so they must never enter the
-  // general cart; they are bought only through the OilBagCheckout flow below.
-  // The id list comes from GET bagProductIds, but a failed/empty read must NOT be
-  // treated as "no bag exists" (that is exactly how the bag slipped back into the
-  // cart in Production): the catalog product named 精油自由福袋 is therefore also
-  // protected by name from the very first render, with no server round-trip.
+  // Lucky bags sell only as an activity's designated product: buying one in
+  // this cart draws automatically after payment. Bag products with no active
+  // linked activity stay out of the grid. The id list comes from GET
+  // bagProductIds; a failed read must NOT be treated as "no bag exists", so
+  // bag-named products are also protected by name from the first render.
   const [bagProductIds,setBagProductIds]=useState<string[]>([]);
   const [designatedIds,setDesignatedIds]=useState<string[]>([]);
   const [drawRetry,setDrawRetry]=useState<{transactionId:string;message:string}|null>(null);
-  const [bagIdsState,setBagIdsState]=useState<"loading"|"ready"|"failed">("loading");
+  const [bagIdsState,setBagIdsState]=useState<"loading"|"ready"|"partial"|"setup"|"failed">("loading");
   useEffect(()=>{
     const controller=new AbortController();
-    fetch(path+"?"+new URLSearchParams({organizationId,paidBagOptions:"1"}),{cache:"no-store",signal:controller.signal})
-      .then(r=>r.ok?r.json():null)
-      .then(r=>{if(!controller.signal.aborted)setPaidOptions(Array.isArray(r?.options)?r.options:[]);})
-      .catch(()=>{if(!controller.signal.aborted)setPaidOptions([]);});
     fetch(path+"?"+new URLSearchParams({organizationId,bagProductIds:"1"}),{cache:"no-store",signal:controller.signal})
       .then(r=>{if(!r.ok) throw new Error("bag ids unavailable"); return r.json();})
       .then(r=>{if(!controller.signal.aborted){
         setBagProductIds(Array.isArray(r?.bagProductIds)?r.bagProductIds.filter((id:unknown):id is string=>typeof id==="string"):[]);
         setDesignatedIds(Array.isArray(r?.designatedProductIds)?r.designatedProductIds.filter((id:unknown):id is string=>typeof id==="string"):[]);
-        setBagIdsState("ready");
+        setBagIdsState(r?.designatedSetupRequired ? "setup" : r?.partial ? "partial" : "ready");
       }})
       .catch(()=>{if(!controller.signal.aborted){setBagProductIds([]);setBagIdsState("failed");}});
     return ()=>controller.abort();
   },[organizationId]);
+  // A product named like a lucky bag that no active activity has picked as its
+  // designated product must not sell as an ordinary product (no draw would
+  // happen). It stays hidden until staff link it in the activity designer and
+  // start the activity; the server enforces the same rule at settle time.
   const protectedIds=useMemo(()=>new Set<string>([
-    ...bagProductIds,
-    ...products.filter(product=>product.name==="精油自由福袋" && !designatedIds.includes(product.id)).map(product=>product.id),
+    ...bagProductIds.filter(id=>!designatedIds.includes(id)),
+    ...products.filter(product=>product.name.includes("福袋") && !designatedIds.includes(product.id)).map(product=>product.id),
   ]),[bagProductIds,products,designatedIds]);
-  const legacyOptions=paidOptions.filter(row=>row.id!=="5dae009b-e979-4822-9d38-b282531e6e2b");
-  const paidChoice=legacyOptions.find(row=>row.id===paidActivity);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Member[]>([]);
   const [member, setMember] = useState<Member | null>(null);
@@ -131,18 +120,16 @@ export function ProductSalesPanel({
   }
 
   const active = products.filter(product => product.isActive && product.currency === "TWD"
-    && (paidChoice?.productId===product.id || !protectedIds.has(product.id))
-    && (!paidOptions.some(option=>option.productId===product.id)||paidChoice?.productId===product.id));
+    && !protectedIds.has(product.id));
   // A bag added before the protected list finished loading must not linger in
-  // the cart: drop it (except the selected paid-bag activity product) and tell
-  // staff to use the bag purchase flow instead.
+  // the cart once we know no active activity is linked to it.
   useEffect(()=>{
-    const removed=Object.keys(cart).filter(id=>protectedIds.has(id) && id!==paidChoice?.productId);
+    const removed=Object.keys(cart).filter(id=>protectedIds.has(id));
     if(!removed.length) return;
     setCart(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>!removed.includes(id))));
     clearQuote();
-    setNotice("已將福袋商品移出一般購物車，請改用購買福袋流程單獨結帳。");
-  },[cart,protectedIds,paidChoice?.productId]);
+    setNotice("福袋未連結活動，已移出購物車。請到活動設計選指定商品並開始活動。");
+  },[cart,protectedIds]);
   const lines = Object.entries(cart).map(([id, quantity]) => ({
     id, quantity, product: active.find(product => product.id === id),
   }));
@@ -164,8 +151,8 @@ export function ProductSalesPanel({
   const ticketSaving = ticketChoice && saving === 0 ? ticketChoice.quote.discountTotal : 0;
   const total = subtotal - saving - ticketSaving;
   const splitMethod = saving > 0 && total > 1 ? secondMethod : "";
-  const validPaid = !paidChoice || (lines.some(line=>line.id===paidChoice.productId)
-    && (paidChoice.kind==="course" ? lines.length===1 && /^[0-9a-f-]{36}$/i.test(bookingReceipt.trim()) : lines.length>1));
+  const cartHasUnlinkedBag = lines.some(line=>protectedIds.has(line.id)
+    || (line.product?.name.includes("福袋") && !designatedIds.includes(line.id)));
   const validSplit = !splitMethod || (method !== splitMethod && Number.isInteger(firstAmount) && firstAmount > 0 && firstAmount < total);
 
   async function run(task: () => Promise<void>) {
@@ -201,7 +188,7 @@ export function ProductSalesPanel({
   function choose(customer: Member) {
     if (pending) return;
     if (member?.id!==customer.id) {
-      setCart({});setPaidActivity("");setBookingReceipt("");setTab("general");setOfferCount(null);
+      setCart({});setOfferCount(null);
     }
     setMember(customer);
     setTicketChoice(null);
@@ -219,15 +206,14 @@ export function ProductSalesPanel({
     if (!member || !locationId || running.current) return;
     let attempt = pending;
     if (!attempt) {
-      if (lines.some(line => protectedIds.has(line.id) && line.id !== paidChoice?.productId)) {
-        setError("福袋商品請使用購買福袋流程單獨結帳，請先將福袋從購物車移除。");
+      if (cartHasUnlinkedBag) {
+        setError("福袋未連結活動，請到活動設計選指定商品並開始活動。");
         return;
       }
-      if (!confirmed || !validSplit || !validPaid || !lines.length || lines.some(line => !line.product)) return;
+      if (!confirmed || !validSplit || !lines.length || lines.some(line => !line.product)) return;
       attempt = {
         action: "settle", requestId: crypto.randomUUID(), customerId: member.id, locationId,
         paymentConfirmed: true, method, amountMinor: total,
-        ...(paidChoice&&{paidBag:{activityId:paidChoice.id,...(paidChoice.kind==="course"&&{bookingReceiptId:bookingReceipt.trim()})}}),
         ...(splitMethod && {payments:[{method,amount:firstAmount},{method:splitMethod,amount:total-firstAmount}]}),
         items: lines.map(line => ({ productId: line.id, quantity: line.quantity, ...(awards[line.id] && { awardId: awards[line.id] }) })),
         ...(ticketChoice && saving === 0 && { ticketWalletEntryId: ticketChoice.walletEntryId }),
@@ -248,8 +234,6 @@ export function ProductSalesPanel({
         throw cause;
       }
       setPending(null);
-      setPaidActivity("");
-      setBookingReceipt("");
       setCart({});
       clearQuote();
       
@@ -336,47 +320,9 @@ export function ProductSalesPanel({
           {offerCount!==null && <span className="block">可使用的精油福袋優惠 {offerCount} 份</span>}
         </div>
         {!historyOnly && <>
-        <nav aria-label="商品結帳類型" className="grid grid-cols-3 gap-1">
-          {([["general","一般商品"],["buy","購買福袋"],["offer","福袋優惠"]] as const).map(([id,label])=>
-            <button key={id} type="button" aria-pressed={tab===id} disabled={busy||Boolean(pending)}
-              onClick={()=>setTab(id)} className={"min-h-11 break-words rounded-lg border px-1 text-sm "+(tab===id?"bg-[#74243a] text-white":"bg-white")}>
-              {label}
-            </button>)}
-        </nav>
-        <div hidden={tab!=="general"}>
         <form onSubmit={pay} className="space-y-3 rounded-xl border border-border p-3">
           <h3 className="font-semibold">商品單獨結帳</h3>
           <fieldset disabled={busy || Boolean(pending)} className="space-y-3">
-            {member.lineStatus==="verified" && legacyOptions.length>0 && <section className="space-y-2 rounded-lg border border-border p-2">
-              <label>付費福袋活動
-                <select className={field} value={paidActivity} onChange={event=>{
-                  setPaidActivity(event.target.value);
-                  setBookingReceipt("");
-                  clearQuote();
-                }}><option value="">一般商品結帳</option>
-                  {legacyOptions.map(row=><option key={row.id} value={row.id}>{row.title} · {formatTwd(row.price)}</option>)}
-                </select>
-              </label>
-              {paidChoice && <Button type="button" onClick={()=>{
-                setCart(previous=>({... (paidChoice.kind==="course"?{}:previous),[paidChoice.productId]:1}));
-                clearQuote();
-              }}>加入此活動福袋</Button>}
-              {paidChoice?.kind==="course"&&<label>已付款療程收據 UUID
-                <input className={field} value={bookingReceipt} onChange={event=>{setBookingReceipt(event.target.value);setConfirmed(false);}}/>
-              </label>}
-            </section>}
-
-            <section className="space-y-2 rounded-xl border border-[#e7d9bf] bg-[#faf5ed] p-3">
-              <h4 className="font-semibold text-[#74243a]">精油自由福袋 · 每袋 NT$500</h4>
-              <p className="text-sm">付款確認後發放 1 次抽獎資格／袋。福袋需單獨結帳，不與一般商品合併為同一筆收據；一般商品購物車內容不受影響。</p>
-              {member.lineStatus!=="verified" && <p className="text-sm">需先選擇已驗證 LINE 的會員才能購買福袋。</p>}
-              <Button type="button" variant="secondary" onClick={()=>{
-                const target=document.getElementById("oil-bag-purchase");
-                if(target)target.scrollIntoView({behavior:"smooth",block:"start"});
-                else setTab("buy");
-              }}>前往購買福袋</Button>
-            </section>
-
             <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
               <div className="min-w-0 flex-1 space-y-3">
                 <label className="block text-sm">搜尋商品
@@ -451,7 +397,7 @@ export function ProductSalesPanel({
                   {ticketSaving>0 && <p className="flex justify-between gap-2"><span>票券省下（{ticketChoice?.ticket.name}）</span><span>−{formatTwd(ticketSaving)}</span></p>}
                   <p className="flex justify-between gap-2 text-base font-semibold"><span>合計</span><span>{formatTwd(total)}</span></p>
                 </div>
-                {!paidChoice && lines.length > 0 && <CheckoutTicketPicker
+                {lines.length > 0 && <CheckoutTicketPicker
                   customerId={member.id}
                   memberName={member.name}
                   kinds={["product"]}
@@ -460,7 +406,7 @@ export function ProductSalesPanel({
                   blockedReason={saving>0 ? "已使用福袋優惠，一筆結帳只能用一個優惠來源；取消福袋優惠後才能選票券。" : ""}
                   onChange={(choice)=>{setTicketChoice(choice);setConfirmed(false);}}
                 />}
-                {!paidChoice && !ticketChoice && member.lineStatus === "verified" && lines.length > 0 && <section className="mt-3 space-y-2 rounded-lg border border-[#ebdbb8] bg-[#faf5ed] p-3">
+                {!ticketChoice && member.lineStatus === "verified" && lines.length > 0 && <section className="mt-3 space-y-2 rounded-lg border border-[#ebdbb8] bg-[#faf5ed] p-3">
                   <Button type="button" variant="secondary" onClick={() => void run(async () => {
                     clearQuote();
                     const result = await request<{ choices: AwardChoice[] }>({ organizationId }, {
@@ -513,21 +459,22 @@ export function ProductSalesPanel({
                   已確認會員 {memberLabel(member)}，實收 {formatTwd(total)}
                 </label>
                 {error && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">{error}</p>}
-                {bagIdsState==="failed" && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋商品清單暫時無法讀取，福袋請改用購買福袋流程單獨結帳。</p>}
-                <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || (!pending && (!confirmed || !validSplit || !validPaid || !lines.length))}>
+                {bagIdsState==="failed" && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋清單讀取失敗，請重新整理。</p>}
+                {bagIdsState==="partial" && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋清單讀取不完整，請重新整理。</p>}
+                {bagIdsState==="setup" && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋活動未設定，請到活動設計選指定商品並開始活動。</p>}
+                {cartHasUnlinkedBag && <p role="alert" className="mt-3 text-sm font-medium text-[#74243a]">福袋未連結活動，請到活動設計選指定商品並開始活動。</p>}
+                <Button type="submit" fullWidth className="mt-3" disabled={busy || !locationId || cartHasUnlinkedBag || (!pending && (!confirmed || !validSplit || !lines.length))}>
                   {pending && !busy ? "用原交易編號重試" : `完成商品結帳 · ${formatTwd(total)}`}
                 </Button>
               </aside>
             </div>
           </fieldset>
         </form>
-        </div>
-        {tab!=="general" && member.lineStatus!=="verified" && <p>請先選擇已驗證 LINE 的會員。</p>}
         </>}
-        {member.lineStatus === "verified" && locationId && <div id="oil-bag-purchase" className="scroll-mt-4"><OilBagCheckout
+        {historyOnly && member.lineStatus === "verified" && locationId && <OilBagCheckout
           key={organizationId + ":" + locationId + ":" + member.id}
-          organizationId={organizationId} locationId={locationId} customerId={member.id} products={products} mode={historyOnly ? "history" : tab === "general" ? "buy" : tab} onOfferCount={setOfferCount} onOpenOffers={()=>setTab("offer")}
-          onSettled={onStockChanged} /></div>}
+          organizationId={organizationId} locationId={locationId} customerId={member.id} products={products} mode="history" onOfferCount={setOfferCount} onOpenOffers={()=>{}}
+          onSettled={onStockChanged} />}
 
         {!historyOnly && <a href="/staff/transactions">查看交易紀錄與退款</a>}
         {historyOnly && <>

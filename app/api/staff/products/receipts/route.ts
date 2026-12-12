@@ -39,18 +39,23 @@ type FinanceDb = NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>;
 async function protectedBagProductIds(db: FinanceDb, org: string) {
   const ids = new Set<string>();
   const sources = { releases: 0, versions: 0, cartReleases: 0, nameMatched: 0 };
+  // A failed legacy read must not fail the whole bag list (that left staff with
+  // a generic "cannot read" message and no way to sell a designated bag):
+  // report partial instead. Bag-named products and the Finance trigger remain
+  // as backstops, and designated products are read separately.
+  let partial = false;
   const readConfig = (config: unknown) => {
     const c = config as { oilBag?: { productId?: unknown }; courseBag?: { productId?: unknown } } | null;
     for (const value of [c?.oilBag?.productId, c?.courseBag?.productId]) if (typeof value === "string" && value) ids.add(value);
   };
   const releases = await db.from("special_activity_free_bag_releases").select("activity_id,version").eq("organization_id", org);
-  if (releases.error) throw new Error("free_bag_releases read failed");
+  if (releases.error) partial = true;
   sources.releases = releases.data?.length ?? 0;
   const activityIds = [...new Set((releases.data ?? []).map(row => row.activity_id))];
   const wanted = new Set((releases.data ?? []).map(row => row.activity_id + ":" + row.version));
   if (activityIds.length) {
     const versions = await db.from("special_activity_qualification_versions").select("activity_id,version,configuration").in("activity_id", activityIds);
-    if (versions.error) throw new Error("qualification_versions read failed");
+    if (versions.error) partial = true;
     for (const row of versions.data ?? []) {
       if (!wanted.has(row.activity_id + ":" + row.version)) continue;
       sources.versions++;
@@ -63,11 +68,12 @@ async function protectedBagProductIds(db: FinanceDb, org: string) {
       readConfig(row.configuration);
     }
   }
-  const named = await db.from("products").select("id").eq("organization_id", org).eq("name", "精油自由福袋");
-  if (!named.error) for (const row of named.data ?? []) { ids.add(row.id); sources.nameMatched++; }
+  const named = await db.from("products").select("id,name").eq("organization_id", org).ilike("name", "%福袋%");
+  if (named.error) partial = true;
+  else for (const row of named.data ?? []) { ids.add(row.id); sources.nameMatched++; }
   const courseBag = await db.from("products").select("id").eq("organization_id", org).eq("app_id", "special-activity-new-course-bag");
   if (!courseBag.error) for (const row of courseBag.data ?? []) ids.add(row.id);
-  return { ids, sources };
+  return { ids, sources, partial };
 }
 
 
@@ -221,15 +227,16 @@ export async function GET(request: Request) {
     // never settle. A failed read answers 503 (never an empty list), so the client
     // knows the list is unknown instead of treating "no bag" as fact.
     try {
-      const { ids, sources } = await protectedBagProductIds(scope.db, scope.organization);
+      const { ids, sources, partial } = await protectedBagProductIds(scope.db, scope.organization);
       const designated = await scope.db.from("ticket_game_activities").select("designated_product_id")
         .eq("organization_id", scope.organization).eq("status", "active")
         .not("designated_product_id", "is", null);
       const designatedSetupRequired = Boolean(designated.error && /designated_product/.test(designated.error.message ?? ""));
+      if (designated.error && !designatedSetupRequired) throw new Error("designated activity read failed");
       const designatedProductIds = designatedSetupRequired ? []
         : [...new Set((designated.data ?? []).map((row) => String(row.designated_product_id)))];
       return reply({ bagProductIds: [...ids].filter((id) => !designatedProductIds.includes(id)),
-        designatedProductIds, designatedSetupRequired, sources });
+        designatedProductIds, designatedSetupRequired, partial, sources });
     } catch {
       return reject("暫時無法讀取福袋商品", 503);
     }
@@ -572,10 +579,8 @@ export async function POST(request: Request) {
     items.push({ productId: line.productId.toLowerCase(), quantity: line.quantity,
       ...(!isAwardQuote && line.awardId !== undefined && { awardId: line.awardId.toLowerCase() }) });
   }
-  const includesCourseBag = items.some(line => line.productId === "5f915847-d724-44b9-b07e-06f94b1ef813");
   const includesAward = items.some(line => line.awardId);
   if (isAwardQuote) {
-    if (includesCourseBag) return reply({ choices: [] });
     const quote = await db.rpc("special_activity_retail_award_quote", {
       p_org: organization, p_member: body.customerId, p_items: items,
     });
@@ -587,14 +592,13 @@ export async function POST(request: Request) {
   if (location.error || !location.data) return reject("無法確認正式分店", 409);
 
   const locationId=location.data.id;
-  if (includesCourseBag && (items.length !== 1 || includesAward)) return reject("課程自由福袋請單獨結帳", 400);
   const args = { p_org: organization, p_location: location.data.id, p_customer: body.customerId,
     p_actor: staff.userId, p_request: body.requestId, p_items: items, p_received_minor: amount };
   if (body.paidBag !== undefined) {
     if (process.env.SPECIAL_ACTIVITY_FREE_BAG_OPERATIONS_ENABLED!=="1") return reject("新福袋尚未開放販售",409);
     const selection=body.paidBag;
     if (!selection || typeof selection!=="object" || !("activityId" in selection) || !isId(selection.activityId)
-      || includesCourseBag || includesAward || body.payments!==undefined
+      || includesAward || body.payments!==undefined
       || (staff.role!=="OWNER" && !staff.locationIds.includes(body.locationId as string))) {
       return reject("請核對福袋商品、收款及分店權限",400);
     }
@@ -634,20 +638,18 @@ export async function POST(request: Request) {
   }
   if (body.payments !== undefined && !includesAward) return reject("一般商品收款請使用原流程", 400);
   const payments = body.payments ?? (amount > 0 ? [{ method: body.method, amount }] : []);
-  // Fail with a clear message before the Finance trigger does: a free-bag product
-  // in an ordinary settle is rejected there with the generic "商品結帳已取消"
-  // text. The historic course bag (5f915847…) has its own atomic checkout below
-  // and is exempt; the paid-bag flow already returned above. Not marked rolled
-  // back, so the client keeps the confirmation and staff can remove the bag.
+  // A bag product with no active designated-product activity must not settle
+  // as an ordinary product (no draw would happen). Fail before the Finance
+  // trigger with a short staff message; not marked rolled back, so the client
+  // keeps the confirmation and staff can remove the bag.
   try {
     const { ids: protectedIds } = await protectedBagProductIds(db, organization);
     const designated = await designatedActivities(db, organization, items.map((line) => line.productId));
     if (designated.setupRequired && items.some((line) => protectedIds.has(line.productId)))
-      return reject("SQL 未執行：指定商品福袋抽獎-2026-12-11.sql。先不要收款。", 409);
+      return reject("福袋活動未設定，先不要收款。", 409);
     const designatedIds = new Set(designated.activities.map((row) => String(row.designated_product_id)));
-    if (items.some(line => line.productId !== "5f915847-d724-44b9-b07e-06f94b1ef813"
-      && protectedIds.has(line.productId) && !designatedIds.has(line.productId))) {
-      return reject("福袋商品未連結進行中活動，請先到活動設計選指定商品並開始活動。", 400);
+    if (items.some(line => protectedIds.has(line.productId) && !designatedIds.has(line.productId))) {
+      return reject("福袋未連結活動，請到活動設計選指定商品並開始活動。", 400);
     }
   } catch {
     console.error("[products/receipts] protected bag product lookup failed, falling back to Finance trigger");
@@ -655,7 +657,7 @@ export async function POST(request: Request) {
   // 結帳時用票券（產品折扣券）：收款、收據折扣、扣票在同一個資料庫交易完成，
   // 一筆結帳只能用一個優惠來源，所以不能同時用舊福袋權益或付費福袋。
   if (body.ticketWalletEntryId !== undefined) {
-    if (!isId(body.ticketWalletEntryId) || includesAward || includesCourseBag || body.payments !== undefined) {
+    if (!isId(body.ticketWalletEntryId) || includesAward || body.payments !== undefined) {
       return reject("票券結帳請單獨使用一張票，不要同時用福袋優惠或分開收款", 400);
     }
     const ticketSettlement = await db.rpc("settle_standalone_product_ticket_checkout", {
@@ -676,12 +678,7 @@ export async function POST(request: Request) {
   }
   const settlement = includesAward
     ? await db.rpc("settle_standalone_product_award_checkout", { ...args, p_payments: payments })
-    : await db.rpc(includesCourseBag ? "course_bag_atomic_unit_checkout" : "settle_standalone_product_checkout", {
-      ...args, p_method: body.method,
-    });
-  if (includesCourseBag && settlement.error?.message === "course_bag_release_unavailable") {
-    return reply({ error: "課程自由福袋尚未開放販售", rolledBack: true }, 409);
-  }
+    : await db.rpc("settle_standalone_product_checkout", { ...args, p_method: body.method });
   if (settlement.error?.code === "23514" || settlement.error?.code === "22023") {
     return reply({ error: "商品結帳已取消，請核對價格、商品庫存與會員狀態", rolledBack: true }, 409);
   }
