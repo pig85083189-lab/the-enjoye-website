@@ -210,6 +210,9 @@ export function ActivityAppearanceClient() {
           <div className="grid gap-4">
             <div>
               <p className={labelClass}>封面圖</p>
+              <p className="mt-1 text-xs text-stone-500">
+                建議尺寸 1200 × 675（16:9），比例不對會自動裁切填滿。
+              </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <label className="cursor-pointer rounded-xl border border-stone-300 px-4 py-2 text-sm font-bold text-stone-700">
                   {uploading ? "上傳中…" : "上傳封面圖"}
@@ -505,11 +508,11 @@ export function ActivityAppearanceClient() {
               <img
                 src={coverSrc}
                 alt="活動封面預覽"
-                className="aspect-video w-full rounded-t-[27px] object-cover"
+                className="aspect-[16/9] w-full rounded-t-[27px] object-cover object-center"
               />
             ) : (
               <div
-                className="flex aspect-video items-center justify-center rounded-t-[27px] text-6xl"
+                className="flex aspect-[16/9] w-full items-center justify-center rounded-t-[27px] text-6xl"
                 style={{ background: appearance.primaryColor }}
               >
                 {appearance.coverEmoji}
