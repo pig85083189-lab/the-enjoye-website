@@ -161,9 +161,11 @@ export function CustomerProfilePage({
     (useRemoteCustomer && (remote.status === "loading" || remote.status === "off"))
   ) {
     return (
-      <div className="space-y-3">
+      <div className="space-y-3" role="status" aria-label="載入客戶資料中">
+        <p className="text-sm text-secondary-text">載入客戶資料中…</p>
         <div className="h-10 w-40 animate-pulse rounded-2xl bg-primary-light/50" />
         <div className="h-32 animate-pulse rounded-2xl bg-primary-light/40" />
+        <div className="h-24 animate-pulse rounded-2xl bg-primary-light/30" />
       </div>
     );
   }
@@ -178,11 +180,13 @@ export function CustomerProfilePage({
       >
         <p className="text-[15px] font-medium text-text">無法載入客戶資料</p>
         <p className="mt-2 text-sm text-secondary-text">
-          請稍後再試。
+          {remote.message || "客戶資料讀取失敗，請確認網路後再試。"}
         </p>
-        <Link href="/staff/customers" className="mt-3 inline-flex min-h-11 items-center text-primary">
-          返回客戶管理
-        </Link>
+        <div className="mt-3 flex flex-wrap justify-center gap-3">
+          <button type="button" onClick={() => window.location.reload()} className="inline-flex min-h-11 items-center text-primary">重新載入</button>
+          <Link href="/staff/calendar" className="inline-flex min-h-11 items-center text-primary">返回行事曆</Link>
+          <Link href="/staff/customers" className="inline-flex min-h-11 items-center text-primary">返回客戶管理</Link>
+        </div>
       </Card>
     );
   }
@@ -290,7 +294,10 @@ function Customer360Workspace({
   onSelectTab: (tab: Customer360TabId, section?: Customer360WalletSection) => void;
 }) {
   const router = useRouter();
-  const { organization } = useOrganization();
+  const { organization, membership } = useOrganization();
+  const [phoneRevealed, setPhoneRevealed] = useState(false);
+  const canSeeFullPhone = ["OWNER","MANAGER","RECEPTIONIST","ACCOUNTANT"].includes(membership?.role ?? "");
+  const displayPhone = canSeeFullPhone || phoneRevealed ? customer.phone : customer.phone.replace(/^(\d{4})\d+(\d{3})$/, "$1***$2");
   const remoteAppointments = useCustomerRemoteAppointments(
     organization.id,
     customer.id,
@@ -356,32 +363,8 @@ function Customer360Workspace({
   const visitLabel =
     snapshot.visitCount > 0 ? `第 ${snapshot.visitCount} 次來店` : "尚未到店";
 
-  if (commerceRemoteReadPilot && !commerceTxReady && remoteCommerce.status !== "error") {
-    return (
-      <div
-        className="space-y-3"
-        data-commerce-tx-source="remote-pilot"
-        data-commerce-tx-state="loading"
-      >
-        <div className="h-10 w-40 animate-pulse rounded-2xl bg-primary-light/50" />
-        <div className="h-32 animate-pulse rounded-2xl bg-primary-light/40" />
-      </div>
-    );
-  }
-
-  if (commerceRemoteReadPilot && remoteCommerce.status === "error") {
-    return (
-      <Card
-        padding="lg"
-        className="text-center"
-        data-commerce-tx-source="remote-pilot"
-        data-commerce-tx-state="error"
-      >
-        <p className="text-[15px] font-medium text-text">無法載入交易紀錄</p>
-        <p className="mt-2 text-sm text-secondary-text">請稍後再試。</p>
-      </Card>
-    );
-  }
+  const commerceTxLoading = commerceRemoteReadPilot && financeTransactions == null && !commerceTxReady && remoteCommerce.status !== "error";
+  const commerceTxError = commerceRemoteReadPilot && financeTransactions == null && remoteCommerce.status === "error" ? remoteCommerce.message : null;
 
   return (
     <div
@@ -404,6 +387,7 @@ function Customer360Workspace({
           <ArrowLeft className="h-4 w-4" aria-hidden />
           客戶管理
         </Link>
+        <Link href="/staff/calendar" className="inline-flex min-h-11 items-center text-sm font-medium text-secondary-text hover:text-text">返回行事曆</Link>
       </div>
 
       <Card
@@ -422,17 +406,20 @@ function Customer360Workspace({
               </div>
             </div>
             <p className="mt-1 truncate text-sm text-secondary-text min-[768px]:hidden">
-              {customer.phone}
+              {displayPhone}
               <span className="mx-1.5 text-border">·</span>
               {visitLabel}
             </p>
+            {!canSeeFullPhone && !phoneRevealed ? (
+              <button type="button" onClick={() => setPhoneRevealed(true)} className="mt-1 inline-flex min-h-11 items-center text-sm text-primary min-[768px]:hidden">顯示完整電話</button>
+            ) : null}
             <p className="mt-0.5 truncate text-sm text-secondary-text min-[768px]:hidden">
               最近 {snapshot.lastVisitLabel ?? "—"}
               <span className="mx-1.5 text-border">·</span>
               下次 {next ? `${next.dateLabel} ${next.timeLabel}` : "尚未安排"}
             </p>
             <p className="mt-1 hidden truncate text-sm text-secondary-text min-[768px]:block">
-              {customer.phone}
+              {displayPhone}
               <span className="mx-1.5 text-border">·</span>
               {visitLabel}
               <span className="mx-1.5 text-border">·</span>
@@ -599,7 +586,23 @@ function Customer360Workspace({
                 financeActivity={financeActivity}
               />
             ) : null}
-            {tab === "transactions" ? (
+            {tab === "transactions" && commerceTxLoading ? (
+              <Card padding="lg" className="text-center" data-commerce-tx-state="loading">
+                <p className="text-[15px] font-medium text-text">載入交易紀錄中…</p>
+                <div className="mx-auto mt-3 h-24 max-w-md animate-pulse rounded-2xl bg-primary-light/40" />
+              </Card>
+            ) : null}
+            {tab === "transactions" && commerceTxError ? (
+              <Card padding="lg" className="text-center" data-commerce-tx-state="error">
+                <p className="text-[15px] font-medium text-text">無法載入交易紀錄</p>
+                <p className="mt-2 text-sm text-secondary-text">{commerceTxError}。客戶基本資料、預約和票券仍可查看。</p>
+                <div className="mt-3 flex flex-wrap justify-center gap-3">
+                  <button type="button" onClick={() => window.location.reload()} className="inline-flex min-h-11 items-center text-primary">重新載入</button>
+                  <Link href="/staff/calendar" className="inline-flex min-h-11 items-center text-primary">返回行事曆</Link>
+                </div>
+              </Card>
+            ) : null}
+            {tab === "transactions" && !commerceTxLoading && !commerceTxError ? (
               <TransactionsTab
                 customerId={customer.id}
                 commerceRemoteRead={commerceRemoteReadPilot || financeTransactions != null}
