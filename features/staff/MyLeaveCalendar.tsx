@@ -22,9 +22,10 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
   const [overtimeDate,setOvertimeDate]=useState("");
   const [overtimeStart,setOvertimeStart]=useState("18:00");
   const [overtimeEnd,setOvertimeEnd]=useState("20:00");
-  const [overtimeRows,setOvertimeRows]=useState<Array<{id:string;date:string;start:string;end:string;sticker?:OvertimeStickerId}>>([]);
+  const [overtimeRows,setOvertimeRows]=useState<Array<{id:string;date:string;start:string;end:string;staffId?:string;staffDisplayName?:string;sticker?:OvertimeStickerId}>>([]);
   const [overtimeSticker,setOvertimeSticker]=useState<OvertimeStickerId>(DEFAULT_OVERTIME_STICKER);
   const [overtimeReady,setOvertimeReady]=useState<boolean|null>(null);
+  const [viewerStaffId,setViewerStaffId]=useState("");
   const [overtimeHint,setOvertimeHint]=useState("");
   const [breakDate, setBreakDate] = useState("");
   const [breaks, setBreaks] = useState<Array<{start:string;end:string}>>([]);
@@ -135,12 +136,12 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
         if (result?.error==="OVERTIME_NOT_READY") setOvertimeHint("加班開放功能尚未啟用（資料庫還沒建立加班時段表）。請管理員先在 Booking 資料庫執行加班 SQL，執行前無法儲存加班，也不會開放任何時段。");
         return;
       }
-      setOvertimeReady(true); setOvertimeRows(result.overtime ?? []);
+      setOvertimeReady(true); setOvertimeRows(result.overtime ?? []); setViewerStaffId(result.viewer?.staffId ?? "");
     } catch { setOvertimeReady(false); setOvertimeRows([]); }
   };
   useEffect(() => { void loadOvertimeMonth(); },[locationId,month,refresh]);
   const overtimeByDate = useMemo(() => {
-    const map = new Map<string,Array<{id:string;date:string;start:string;end:string;sticker?:OvertimeStickerId}>>();
+    const map = new Map<string,Array<{id:string;date:string;start:string;end:string;staffId?:string;staffDisplayName?:string;sticker?:OvertimeStickerId}>>();
     for (const row of overtimeRows) map.set(row.date,[...(map.get(row.date) ?? []),row]);
     return map;
   },[overtimeRows]);
@@ -366,8 +367,8 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
         <h3 style={{fontSize:15,marginTop:20,marginBottom:8}}>本月已開放加班（{overtimeRows.length} 段）</h3>
         {overtimeReady===true && overtimeRows.length===0 && <p style={{fontSize:13,color:"#756d70"}}>本月還沒有開放加班。</p>}
         {overtimeRows.map(row=><div key={row.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginTop:10}}>
-          <span style={{display:"flex",alignItems:"center",gap:8,minWidth:0}}><img src={overtimeStickerImage(row.sticker).src} alt={overtimeStickerImage(row.sticker).label} draggable={false} style={{width:52,height:36,objectFit:"contain",flexShrink:0}} /><span>{row.date}　加班 {row.start}–{row.end}</span></span>
-          <button type="button" disabled={submitting} onClick={()=>cancelOvertime(row)} style={{minHeight:44}}>取消加班</button>
+          <span style={{display:"flex",alignItems:"center",gap:8,minWidth:0}}><img src={overtimeStickerImage(row.sticker).src} alt={overtimeStickerImage(row.sticker).label} draggable={false} style={{width:52,height:36,objectFit:"contain",flexShrink:0}} /><span>{row.staffDisplayName ? row.staffDisplayName+"　" : ""}{row.date}　加班 {row.start}–{row.end}</span></span>
+          {(!viewerStaffId || row.staffId===viewerStaffId) && <button type="button" disabled={submitting} onClick={()=>cancelOvertime(row)} style={{minHeight:44}}>取消加班</button>}
         </div>)}
       </div>
       {phase==="special" && <button className="leave-next" type="button" onClick={()=>setPhase("daily")}>查看統一休息時間 →</button>}

@@ -500,11 +500,11 @@ export function CalendarPage({
   const overtimeByDate = useMemo(() => {
     const map = new Map<string, typeof monthOvertime>();
     for (const row of monthOvertime) {
-      if (calendarScope === "mine" && row.staffId !== myStaffId) continue;
+      if (staffFilter.length > 0 && !staffFilter.includes(row.staffId)) continue;
       map.set(row.date, [...(map.get(row.date) ?? []), row]);
     }
     return map;
-  }, [monthOvertime, calendarScope, myStaffId]);
+  }, [monthOvertime, staffFilter]);
   const monthSource =
     calendarRemoteReadPilot && monthRemoteState.status === "data"
       ? monthRemoteState.value
@@ -512,7 +512,7 @@ export function CalendarPage({
   const monthAppointments = applyRosterStaffDisplayNames(monthSource, staffRoster)
     .filter((item) => item.status !== "CANCELLED" && item.status !== "NO_SHOW")
     .filter((item) => staffFilter.length === 0 || staffFilter.includes(item.staffId))
-    .filter((item) => calendarScope === "all" || (myStaffId !== "" && item.staffId === myStaffId))
+    // 客人預約與所有人行事曆都看全店，夥伴篩選器決定顯示誰
     .sort((a, b) => a.startAt.localeCompare(b.startAt));
   const conflictIds = new Set<string>();
   for (let i = 0; i < monthAppointments.length; i += 1) {
@@ -544,7 +544,7 @@ export function CalendarPage({
     <div className="grid grid-cols-2 gap-1 rounded-full bg-[#f3e5d3] p-1" role="group" aria-label="行事曆範圍">
       {([
         ["all", "客人預約"],
-        ["mine", "我的行事曆"],
+        ["mine", "所有人行事曆"],
       ] as const).map(([id, label]) => (
         <button
           key={id}
@@ -563,6 +563,23 @@ export function CalendarPage({
         </button>
       ))}
     </div>
+  );
+  const partnerFilter = (
+    <label className="flex min-w-0 items-center gap-2 text-sm font-bold text-[#8a6a4a]">
+      <span className="shrink-0">夥伴篩選</span>
+      <select
+        aria-label="夥伴篩選"
+        className="min-h-11 min-w-0 flex-1 rounded-full border border-[#e8dcc8] bg-white px-3 text-sm font-bold text-[#5b4636]"
+        value={staffFilter.length === 0 ? "all" : staffFilter.length === 1 ? staffFilter[0] : "all"}
+        onChange={(e) => { setStaffFilter(e.target.value === "all" ? [] : [e.target.value]); setSelectedId(null); }}
+      >
+        <option value="all">全部夥伴</option>
+        {myStaffId ? <option value={myStaffId}>只看自己</option> : null}
+        {staffRoster.filter((s) => s.userId !== myStaffId).map((s) => (
+          <option key={s.userId} value={s.userId}>{s.displayName}</option>
+        ))}
+      </select>
+    </label>
   );
   const monthCalendar = (
     <section className="w-full max-w-full min-w-0 overflow-hidden rounded-[1.75rem] border border-[#e8dcc8] bg-[#faf3e7] shadow-sm">
@@ -605,7 +622,7 @@ export function CalendarPage({
               type="button"
               disabled={!inMonth}
               onClick={() => goToDay(date)}
-              aria-label={`${dateKey}，${rows.length} 位客人${overtimeRows.length ? `，加班開放 ${overtimeRows.map((r) => `${r.start}–${r.end}`).join("、")}` : ""}${hasWarning ? "，有衝突或待確認" : ""}`}
+              aria-label={`${dateKey}，${rows.length} 位客人${overtimeRows.length ? `，加班開放 ${overtimeRows.map((r) => `${r.staffDisplayName} ${r.start}–${r.end}`).join("、")}` : ""}${hasWarning ? "，有衝突或待確認" : ""}`}
               className={cn(
                 "flex min-h-[92px] min-w-0 flex-col items-stretch rounded-none border border-[#e8dcc8] p-1 text-left transition [&:not(:nth-child(7n+1))]:border-l-0 [&:nth-child(n+8)]:border-t-0 sm:min-h-[118px] sm:p-1.5",
                 inMonth ? "bg-white/80" : "bg-[#faf3e7] opacity-35",
@@ -623,11 +640,11 @@ export function CalendarPage({
                   {calendarAppointmentHm(item.startAt, calendarRemoteReadPilot)} {item.customerName}
                 </span>
               ))}
-              {overtimeRows.slice(0, 1).map((row) => (
+              {overtimeRows.slice(0, 2).map((row) => (
                 <span key={row.id} className="mt-0.5 block min-w-0">
                   <span className="flex h-8 items-center justify-center sm:h-10" aria-hidden="true"><img src={overtimeStickerImage(row.sticker).src} alt="" className="max-h-full max-w-full object-contain" draggable={false} /></span>
                   <span className="block max-w-full truncate rounded-[3px] bg-[#a63d40] px-1 py-0.5 text-center text-[10px] font-bold leading-4 text-white sm:text-[11px]">
-                    {row.start}–{row.end} 加班
+                    {row.staffDisplayName ? `${row.staffDisplayName} ` : ""}{row.start}–{row.end} 加班
                   </span>
                 </span>
               ))}
@@ -656,7 +673,7 @@ export function CalendarPage({
       </div>
       {(overtimeByDate.get(formatYmd(mobileDay)) ?? []).map((row) => (
         <p key={row.id} className="mt-2 rounded-xl bg-[#faf3e7] px-3 py-2 text-sm font-bold text-[#8a6a4a]">
-          <img src={overtimeStickerImage(row.sticker).src} alt={overtimeStickerImage(row.sticker).label} className="mr-2 inline-block h-9 max-w-16 object-contain align-middle" draggable={false} />加班開放 {row.start}–{row.end}{row.staffDisplayName ? ` · ${row.staffDisplayName}` : ""}（這段時間可以預約）
+          <img src={overtimeStickerImage(row.sticker).src} alt={overtimeStickerImage(row.sticker).label} className="mr-2 inline-block h-9 max-w-16 object-contain align-middle" draggable={false} />{row.staffDisplayName || "夥伴"} 加班開放 {row.start}–{row.end}（這段時間可以預約）
         </p>
       ))}
       <p className="mt-2 text-sm">
@@ -854,6 +871,7 @@ export function CalendarPage({
       {/* Mobile */}
       <div className="w-full max-w-full min-w-0 space-y-3 overflow-x-clip min-[720px]:hidden">
         {scopeTabs}
+        {partnerFilter}
         <div className="flex items-center justify-between gap-2 px-1 text-xs">
           <span className="text-[#a08b74]">點日期查看當日預約</span>
           <div className="flex gap-2">
@@ -955,7 +973,7 @@ export function CalendarPage({
         <div data-calendar-grid className="min-h-0 min-w-0 flex-1">
           {view === "month" ? (
             <div className="grid w-full max-w-full min-w-0 gap-4">
-              <div className="max-w-md">{scopeTabs}</div>
+              <div className="grid max-w-md gap-2">{scopeTabs}{partnerFilter}</div>
               {monthCalendar}
               {selectedDayPanel}
             </div>

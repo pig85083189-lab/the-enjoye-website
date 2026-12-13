@@ -82,7 +82,8 @@ async function context(locationId: string) {
  * GET ?locationId&from&to[&staffId]
  * - staffId given: that staff member's opened windows in this location
  *   (used by the staff create-appointment form; schedules are store-visible).
- * - no staffId: managers see everyone in the location, others only their own.
+ * - no staffId: everyone in the location (name/time/sticker only, no customer data),
+ *   so staff and managers can see whose overtime is open.
  * Also returns the viewer's shift end for `from` when from === to, so the
  * form can default to "shift end + 2 hours".
  */
@@ -115,7 +116,6 @@ export async function GET(request: Request) {
       .order("starts_at", { ascending: true })
       .limit(501);
     if (staffId) q = q.eq("staff_id", staffId);
-    else if (!MANAGEMENT_ROLES.has(member!.role)) q = q.eq("staff_id", member!.userId);
     return q;
   };
   let { data, error } = await buildQuery(true);
