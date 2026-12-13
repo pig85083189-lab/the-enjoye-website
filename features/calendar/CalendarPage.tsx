@@ -537,7 +537,7 @@ export function CalendarPage({
     </div>
   );
   const monthCalendar = (
-    <section className="overflow-hidden rounded-[1.75rem] border border-[#e8dcc8] bg-[#faf3e7] shadow-sm">
+    <section className="w-full max-w-full min-w-0 overflow-hidden rounded-[1.75rem] border border-[#e8dcc8] bg-[#faf3e7] shadow-sm">
       <div className="flex items-center justify-between gap-2 px-3 py-3 sm:px-5">
         <button type="button" aria-label="上個月" className="flex min-h-11 min-w-11 items-center justify-center rounded-full bg-white/70 text-[#8a6a4a]" onClick={() => goToDay(new Date(mobileDay.getFullYear(), mobileDay.getMonth() - 1, 1))}>
           <ChevronLeft className="h-5 w-5" />
@@ -555,12 +555,12 @@ export function CalendarPage({
           </button>
         </div>
       </div>
-      <div className="grid grid-cols-7 px-2 text-center text-xs font-bold text-[#a08b74] sm:px-4">
+      <div className="grid w-full max-w-full grid-cols-[repeat(7,minmax(0,1fr))] px-2 text-center text-xs font-bold text-[#a08b74] sm:px-4">
         {["日", "一", "二", "三", "四", "五", "六"].map((name) => (
-          <span key={name} className="py-2">週{name}</span>
+          <span key={name} className="min-w-0 border border-b-0 border-[#e8dcc8] bg-white/50 py-2 first:border-l last:border-r [&:not(:first-child)]:border-l-0">週{name}</span>
         ))}
       </div>
-      <div className="grid grid-cols-7 gap-1 px-2 pb-3 sm:gap-1.5 sm:px-4 sm:pb-4">
+      <div className="grid w-full max-w-full grid-cols-[repeat(7,minmax(0,1fr))] px-2 pb-3 sm:px-4 sm:pb-4">
         {monthCells.map((date) => {
           const inMonth = date.getMonth() === mobileDay.getMonth();
           const dateKey = formatYmd(date);
@@ -578,9 +578,9 @@ export function CalendarPage({
               onClick={() => goToDay(date)}
               aria-label={`${dateKey}，${rows.length} 位客人${hasWarning ? "，有衝突或待確認" : ""}`}
               className={cn(
-                "flex min-h-[92px] min-w-0 flex-col items-stretch rounded-2xl border p-1 text-left transition sm:min-h-[118px] sm:p-1.5",
-                inMonth ? "border-[#e8dcc8] bg-white/80" : "border-transparent bg-transparent opacity-35",
-                isSelected && "border-[#b08968] bg-[#f3e5d3] ring-2 ring-[#b08968]/30",
+                "flex min-h-[92px] min-w-0 flex-col items-stretch rounded-none border border-[#e8dcc8] p-1 text-left transition [&:not(:nth-child(7n+1))]:border-l-0 [&:nth-child(n+8)]:border-t-0 sm:min-h-[118px] sm:p-1.5",
+                inMonth ? "bg-white/80" : "bg-[#faf3e7] opacity-35",
+                isSelected && "relative z-10 bg-[#f3e5d3] shadow-[inset_0_0_0_2px_#b08968]",
               )}
             >
               <span className="flex items-center justify-between gap-0.5">
@@ -590,7 +590,7 @@ export function CalendarPage({
                 {hasWarning ? <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#c1122f]" aria-label="衝突或待確認" /> : null}
               </span>
               {rows.slice(0, 2).map((item) => (
-                <span key={item.id} className="mt-1 block truncate rounded-md bg-[#f3e5d3] px-1 py-0.5 text-[10px] font-semibold leading-4 text-[#8a6a4a] sm:text-[11px]">
+                <span key={item.id} className="mt-1 block max-w-full truncate rounded-sm bg-[#f3e5d3] px-1 py-0.5 text-[10px] font-semibold leading-4 text-[#8a6a4a] sm:text-[11px]">
                   {calendarAppointmentHm(item.startAt, calendarRemoteReadPilot)} {item.customerName}
                 </span>
               ))}
@@ -607,7 +607,7 @@ export function CalendarPage({
     </section>
   );
   const selectedDayPanel = (
-    <section className="rounded-[1.75rem] border border-[#e8dcc8] bg-white p-4 shadow-sm sm:p-5" aria-label="當天預約">
+    <section className="w-full max-w-full min-w-0 overflow-hidden rounded-[1.75rem] border border-[#e8dcc8] bg-white p-4 pb-24 shadow-sm sm:p-5" aria-label="當天預約">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-lg font-black text-[#8a6a4a]">{formatDayTitle(mobileDay)}</h3>
@@ -620,11 +620,11 @@ export function CalendarPage({
       {selectedDayRows.length === 0 ? (
         <p className="py-8 text-center text-sm text-[#a08b74]">這天還沒有預約</p>
       ) : (
-        <div className="mt-3 grid gap-2">
+        <div className="mt-3 grid min-w-0 gap-2">
           {selectedDayRows.map((item) => {
             const warning = conflictIds.has(item.id) || item.status === "DRAFT";
             return (
-              <button key={item.id} type="button" onClick={() => selectAppointment(item)} className="flex min-h-14 items-center gap-3 rounded-2xl bg-[#faf3e7] px-3 py-2.5 text-left">
+              <button key={item.id} type="button" onClick={() => selectAppointment(item)} className="flex min-h-14 w-full min-w-0 max-w-full items-center gap-3 overflow-hidden rounded-2xl bg-[#faf3e7] px-3 py-2.5 text-left">
                 <span className="shrink-0 rounded-xl bg-[#f3e5d3] px-2 py-1 text-sm font-black tabular-nums text-[#8a6a4a]">
                   {calendarAppointmentHm(item.startAt, calendarRemoteReadPilot)}
                 </span>
@@ -644,7 +644,7 @@ export function CalendarPage({
 
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 min-[720px]:gap-5">
+    <div className="flex min-h-0 w-full max-w-full min-w-0 flex-1 flex-col gap-3 overflow-x-clip min-[720px]:gap-5">
       <div
         data-calendar-chrome
         className="hidden shrink-0 flex-col gap-3 min-[720px]:flex min-[720px]:flex-row min-[720px]:items-start min-[720px]:justify-between min-[720px]:gap-4"
@@ -807,7 +807,7 @@ export function CalendarPage({
       ) : null}
 
       {/* Mobile */}
-      <div className="space-y-3 min-[720px]:hidden">
+      <div className="w-full max-w-full min-w-0 space-y-3 overflow-x-clip min-[720px]:hidden">
         {scopeTabs}
         <div className="flex items-center justify-between gap-2 px-1 text-xs">
           <span className="text-[#a08b74]">點日期查看當日預約</span>
@@ -820,7 +820,7 @@ export function CalendarPage({
           <>
             {monthCalendar}
             {selectedDayPanel}
-            <button type="button" aria-label="新增預約" disabled={!createSurface.createEnabled} onClick={() => openCreate({ dateYmd: formatYmd(mobileDay), staffId: calendarScope === "mine" ? myStaffId || undefined : undefined })} className="fixed bottom-24 right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[#b08968] text-white shadow-lg disabled:opacity-50">
+            <button type="button" aria-label="新增預約" disabled={!createSurface.createEnabled} onClick={() => openCreate({ dateYmd: formatYmd(mobileDay), staffId: calendarScope === "mine" ? myStaffId || undefined : undefined })} className="fixed bottom-24 right-4 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[#b08968] text-white shadow-lg disabled:opacity-50">
               <Plus className="h-7 w-7" />
             </button>
           </>
@@ -909,7 +909,7 @@ export function CalendarPage({
       >
         <div data-calendar-grid className="min-h-0 min-w-0 flex-1">
           {view === "month" ? (
-            <div className="grid gap-4">
+            <div className="grid w-full max-w-full min-w-0 gap-4">
               <div className="max-w-md">{scopeTabs}</div>
               {monthCalendar}
               {selectedDayPanel}
