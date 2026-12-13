@@ -2,8 +2,8 @@
 import { useConsultationUnread } from "@/components/live-consultation/ConsultationNotificationProvider";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { clearSession, getSession } from "@/lib/auth";
+import { getSession } from "@/lib/auth";
+import { StaffLogoutButton } from "@/components/auth/StaffLogoutButton";
 import { Card } from "@/components/ui/Card";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { OrgLocationSwitcher } from "@/components/navigation/OrgLocationSwitcher";
@@ -13,10 +13,8 @@ import {
 } from "@/lib/navigation";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { PLATFORM_NAME } from "@/lib/tenant/constants";
-import { LogOut } from "lucide-react";
 
 export default function MorePage() {
-  const router = useRouter();
   const unread = useConsultationUnread();
   const { organization, membership, organizations } = useOrganization();
   const session = getSession();
@@ -83,17 +81,7 @@ export default function MorePage() {
         </section>
       ))}
 
-      <button
-        type="button"
-        onClick={() => {
-          clearSession();
-          router.replace("/staff/login");
-        }}
-        className="flex min-h-11 w-full items-center justify-center gap-2 rounded-2xl border border-border bg-surface text-sm font-medium text-secondary-text"
-      >
-        <LogOut className="h-4 w-4" aria-hidden />
-        登出
-      </button>
+      <StaffLogoutButton />
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
 } from "@/lib/navigation";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { PLATFORM_NAME } from "@/lib/tenant/constants";
+import { StaffLogoutButton } from "@/components/auth/StaffLogoutButton";
 
 interface StaffNavDrawerProps {
   open: boolean;
@@ -126,6 +127,9 @@ export function StaffNavDrawer({ open, onClose }: StaffNavDrawerProps) {
             </div>
           ))}
         </nav>
+        <div className="border-t border-border p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <StaffLogoutButton />
+        </div>
       </div>
     </div>
   );

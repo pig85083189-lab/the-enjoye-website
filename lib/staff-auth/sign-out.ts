@@ -11,5 +11,6 @@ export async function signOutStaff(): Promise<void> {
   clearSession();
   if (!tryGetSupabaseEnv()) return;
   const supabase = createClient();
-  await supabase.auth.signOut();
+  const { error } = await supabase.auth.signOut();
+  if (error) throw error;
 }
