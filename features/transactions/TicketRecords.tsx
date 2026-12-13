@@ -37,8 +37,8 @@ type Qualification = {
 type StoredPurchase = {
   id: string;
   member_key: string;
-  ticket_name: string;
-  pay_rate: number;
+  ticket_name: string | null;
+  pay_rate: number | null;
   top_up_amount: number;
   bag_price: number;
   total_amount: number;
@@ -176,14 +176,23 @@ export function TicketRecords() {
             <li key={row.id} className="rounded-xl border border-stone-200 px-4 py-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-bold text-stone-900">{row.member_key}</span>
-                <span className="font-bold text-pink-700">🎟 {row.ticket_name}</span>
+                <span className="font-bold text-pink-700">
+                  🎟 {row.ticket_name ?? "待會員站抽獎"}
+                </span>
                 <span className="rounded-full bg-stone-100 px-2 py-0.5 text-xs">
-                  {row.status === "returned" ? "已退回" : "儲值票購買"}
+                  {row.status === "returned"
+                    ? "已退回"
+                    : row.status === "pending_draw"
+                      ? "已收款・待抽獎"
+                      : "儲值票購買"}
                 </span>
               </div>
               <p className="mt-1 text-stone-600">
                 儲值 ${row.top_up_amount.toLocaleString()} + 福袋 ${row.bag_price.toLocaleString()} = $
-                {row.total_amount.toLocaleString()} · 抽中 {row.pay_rate % 10 === 0 ? row.pay_rate / 10 : row.pay_rate} 折
+                {row.total_amount.toLocaleString()}
+                {row.pay_rate != null
+                  ? ` · 抽中 ${row.pay_rate % 10 === 0 ? row.pay_rate / 10 : row.pay_rate} 折`
+                  : " · 抽中後儲值全額綁票"}
                 {row.remaining_balance != null ? ` · 剩 $${row.remaining_balance.toLocaleString()}` : ""}
                 {" "}· {({ CASH: "現金", CREDIT_CARD: "刷卡", BANK_TRANSFER: "轉帳", OTHER: "其他" } as Record<string, string>)[row.payment_method] ?? row.payment_method}
               </p>
@@ -191,10 +200,12 @@ export function TicketRecords() {
                 {new Date(row.created_at).toLocaleString("zh-TW")}
                 {row.returned_at ? ` · 退回 ${new Date(row.returned_at).toLocaleString("zh-TW")}` : ""}
               </p>
-              {row.status === "active" ? (
+              {row.status === "active" || row.status === "pending_draw" ? (
                 returnPurchaseId === row.id ? (
                   <p className="mt-2">
-                    確定已退款？未使用才可退回。
+                    {row.status === "pending_draw"
+                      ? "確定已退款？退回後抽獎資格會取消。"
+                      : "確定已退款？未使用才可退回。"}
                     <button type="button" disabled={busy} className="ml-2 font-bold text-pink-700 underline disabled:opacity-50" onClick={() => void returnPurchase(row.id)}>
                       確定退回購買
                     </button>

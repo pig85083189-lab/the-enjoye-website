@@ -10,13 +10,13 @@ test("三種抽獎遊戲可互切", () => {
   assert.equal(validateGameTypeSwitch("wheel", "wheel"), null);
 });
 
-test("直接發送維持、不能切成直接發送、儲值活動維持", () => {
+test("直接發送維持、不能切成直接發送；儲值活動可切換遊戲", () => {
   assert.match(validateGameTypeSwitch("direct", "wheel") ?? "", /直接發送/);
   assert.match(validateGameTypeSwitch("wheel", "direct") ?? "", /請選/);
-  assert.match(
-    validateGameTypeSwitch("buy_bag_draw", "wheel", { topUpAmount: 6600 }) ?? "",
-    /儲值/,
-  );
+  // 儲值活動（top_up_amount 有值）與一般活動一樣可切換，驗證不看儲值級距。
+  assert.equal(validateGameTypeSwitch("buy_bag_draw", "wheel"), null);
+  assert.equal(validateGameTypeSwitch("buy_bag_draw", "scratch"), null);
+  assert.equal(validateGameTypeSwitch("wheel", "buy_bag_draw"), null);
   assert.match(validateGameTypeSwitch("wheel", "unknown") ?? "", /請選/);
   assert.match(validateGameTypeSwitch("wheel", null) ?? "", /請選/);
 });

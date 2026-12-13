@@ -190,6 +190,24 @@ function isMissingPurchaseSetup(error: { code?: string; message?: string } | nul
 const storedValueSetupMessage =
   "SQL 未執行：儲值票購買抽獎-2026-12-11.sql。先不要收款。";
 
+const storedValueMemberDrawSetupMessage =
+  "SQL 未執行：儲值活動切換遊戲與會員站抽獎-2026-12-13.sql（Finance）。會員站抽的儲值活動先不要收款；可改選店家結帳自動抽。";
+
+function isMissingStoredValueMemberDrawSetup(
+  error: { code?: string; message?: string } | null,
+): boolean {
+  return Boolean(
+    error &&
+      (error.code === "PGRST202" ||
+        error.code === "PGRST204" ||
+        error.code === "42883" ||
+        error.code === "42703" ||
+        /ticket_stored_value_purchase_member|ticket_stored_value_member_draw|qualification_id/.test(
+          error.message ?? "",
+        )),
+  );
+}
+
 function isMissingStoredValueSetup(error: { code?: string; message?: string } | null): boolean {
   return Boolean(
     error &&
@@ -331,7 +349,7 @@ async function loadAll(db: Db, orgId: string) {
     appearanceSetupMessage: appearanceSetupRequired ? appearanceSetupMessage : "",
     memberDrawSetupRequired,
     memberDrawSetupMessage: memberDrawSetupRequired
-      ? "SQL 未執行：會員站抽獎資格-2026-12-12.sql（Finance）。執行前會員站抽獎活動不能儲存、福袋不能收款；店家結帳自動抽、直接發送、儲值不受影響。"
+      ? "SQL 未執行：會員站抽獎資格-2026-12-12.sql（Finance）。執行前會員站抽獎活動不能儲存、福袋與會員站抽的儲值活動不能收款；店家結帳自動抽、直接發送不受影響。"
       : "",
     tickets: (tickets.data ?? []).map((row) => ticketFromRow(row)),
     activities: (activities.data ?? []).map((row) => activityFromRow(row)),
@@ -651,8 +669,8 @@ export async function POST(req: Request) {
     let result = await saveQuery(values);
     if (result.error && /draw_mode/.test(result.error.message ?? "")) {
       // SQL 未執行：會員站抽獎不能先存（存了會變店家自動抽，誤發）。
-      // 店家自動抽／直接發送／儲值是舊流程，不受影響，拿掉 draw_mode 照常儲存。
-      const unaffected = values.draw_mode === "store" || activity.gameType === "direct" || Boolean(activity.topUpAmount);
+      // 儲值活動也依 draw_mode 分流，一樣不能先存；只有店家自動抽／直接發送不受影響。
+      const unaffected = values.draw_mode === "store" || activity.gameType === "direct";
       if (!unaffected)
         return reply({ setupRequired: true, error: "SQL 未執行：會員站抽獎資格-2026-12-12.sql（Finance）。請先執行 SQL，或改選店家結帳自動抽。本次沒有儲存。" }, 409);
       const { draw_mode: _ignored, ...rest } = values;
@@ -688,16 +706,13 @@ export async function POST(req: Request) {
       return reply({ setupRequired: true, appearanceSetupRequired: true, error: appearanceSetupMessage }, 409);
     if (found.error) return isMissingTable(found.error) ? setupReply() : reply({ error: "讀取活動失敗" }, 503);
     if (!found.data) return reply({ error: "找不到這個活動，請重新讀取" }, 404);
-    // 遊戲樣式切換（活動頁面設計）：只改 game_type，不動獎品池與已發未抽資格。
-    // 直接發送／儲值活動維持原玩法；沒帶 gameType 就維持原本遊戲。
+    // 遊戲樣式切換（活動頁面設計）：只改 game_type，不動獎品池、儲值級距與已發未抽資格。
+    // 儲值活動也可切換，購買後用選定遊戲抽獎；直接發送維持原玩法。
+    // 沒帶 gameType 就維持原本遊戲。
     const currentGameType = found.data.game_type as TicketGameType;
     const nextGameType = (x.gameType ?? currentGameType) as TicketGameType;
     if (nextGameType !== currentGameType) {
-      const switchError = validateGameTypeSwitch(currentGameType, x.gameType, {
-        topUpAmount: typeof found.data.top_up_amount === "number"
-          ? found.data.top_up_amount
-          : null,
-      });
+      const switchError = validateGameTypeSwitch(currentGameType, x.gameType);
       if (switchError) return reply({ error: switchError }, 400);
     }
     // 部分更新：沒帶的欄位保留既有活動頁設定，不覆寫。
@@ -815,6 +830,12 @@ export async function POST(req: Request) {
     }
     if (activity.drawMode === "member" && activity.designatedProductId) {
       return reply({ error: "這是會員站抽獎：客人買福袋後到會員站自己抽，店家不用代抽。" }, 409);
+    }
+    if (activity.topUpAmount) {
+      return reply(
+        { error: "儲值活動請到儲值管理購買：會員站抽的發資格給客人自己抽，店家自動抽的購買完成馬上抽。" },
+        409,
+      );
     }
     if (activity.status !== "active") return reply({ error: "活動還沒開始，請先儲存並開始活動" }, 409);
     const today = new Date().toISOString().slice(0, 10);
@@ -1139,7 +1160,9 @@ export async function POST(req: Request) {
       .limit(50);
     const storedSetupRequired = isMissingStoredValueSetup(purchaseRows.error);
     const purchases = storedSetupRequired ? [] : (purchaseRows.data ?? []);
-    const purchaseWalletIds = [...new Set(purchases.map((row) => row.wallet_entry_id))];
+    const purchaseWalletIds = [
+      ...new Set(purchases.map((row) => row.wallet_entry_id).filter(Boolean)),
+    ];
     const purchaseWallets = purchaseWalletIds.length
       ? await db
           .from("ticket_wallet_entries")
@@ -1193,8 +1216,15 @@ export async function POST(req: Request) {
       storedSetupMessage: storedSetupRequired ? storedValueSetupMessage : "",
       purchases: purchases.map((row) => ({
         ...row,
-        remaining_balance: walletBalance.get(row.wallet_entry_id)?.remaining_balance ?? null,
-        wallet_status: walletBalance.get(row.wallet_entry_id)?.status ?? null,
+        // 待抽購買還沒有票：餘額顯示購買快照的儲值金額（抽中後全額綁票）。
+        remaining_balance: row.wallet_entry_id
+          ? walletBalance.get(row.wallet_entry_id)?.remaining_balance ?? null
+          : row.status === "pending_draw"
+            ? row.top_up_amount
+            : null,
+        wallet_status: row.wallet_entry_id
+          ? walletBalance.get(row.wallet_entry_id)?.status ?? null
+          : null,
       })),
       redemptions: redemptionRows.map((row) => ({
         ...row,
@@ -1516,6 +1546,18 @@ export async function POST(req: Request) {
       });
     }
     if (probe.error) return reply({ error: "讀取儲值票活動失敗" }, 503);
+    // 會員站抽的儲值活動需要待抽購買欄位；SQL 未執行時只擋這類活動收款，
+    // 店家自動抽照常。探測失敗不假裝可用（fail-closed）。
+    const memberDrawProbe = await db
+      .from("ticket_stored_value_purchases")
+      .select("qualification_id")
+      .eq("organization_id", auth.orgId)
+      .limit(1);
+    const memberDrawSetupRequired = isMissingStoredValueMemberDrawSetup(
+      memberDrawProbe.error,
+    );
+    if (memberDrawProbe.error && !memberDrawSetupRequired)
+      return reply({ error: "讀取儲值票活動失敗" }, 503);
     const found = await db
       .from("ticket_game_activities")
       .select("*")
@@ -1561,6 +1603,13 @@ export async function POST(req: Request) {
         .map((activity) => ({
           id: activity.id,
           name: activity.name,
+          gameType: activity.gameType,
+          drawMode: activity.drawMode ?? "member",
+          memberDrawSetupRequired:
+            memberDrawSetupRequired &&
+            activity.gameType !== "direct" &&
+            (activity.drawMode ?? "member") === "member",
+          memberDrawSetupMessage: storedValueMemberDrawSetupMessage,
           topUpAmount: activity.topUpAmount,
           bagPrice: activity.bagPrice,
           appearance: activity.appearance ?? null,
@@ -1584,18 +1633,106 @@ export async function POST(req: Request) {
       return reply({ error: "請選付款方式" }, 400);
     if (x.paymentConfirmed !== true)
       return reply({ error: "請先確認已一次收款" }, 400);
-    const purchased = await db.rpc("ticket_stored_value_purchase", {
-      p_org: auth.orgId,
-      p_activity: activityId,
-      p_member_key: memberKey,
-      p_payment_reference: paymentReference,
-      p_payment_method: paymentMethod,
-      p_actor: auth.actor,
-    });
-    if (purchased.error) {
+
+    // 儲值購買依活動 draw_mode 分流（遊戲樣式讀活動目前的 game_type，不硬編碼）：
+    // member=一次收款後發資格，客人到會員站用選定遊戲抽同一獎品池；
+    // store／直接發送=店家購買完成馬上抽（原流程）。
+    // 讀取與 RPC 之間若有人改了 draw_mode，RPC 會擋下並改走另一條，
+    // 同一付款編號冪等，不會重複收款入帳或重複發資格。
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const found = await db
+        .from("ticket_game_activities")
+        .select("*")
+        .eq("organization_id", auth.orgId)
+        .eq("id", activityId)
+        .maybeSingle();
+      if (found.error)
+        return isMissingTable(found.error)
+          ? setupReply()
+          : reply({ error: "讀取活動失敗，勿收款" }, 503);
+      if (!found.data) return reply({ error: "找不到這個活動，勿收款" }, 404);
+      const activity = activityFromRow(found.data);
+      if (!activity.topUpAmount)
+        return reply({ error: "這不是儲值票活動" }, 400);
+      const memberDraw =
+        activity.gameType !== "direct" &&
+        (activity.drawMode ?? "member") === "member";
+
+      let purchased;
+      if (memberDraw) {
+        // 資格要發到會員站帳號：先用電話／會員 ID 對到 Finance customers。
+        // 對不到就先擋下，不收款後才發現資格發不出去。
+        const digits = memberKey.replace(/\D/g, "");
+        const phoneVariants = [
+          ...new Set(
+            [
+              memberKey,
+              digits || null,
+              digits.startsWith("886") ? `0${digits.slice(3)}` : null,
+              digits.startsWith("09") ? `+886${digits.slice(1)}` : null,
+            ].filter((value): value is string => Boolean(value)),
+          ),
+        ];
+        let customerQuery = db
+          .from("customers")
+          .select("id,full_name,phone")
+          .eq("organization_id", auth.orgId);
+        customerQuery = uuidPattern.test(memberKey)
+          ? customerQuery.eq("id", memberKey)
+          : customerQuery.in("phone", phoneVariants);
+        const customers = await customerQuery.limit(2);
+        if (customers.error)
+          return reply({ error: "讀取會員失敗，勿收款，請稍後再試" }, 503);
+        if ((customers.data ?? []).length !== 1)
+          return reply(
+            {
+              error:
+                (customers.data ?? []).length > 1
+                  ? "這個電話對到多位會員，資格無法發放。先不要收款，請先整理會員資料。"
+                  : "找不到這位會員，抽獎資格無法發到會員站。先不要收款，請先建立會員並完成綁定。",
+            },
+            409,
+          );
+        const customer = customers.data![0];
+        purchased = await db.rpc("ticket_stored_value_purchase_member", {
+          p_org: auth.orgId,
+          p_activity: activityId,
+          p_member_key: memberKey,
+          p_member_customer_id: customer.id,
+          p_member_name: customer.full_name ?? null,
+          p_member_phone: customer.phone ?? memberKey,
+          p_payment_reference: paymentReference,
+          p_payment_method: paymentMethod,
+          p_actor: auth.actor,
+        });
+      } else {
+        purchased = await db.rpc("ticket_stored_value_purchase", {
+          p_org: auth.orgId,
+          p_activity: activityId,
+          p_member_key: memberKey,
+          p_payment_reference: paymentReference,
+          p_payment_method: paymentMethod,
+          p_actor: auth.actor,
+        });
+      }
+
+      if (!purchased.error) return reply({ purchase: purchased.data });
+
+      const msg = purchased.error.message ?? "";
+      // draw_mode 剛被其他人改過：重讀活動改走正確流程（付款編號相同，不重複）。
+      if (
+        attempt === 0 &&
+        (msg.includes("ticket_sv_draw_mode_member") ||
+          msg.includes("ticket_sv_draw_mode_store"))
+      )
+        continue;
+      if (isMissingStoredValueMemberDrawSetup(purchased.error))
+        return reply(
+          { setupRequired: true, error: storedValueMemberDrawSetupMessage },
+          409,
+        );
       if (isMissingStoredValueSetup(purchased.error))
         return reply({ setupRequired: true, error: storedValueSetupMessage }, 409);
-      const msg = purchased.error.message ?? "";
       if (msg.includes("ticket_sv_activity_not_active"))
         return reply({ error: "活動未開始，先不要收款" }, 409);
       if (msg.includes("ticket_sv_activity_out_of_date"))
@@ -1604,11 +1741,13 @@ export async function POST(req: Request) {
         return reply({ error: "獎品已發完，先不要收款" }, 409);
       if (msg.includes("ticket_sv_reference_used"))
         return reply({ error: "付款編號已用過，勿重複收款" }, 409);
+      if (msg.includes("ticket_sv_member_not_found"))
+        return reply({ error: "找不到這位會員，先不要收款" }, 409);
       if (msg.includes("ticket_sv_activity_not_stored_value"))
         return reply({ error: "這不是儲值票活動" }, 400);
       return reply({ error: "購買未完成，勿重複收款，請查票券紀錄" }, 503);
     }
-    return reply({ purchase: purchased.data });
+    return reply({ error: "活動抽獎方式剛被改過，購買未完成，勿重複收款，請重新讀取" }, 409);
   }
 
   if (x.action === "returnStoredValuePurchase") {
@@ -1631,7 +1770,7 @@ export async function POST(req: Request) {
         );
       return reply({ error: "退回失敗，請稍後再試" }, 503);
     }
-    return reply({ returned: true, message: "已退回購買，儲值票已收回。" });
+    return reply({ returned: true, message: "已退回購買。未抽的抽獎資格已取消；已抽的儲值票已收回。" });
   }
 
   return reply({ error: "操作無效" }, 400);

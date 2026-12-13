@@ -72,9 +72,8 @@ export function ActivityAppearanceClient() {
     activity?.gameType ??
     "buy_bag_draw";
   const gameChanged = Boolean(activity && gameType !== activity.gameType);
-  const canSwitchGame = Boolean(
-    activity && activity.gameType !== "direct" && !activity.topUpAmount,
-  );
+  // 儲值活動也能切換遊戲樣式；只有直接發送維持原玩法。
+  const canSwitchGame = Boolean(activity && activity.gameType !== "direct");
   const appearance: ActivityAppearance =
     (activityId ? drafts[activityId] : undefined) ??
     normalizeAppearance(activity?.appearance ?? null, gameType);
@@ -138,8 +137,8 @@ export function ActivityAppearanceClient() {
     }
     setMessage(
       activity.status === "active"
-        ? `已切換成「${gameSwitchLabels[next]}」（未儲存）。活動進行中：儲存後，已發未抽的資格會改用新遊戲抽同一獎品池，資格不會不見，也不會重複抽。`
-        : `已切換成「${gameSwitchLabels[next]}」（未儲存），右邊預覽已更新。按儲存活動頁才會存。`,
+        ? `已切換成「${gameSwitchLabels[next]}」（未儲存）。活動進行中：儲存後，已發未抽的資格會改用新遊戲抽同一獎品池，資格不會不見，也不會重複抽。${activity.topUpAmount ? "儲值級距與已收款金額不變。" : ""}`
+        : `已切換成「${gameSwitchLabels[next]}」（未儲存），右邊預覽已更新。按儲存活動頁才會存。${activity.topUpAmount ? "儲值購買後用這個遊戲抽獎。" : ""}`,
     );
   }
 
@@ -192,7 +191,7 @@ export function ActivityAppearanceClient() {
     if (!activity || saving) return;
     if (gameChanged && activity.status === "active") {
       const ok = window.confirm(
-        `活動進行中，要把遊戲樣式換成「${gameSwitchLabels[gameType]}」嗎？\n\n已發未抽的資格會改用新遊戲抽同一獎品池，資格不會不見，也不會重複抽。`,
+        `活動進行中，要把遊戲樣式換成「${gameSwitchLabels[gameType]}」嗎？\n\n已發未抽的資格會改用新遊戲抽同一獎品池，資格不會不見，也不會重複抽。${activity.topUpAmount ? "\n儲值級距、已收款金額與折扣票餘額都不變。" : ""}`,
       );
       if (!ok) return;
     }
@@ -547,6 +546,9 @@ export function ActivityAppearanceClient() {
                   <p className="mt-2 text-sm text-stone-600">
                     切換後右邊預覽馬上變，獎品池不變。儲存後會員站顯示新遊戲；
                     已發未抽的資格改用新遊戲抽同一獎品池，資格不會不見。
+                    {activity?.topUpAmount
+                      ? `這是儲值活動（儲值 NT$${activity.topUpAmount.toLocaleString("zh-TW")}）：客人儲值購買後，用選定的遊戲抽獎；儲值金額與獎品池不變。`
+                      : ""}
                   </p>
                   {gameChanged && activity?.status === "active" ? (
                     <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm font-bold text-amber-900">
@@ -558,9 +560,7 @@ export function ActivityAppearanceClient() {
                 <p className="mt-2 text-sm text-stone-600">
                   {activity?.gameType === "direct"
                     ? "直接發送活動維持原玩法，不能切換遊戲樣式。"
-                    : activity?.topUpAmount
-                      ? "儲值活動維持原玩法，不能切換遊戲樣式。"
-                      : "先選活動才能切換遊戲樣式。"}
+                    : "先選活動才能切換遊戲樣式。"}
                 </p>
               )}
             </div>

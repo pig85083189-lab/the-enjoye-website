@@ -32,7 +32,7 @@ export type TicketGameActivity = {
   /** 購買指定商品（商品結帳買到就自動抽獎）；儲值活動不用 */
   designatedProductId: string | null;
   designatedProductName: string | null;
-  /** 舊資料／範例未填時視為 member（預設）。直接發送與儲值活動不受影響。 */
+  /** 舊資料／範例未填時視為 member（預設）。儲值活動也依此決定會員站抽或店家自動抽；直接發送不受影響。 */
   drawMode?: TicketDrawMode;
   startsOn: string | null;
   endsOn: string | null;
@@ -145,19 +145,18 @@ export const switchableGameTypes: TicketGameType[] = ["buy_bag_draw", "wheel", "
 
 /**
  * 切換遊戲樣式的安全檢查：只在買福袋抽獎／幸運轉盤／刮刮樂之間切換，
- * 直接發送與儲值活動維持原玩法。切換只改活動的 game_type，
- * 已發未抽資格（ticket_draw_qualifications）與獎品池（prizes）都不動，
- * 客人用新遊戲抽同一獎品池，資格消耗與防重抽沿用原本原子 claim。
+ * 直接發送維持原玩法；儲值活動（top_up_amount 有值）也可以切換，
+ * 儲值購買後用選定的遊戲抽同一獎品池，儲值級距與本金不變。
+ * 切換只改活動的 game_type，已發未抽資格（ticket_draw_qualifications）
+ * 與獎品池（prizes）都不動，資格消耗與防重抽沿用原本原子 claim。
  * 通過回傳 null，否則回傳給員工看的短訊息。
  */
 export function validateGameTypeSwitch(
   current: TicketGameType,
   next: unknown,
-  options: { topUpAmount?: number | null } = {},
 ): string | null {
   if (typeof next !== "string" || !switchableGameTypes.includes(next as TicketGameType))
     return "遊戲樣式請選買福袋抽獎、幸運轉盤或刮刮樂";
   if (current === "direct") return "直接發送活動維持原玩法，不能切換遊戲樣式";
-  if (options.topUpAmount) return "儲值活動維持原玩法，不能切換遊戲樣式";
   return null;
 }
