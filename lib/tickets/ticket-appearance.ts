@@ -10,6 +10,9 @@
  *   backgroundUrl: string, // 活動頁背景圖 https 網址，"" 表示用預設柔和背景
  *   backgroundPath: string,// 全頁背景圖 storage 路徑（同封面 bucket），"" 表示不用；
  *                          // 建議手機直式 1080×1920，會員站伺服器端換 signed URL
+ *   gameBackgroundUrl: string, // 遊戲區背景圖 https 網址（遊戲大區塊底圖），"" 表示用預設卡片底色
+ *   gameBackgroundPath: string,// 遊戲區背景圖 storage 路徑（同封面 bucket），"" 表示不用；
+ *                          // 建議正方形 1080×1080，會員站伺服器端換 signed URL
  *   wheelBackgroundUrl: string, // 輪盤背景圖 https 網址（轉盤圓形內底圖），"" 表示用粉彩格
  *   wheelBackgroundPath: string,// 輪盤背景圖 storage 路徑（同封面 bucket），"" 表示不用；
  *                          // 建議正方形 1024×1024，會員站伺服器端換 signed URL
@@ -42,6 +45,8 @@ export type ActivityAppearance = {
   coverPath: string;
   backgroundUrl: string;
   backgroundPath: string;
+  gameBackgroundUrl: string;
+  gameBackgroundPath: string;
   wheelBackgroundUrl: string;
   wheelBackgroundPath: string;
   coverEmoji: string;
@@ -84,6 +89,8 @@ export function defaultAppearance(gameType: AppearanceGameType): ActivityAppeara
     coverPath: "",
     backgroundUrl: "",
     backgroundPath: "",
+    gameBackgroundUrl: "",
+    gameBackgroundPath: "",
     wheelBackgroundUrl: "",
     wheelBackgroundPath: "",
     coverEmoji: coverEmoji[gameType],
@@ -196,6 +203,8 @@ export function normalizeAppearance(
     coverPath: text(row.coverPath, ""),
     backgroundUrl: text(row.backgroundUrl, ""),
     backgroundPath: text(row.backgroundPath, ""),
+    gameBackgroundUrl: text(row.gameBackgroundUrl, ""),
+    gameBackgroundPath: text(row.gameBackgroundPath, ""),
     wheelBackgroundUrl: text(row.wheelBackgroundUrl, ""),
     wheelBackgroundPath: text(row.wheelBackgroundPath, ""),
     coverEmoji: text(row.coverEmoji, fallback.coverEmoji) || fallback.coverEmoji,
@@ -233,6 +242,10 @@ export function validateAppearance(value: unknown): string | null {
     return "全頁背景圖網址格式錯誤";
   if (row.backgroundPath != null && typeof row.backgroundPath !== "string")
     return "全頁背景圖路徑錯誤，請重新上傳";
+  if (row.gameBackgroundUrl != null && typeof row.gameBackgroundUrl !== "string")
+    return "遊戲區背景圖網址格式錯誤";
+  if (row.gameBackgroundPath != null && typeof row.gameBackgroundPath !== "string")
+    return "遊戲區背景圖路徑錯誤，請重新上傳";
   if (row.wheelBackgroundUrl != null && typeof row.wheelBackgroundUrl !== "string")
     return "輪盤背景圖網址格式錯誤";
   if (row.wheelBackgroundPath != null && typeof row.wheelBackgroundPath !== "string")
@@ -249,6 +262,7 @@ export function validateAppearance(value: unknown): string | null {
   for (const [url, label] of [
     [text(row.coverUrl, ""), "封面圖片"],
     [text(row.backgroundUrl, ""), "全頁背景圖"],
+    [text(row.gameBackgroundUrl, ""), "遊戲區背景圖"],
     [text(row.wheelBackgroundUrl, ""), "輪盤背景圖"],
   ] as const) {
     if (!url) continue;
@@ -264,6 +278,7 @@ export function validateAppearance(value: unknown): string | null {
   for (const [path, label] of [
     [text(row.coverPath, ""), "封面圖片"],
     [text(row.backgroundPath, ""), "全頁背景圖"],
+    [text(row.gameBackgroundPath, ""), "遊戲區背景圖"],
     [text(row.wheelBackgroundPath, ""), "輪盤背景圖"],
   ] as const) {
     if (path && (path.length > 300 || path.includes("..") || path.startsWith("/")))

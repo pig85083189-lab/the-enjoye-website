@@ -586,6 +586,8 @@ export async function POST(req: Request) {
           !normalizedForCheck.coverPath.startsWith(`${auth.orgId}/appearance/`)) ||
         (normalizedForCheck.backgroundPath &&
           !normalizedForCheck.backgroundPath.startsWith(`${auth.orgId}/appearance/`)) ||
+        (normalizedForCheck.gameBackgroundPath &&
+          !normalizedForCheck.gameBackgroundPath.startsWith(`${auth.orgId}/appearance/`)) ||
         (normalizedForCheck.wheelBackgroundPath &&
           !normalizedForCheck.wheelBackgroundPath.startsWith(`${auth.orgId}/appearance/`))
       )
@@ -708,7 +710,7 @@ export async function POST(req: Request) {
     const appearanceError = validateAppearance(merged);
     if (appearanceError) return reply({ error: appearanceError }, 400);
     const appearance = normalizeAppearance(merged, nextGameType);
-    // coverPath／backgroundPath／wheelBackgroundPath 只能是自己店上傳的圖，避免存進別店 storage 路徑。
+    // coverPath／backgroundPath／gameBackgroundPath／wheelBackgroundPath 只能是自己店上傳的圖，避免存進別店 storage 路徑。
     if (appearance.coverPath && !appearance.coverPath.startsWith(`${auth.orgId}/appearance/`))
       return reply({ error: "封面圖片路徑錯誤，請重新上傳" }, 400);
     if (
@@ -716,6 +718,11 @@ export async function POST(req: Request) {
       !appearance.backgroundPath.startsWith(`${auth.orgId}/appearance/`)
     )
       return reply({ error: "全頁背景圖路徑錯誤，請重新上傳" }, 400);
+    if (
+      appearance.gameBackgroundPath &&
+      !appearance.gameBackgroundPath.startsWith(`${auth.orgId}/appearance/`)
+    )
+      return reply({ error: "遊戲區背景圖路徑錯誤，請重新上傳" }, 400);
     if (
       appearance.wheelBackgroundPath &&
       !appearance.wheelBackgroundPath.startsWith(`${auth.orgId}/appearance/`)

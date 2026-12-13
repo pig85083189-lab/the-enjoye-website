@@ -149,6 +149,51 @@ describe("activity appearance", () => {
     }
   });
 
+  it("game background normalizes, validates and survives partial merge", () => {
+    const base = {
+      ...defaultAppearance("wheel"),
+      coverPath: "org/appearance/cover.jpg",
+      backgroundPath: "org/appearance/page.jpg",
+      gameBackgroundUrl: "https://example.com/game.jpg",
+      gameBackgroundPath: "org/appearance/game.jpg",
+      wheelBackgroundPath: "org/appearance/wheel.jpg",
+      primaryColor: "#15803d",
+      introText: "原本介紹",
+    };
+    expect(defaultAppearance("wheel").gameBackgroundUrl).toBe("");
+    expect(defaultAppearance("wheel").gameBackgroundPath).toBe("");
+    expect(normalizeAppearance(base, "wheel").gameBackgroundPath).toBe(
+      "org/appearance/game.jpg",
+    );
+    // 舊 appearance 沒這兩個欄位＝空字串，會員站用預設卡片底色
+    expect(normalizeAppearance({}, "wheel").gameBackgroundUrl).toBe("");
+    expect(validateAppearance(base)).toBeNull();
+    expect(
+      validateAppearance({ ...base, gameBackgroundUrl: "http://example.com/g.jpg" }),
+    ).toContain("遊戲區背景圖網址要用 https");
+    expect(validateAppearance({ ...base, gameBackgroundPath: "../game.jpg" })).toContain(
+      "遊戲區背景圖路徑錯誤",
+    );
+    expect(validateAppearance({ ...base, gameBackgroundUrl: 123 })).toContain("遊戲區背景圖");
+    // 部分更新沒帶遊戲區背景：保留；只改遊戲區背景：全頁／輪盤等其他欄位不洗掉
+    const kept = normalizeAppearance(mergeAppearance(base, { buttonText: "抽好禮" }, "wheel"), "wheel");
+    expect(kept.gameBackgroundPath).toBe("org/appearance/game.jpg");
+    const onlyGame = normalizeAppearance(
+      mergeAppearance(base, { gameBackgroundUrl: "", gameBackgroundPath: "org/appearance/g2.jpg" }, "wheel"),
+      "wheel",
+    );
+    expect(onlyGame.gameBackgroundPath).toBe("org/appearance/g2.jpg");
+    expect(onlyGame.coverPath).toBe("org/appearance/cover.jpg");
+    expect(onlyGame.backgroundPath).toBe("org/appearance/page.jpg");
+    expect(onlyGame.wheelBackgroundPath).toBe("org/appearance/wheel.jpg");
+    expect(onlyGame.primaryColor).toBe("#15803d");
+    expect(onlyGame.introText).toBe("原本介紹");
+    for (const example of appearanceExamples) {
+      expect(example.appearance.gameBackgroundUrl).toBe("");
+      expect(example.appearance.gameBackgroundPath).toBe("");
+    }
+  });
+
   it("rejects non-https cover and bad paths", () => {
     const base = defaultAppearance("buy_bag_draw");
     expect(validateAppearance({ ...base, coverUrl: "http://example.com/a.png" })).toContain("https");
