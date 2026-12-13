@@ -25,25 +25,26 @@ export interface OvertimeWindow {
 }
 
 export const OVERTIME_STICKERS = [
-  { id: "star", label: "星星", emoji: "⭐" },
-  { id: "moon", label: "月亮", emoji: "🌙" },
-  { id: "heart", label: "愛心", emoji: "💗" },
-  { id: "flower", label: "花朵", emoji: "🌸" },
-  { id: "coffee", label: "咖啡", emoji: "☕" },
-  { id: "music", label: "音符", emoji: "🎵" },
-  { id: "spa", label: "SPA", emoji: "🪷" },
-  { id: "scissors", label: "剪刀梳子", emoji: "✂️" },
+  { id: "alarm-clock", label: "鬧鐘", src: "/stickers/overtime/overtime-1.svg" },
+  { id: "white-bear-work", label: "白熊工作", src: "/stickers/overtime/overtime-2.svg" },
+  { id: "capybara-rest", label: "水豚休息", src: "/stickers/overtime/overtime-3.svg" },
+  { id: "white-bear-lying", label: "白熊躺", src: "/stickers/overtime/overtime-4.svg" },
+  { id: "overtime-green", label: "加班黃綠", src: "/stickers/overtime/overtime-5.svg" },
+  { id: "overtime-cat", label: "加班貓咪", src: "/stickers/overtime/overtime-6.svg" },
+  { id: "overtime-pink", label: "加班粉紅", src: "/stickers/overtime/overtime-7.svg" },
 ] as const;
 export type OvertimeStickerId = (typeof OVERTIME_STICKERS)[number]["id"];
-export const DEFAULT_OVERTIME_STICKER: OvertimeStickerId = "star";
+export const DEFAULT_OVERTIME_STICKER: OvertimeStickerId = "alarm-clock";
 export function normalizeOvertimeSticker(value: unknown): OvertimeStickerId {
+  // Rows saved with the previous emoji sticker ids intentionally fall back
+  // to the alarm-clock image instead of breaking calendar rendering.
   return OVERTIME_STICKERS.some((item) => item.id === value)
     ? (value as OvertimeStickerId)
     : DEFAULT_OVERTIME_STICKER;
 }
-export function overtimeStickerEmoji(value: unknown): string {
+export function overtimeStickerImage(value: unknown) {
   const id = normalizeOvertimeSticker(value);
-  return OVERTIME_STICKERS.find((item) => item.id === id)?.emoji ?? "⭐";
+  return OVERTIME_STICKERS.find((item) => item.id === id) ?? OVERTIME_STICKERS[0];
 }
 
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;

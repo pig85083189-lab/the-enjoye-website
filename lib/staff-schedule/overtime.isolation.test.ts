@@ -4,17 +4,21 @@ import {
   isWithinOvertime,
   overtimeCancelBlockedByAppointment,
   normalizeOvertimeSticker,
-  overtimeStickerEmoji,
+  overtimeStickerImage,
   validateOvertimeWindow,
 } from "./overtime";
 
 describe("staff overtime open slots", () => {
-  it("sticker defaults to star and rejects unknown values", () => {
-    expect(normalizeOvertimeSticker("moon")).toBe("moon");
-    expect(normalizeOvertimeSticker("unknown")).toBe("star");
-    expect(normalizeOvertimeSticker(undefined)).toBe("star");
-    expect(overtimeStickerEmoji("flower")).toBe("🌸");
-    expect(overtimeStickerEmoji(null)).toBe("⭐");
+  it("image sticker defaults to alarm clock and old emoji ids fall back", () => {
+    expect(normalizeOvertimeSticker("overtime-cat")).toBe("overtime-cat");
+    expect(normalizeOvertimeSticker("moon")).toBe("alarm-clock");
+    expect(normalizeOvertimeSticker("unknown")).toBe("alarm-clock");
+    expect(normalizeOvertimeSticker(undefined)).toBe("alarm-clock");
+    expect(overtimeStickerImage("overtime-pink")).toMatchObject({
+      label: "加班粉紅",
+      src: "/stickers/overtime/overtime-7.svg",
+    });
+    expect(overtimeStickerImage(null).src).toBe("/stickers/overtime/overtime-1.svg");
   });
   it("defaults to two hours after shift end, or 18:00-20:00 on a day off", () => {
     expect(defaultOvertimeWindow("18:00")).toEqual({ start: "18:00", end: "20:00" });
