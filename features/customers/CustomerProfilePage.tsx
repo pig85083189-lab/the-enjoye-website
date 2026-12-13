@@ -28,7 +28,6 @@ import {
   transactionsFromRemoteCommerceState,
   useCommerceRemoteTransactions,
 } from "@/features/transactions/use-commerce-remote-transactions";
-import { filterCommerceTransactionsByCustomerId } from "@/lib/customers/customer-360";
 import {
   servicesFromRemoteListState,
   useServiceRemoteList,
