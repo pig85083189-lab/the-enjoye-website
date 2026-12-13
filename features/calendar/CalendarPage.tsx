@@ -477,6 +477,7 @@ export function CalendarPage({
     : null;
 
   const myStaffId = membership?.userId ?? "";
+  const canManageLeave = ["OWNER", "MANAGER", "ADMIN"].includes(membership?.role ?? "");
   const monthSource =
     calendarRemoteReadPilot && monthRemoteState.status === "data"
       ? monthRemoteState.value
@@ -813,7 +814,7 @@ export function CalendarPage({
           <span className="text-[#a08b74]">點日期查看當日預約</span>
           <div className="flex gap-2">
             <button type="button" className="min-h-10 rounded-full border border-[#e8dcc8] bg-white px-3 font-bold text-[#8a6a4a]" onClick={() => { setMobileMonthMode(!mobileMonthMode); setSelectedId(null); }}>{mobileMonthMode ? "日檢視" : "返回月曆"}</button>
-            <Link href="/staff/leave-management" className="flex min-h-10 items-center rounded-full border border-[#e8dcc8] bg-white px-3 font-bold text-[#8a6a4a]">排休管理</Link>
+            <Link href={canManageLeave ? "/staff/leave-management" : "/staff/my-leave"} className="flex min-h-10 items-center rounded-full border border-[#e8dcc8] bg-white px-3 font-bold text-[#8a6a4a]">{canManageLeave ? "排休管理" : "我的排休"}</Link>
           </div>
         </div>
         {mobileMonthMode ? (
