@@ -21,6 +21,29 @@ export interface OvertimeWindow {
   startsAt?: string;
   endsAt?: string;
   staffDisplayName?: string;
+  sticker?: OvertimeStickerId;
+}
+
+export const OVERTIME_STICKERS = [
+  { id: "star", label: "星星", emoji: "⭐" },
+  { id: "moon", label: "月亮", emoji: "🌙" },
+  { id: "heart", label: "愛心", emoji: "💗" },
+  { id: "flower", label: "花朵", emoji: "🌸" },
+  { id: "coffee", label: "咖啡", emoji: "☕" },
+  { id: "music", label: "音符", emoji: "🎵" },
+  { id: "spa", label: "SPA", emoji: "🪷" },
+  { id: "scissors", label: "剪刀梳子", emoji: "✂️" },
+] as const;
+export type OvertimeStickerId = (typeof OVERTIME_STICKERS)[number]["id"];
+export const DEFAULT_OVERTIME_STICKER: OvertimeStickerId = "star";
+export function normalizeOvertimeSticker(value: unknown): OvertimeStickerId {
+  return OVERTIME_STICKERS.some((item) => item.id === value)
+    ? (value as OvertimeStickerId)
+    : DEFAULT_OVERTIME_STICKER;
+}
+export function overtimeStickerEmoji(value: unknown): string {
+  const id = normalizeOvertimeSticker(value);
+  return OVERTIME_STICKERS.find((item) => item.id === id)?.emoji ?? "⭐";
 }
 
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;

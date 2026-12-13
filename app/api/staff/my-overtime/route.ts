@@ -3,6 +3,7 @@ import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createServiceRoleClient } from "@/lib/supabase/admin";
 import {
   defaultOvertimeWindow,
+  normalizeOvertimeSticker,
   validateOvertimeWindow,
 } from "@/lib/staff-schedule/overtime";
 
@@ -100,28 +101,38 @@ export async function GET(request: Request) {
   if (ctx.error) return ctx.error;
   const { admin, member } = ctx;
 
-  let query = admin!
-    .from("booking_staff_overtime_slots")
-    .select("id,staff_id,staff_membership_id,work_date,starts_at,ends_at,status")
+  const buildQuery = (withSticker: boolean) => {
+    let q = admin!
+      .from("booking_staff_overtime_slots")
+      .select(withSticker
+        ? "id,staff_id,staff_membership_id,work_date,starts_at,ends_at,status,sticker"
+        : "id,staff_id,staff_membership_id,work_date,starts_at,ends_at,status")
     .eq("organization_id", member!.organizationId)
     .eq("location_id", locationId)
     .eq("status", "active")
     .gte("work_date", from)
     .lte("work_date", to)
-    .order("starts_at", { ascending: true })
-    .limit(501);
-  if (staffId) query = query.eq("staff_id", staffId);
-  else if (!MANAGEMENT_ROLES.has(member!.role)) query = query.eq("staff_id", member!.userId);
-
-  const { data, error } = await query;
+      .order("starts_at", { ascending: true })
+      .limit(501);
+    if (staffId) q = q.eq("staff_id", staffId);
+    else if (!MANAGEMENT_ROLES.has(member!.role)) q = q.eq("staff_id", member!.userId);
+    return q;
+  };
+  let { data, error } = await buildQuery(true);
+  // Sticker SQL not run yet: fall back to default sticker, never block reading.
+  if (error && (error.code === "42703" || error.code === "PGRST204" || /sticker/i.test(error.message ?? ""))) {
+    ({ data, error } = await buildQuery(false));
+  }
   if (error) {
     if (isNotReady(error)) return fail(503, "OVERTIME_NOT_READY");
     console.error("[staff-overtime] read failed", error.code);
     return fail(503, "OVERTIME_READ_FAILED");
   }
   if ((data?.length ?? 0) > 500) return fail(503, "OVERTIME_RESULT_LIMIT");
+  type OvertimeRow = { id: string; staff_id: string; staff_membership_id: string; work_date: string; starts_at: string; ends_at: string; sticker?: unknown };
+  const rows = (data ?? []) as unknown as OvertimeRow[];
 
-  const membershipIds = [...new Set((data ?? []).map((row) => row.staff_membership_id).filter(Boolean))];
+  const membershipIds = [...new Set(rows.map((row) => row.staff_membership_id).filter(Boolean))];
   let names = new Map<string, string>();
   if (membershipIds.length) {
     const people = await admin!
@@ -134,7 +145,7 @@ export async function GET(request: Request) {
     }
   }
 
-  const overtime = (data ?? []).map((row) => ({
+  const overtime = rows.map((row) => ({
     id: row.id,
     staffId: row.staff_id,
     staffDisplayName: names.get(row.staff_membership_id) ?? "",
@@ -143,6 +154,7 @@ export async function GET(request: Request) {
     end: clockInTaipei(row.ends_at),
     startsAt: row.starts_at,
     endsAt: row.ends_at,
+    sticker: normalizeOvertimeSticker(row.sticker),
   }));
 
   // Shift end for a single-day read, for the create form's default window.
@@ -349,5 +361,16 @@ export async function POST(request: Request) {
     console.error("[staff-overtime] create failed", error.code);
     return fail(known === "OVERTIME_OVERLAP" || known === "OVERTIME_BREAK_CONFLICT" ? 409 : 503, known ?? "OVERTIME_SAVE_FAILED");
   }
-  return NextResponse.json({ ok: true, saved: data }, { headers });
+  const sticker = normalizeOvertimeSticker(input.sticker);
+  let stickerSaved = false;
+  if (typeof data === "string" && data) {
+    const update = await admin!
+      .from("booking_staff_overtime_slots")
+      .update({ sticker })
+      .eq("id", data)
+      .eq("staff_membership_id", member!.id);
+    stickerSaved = !update.error;
+    // Sticker column missing (SQL not run): overtime still saved, default sticker shows.
+  }
+  return NextResponse.json({ ok: true, saved: data, sticker, stickerSaved }, { headers });
 }

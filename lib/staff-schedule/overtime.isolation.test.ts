@@ -3,10 +3,19 @@ import {
   defaultOvertimeWindow,
   isWithinOvertime,
   overtimeCancelBlockedByAppointment,
+  normalizeOvertimeSticker,
+  overtimeStickerEmoji,
   validateOvertimeWindow,
 } from "./overtime";
 
 describe("staff overtime open slots", () => {
+  it("sticker defaults to star and rejects unknown values", () => {
+    expect(normalizeOvertimeSticker("moon")).toBe("moon");
+    expect(normalizeOvertimeSticker("unknown")).toBe("star");
+    expect(normalizeOvertimeSticker(undefined)).toBe("star");
+    expect(overtimeStickerEmoji("flower")).toBe("🌸");
+    expect(overtimeStickerEmoji(null)).toBe("⭐");
+  });
   it("defaults to two hours after shift end, or 18:00-20:00 on a day off", () => {
     expect(defaultOvertimeWindow("18:00")).toEqual({ start: "18:00", end: "20:00" });
     expect(defaultOvertimeWindow("21:00")).toEqual({ start: "21:00", end: "23:00" });
