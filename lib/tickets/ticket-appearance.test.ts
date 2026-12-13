@@ -105,6 +105,50 @@ describe("activity appearance", () => {
     expect(normalizeAppearance(mergeAppearance(existing, {}))).toEqual(existing);
   });
 
+  it("wheel background normalizes, validates and survives partial merge", () => {
+    const base = {
+      ...defaultAppearance("wheel"),
+      coverPath: "org/appearance/cover.jpg",
+      backgroundPath: "org/appearance/page.jpg",
+      wheelBackgroundUrl: "https://example.com/wheel.jpg",
+      wheelBackgroundPath: "org/appearance/wheel.jpg",
+      primaryColor: "#15803d",
+      introText: "原本介紹",
+    };
+    expect(defaultAppearance("wheel").wheelBackgroundUrl).toBe("");
+    expect(defaultAppearance("wheel").wheelBackgroundPath).toBe("");
+    expect(normalizeAppearance(base, "wheel").wheelBackgroundPath).toBe(
+      "org/appearance/wheel.jpg",
+    );
+    // 舊 appearance 沒這兩個欄位＝空字串，會員站用粉彩格
+    expect(normalizeAppearance({}, "wheel").wheelBackgroundUrl).toBe("");
+    expect(validateAppearance(base)).toBeNull();
+    expect(
+      validateAppearance({ ...base, wheelBackgroundUrl: "http://example.com/w.jpg" }),
+    ).toContain("輪盤背景圖網址要用 https");
+    expect(validateAppearance({ ...base, wheelBackgroundPath: "../wheel.jpg" })).toContain(
+      "輪盤背景圖路徑錯誤",
+    );
+    expect(validateAppearance({ ...base, wheelBackgroundUrl: 123 })).toContain("輪盤背景圖");
+    // 部分更新沒帶輪盤背景：保留；只改輪盤背景：其他欄位不洗掉
+    const kept = normalizeAppearance(mergeAppearance(base, { buttonText: "抽好禮" }, "wheel"), "wheel");
+    expect(kept.wheelBackgroundPath).toBe("org/appearance/wheel.jpg");
+    const onlyWheel = normalizeAppearance(
+      mergeAppearance(base, { wheelBackgroundUrl: "", wheelBackgroundPath: "org/appearance/w2.jpg" }, "wheel"),
+      "wheel",
+    );
+    expect(onlyWheel.wheelBackgroundPath).toBe("org/appearance/w2.jpg");
+    expect(onlyWheel.coverPath).toBe("org/appearance/cover.jpg");
+    expect(onlyWheel.backgroundPath).toBe("org/appearance/page.jpg");
+    expect(onlyWheel.primaryColor).toBe("#15803d");
+    expect(onlyWheel.introText).toBe("原本介紹");
+    expect(onlyWheel.gameStyle.wheelColors).toEqual(base.gameStyle.wheelColors);
+    for (const example of appearanceExamples) {
+      expect(example.appearance.wheelBackgroundUrl).toBe("");
+      expect(example.appearance.wheelBackgroundPath).toBe("");
+    }
+  });
+
   it("rejects non-https cover and bad paths", () => {
     const base = defaultAppearance("buy_bag_draw");
     expect(validateAppearance({ ...base, coverUrl: "http://example.com/a.png" })).toContain("https");
