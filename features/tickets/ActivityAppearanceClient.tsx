@@ -53,6 +53,7 @@ export function ActivityAppearanceClient() {
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadingBackground, setUploadingBackground] = useState(false);
+  const [uploadingWheelBackground, setUploadingWheelBackground] = useState(false);
   const [carouselSlides, setCarouselSlides] = useState<ListCarouselSlide[]>([]);
   const [carouselSetupRequired, setCarouselSetupRequired] = useState(false);
   const [carouselMessage, setCarouselMessage] = useState("");
@@ -140,14 +141,19 @@ export function ActivityAppearanceClient() {
     );
   }
 
-  async function uploadAppearanceImage(file: File, kind: "cover" | "background") {
-    const label = kind === "cover" ? "封面圖" : "背景圖";
+  async function uploadAppearanceImage(
+    file: File,
+    kind: "cover" | "background" | "wheelBackground",
+  ) {
+    const label =
+      kind === "cover" ? "封面圖" : kind === "background" ? "全頁背景圖" : "輪盤背景圖";
     if (file.size > 3 * 1024 * 1024) {
       setMessage(`${label}限 3 MB 以內。`);
       return;
     }
     if (kind === "cover") setUploading(true);
-    else setUploadingBackground(true);
+    else if (kind === "background") setUploadingBackground(true);
+    else setUploadingWheelBackground(true);
     try {
       const form = new FormData();
       form.append("file", file);
@@ -158,13 +164,15 @@ export function ActivityAppearanceClient() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "上傳失敗");
       if (kind === "cover") patch({ coverPath: data.path, coverUrl: "" });
-      else patch({ backgroundPath: data.path, backgroundUrl: "" });
+      else if (kind === "background") patch({ backgroundPath: data.path, backgroundUrl: "" });
+      else patch({ wheelBackgroundPath: data.path, wheelBackgroundUrl: "" });
       setMessage(`${label}已上傳，右邊預覽已更新。按儲存活動頁才會存進活動。`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "上傳失敗");
     } finally {
       if (kind === "cover") setUploading(false);
-      else setUploadingBackground(false);
+      else if (kind === "background") setUploadingBackground(false);
+      else setUploadingWheelBackground(false);
     }
   }
 
@@ -292,6 +300,11 @@ export function ActivityAppearanceClient() {
     ? appearance.backgroundUrl
     : appearance.backgroundPath
       ? `/api/staff/tickets/appearance-media?path=${encodeURIComponent(appearance.backgroundPath)}`
+      : "";
+  const wheelBackgroundSrc = appearance.wheelBackgroundUrl
+    ? appearance.wheelBackgroundUrl
+    : appearance.wheelBackgroundPath
+      ? `/api/staff/tickets/appearance-media?path=${encodeURIComponent(appearance.wheelBackgroundPath)}`
       : "";
   const prizeNames = (activity?.prizes ?? []).map(
     (prize) => ticketNames[prize.ticketId] || "獎品票券",
@@ -591,14 +604,14 @@ export function ActivityAppearanceClient() {
             </div>
 
             <div>
-              <p className={labelClass}>活動頁背景圖</p>
+              <p className={labelClass}>全頁背景圖（頁面底圖）</p>
               <p className="mt-1 text-xs text-stone-500">
-                建議尺寸 1080 × 1920（手機直式），會鋪滿整個活動頁，內容卡半透明確保文字清楚。
-                沒設定就用預設柔和背景。
+                鋪滿整個活動頁的底圖。建議尺寸 1080 × 1920（手機直式），內容卡半透明確保文字清楚。
+                沒設定就用預設柔和背景。轉盤圓形裡的圖在下面「輪盤背景圖」另外設定。
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <label className="cursor-pointer rounded-xl border border-stone-300 px-4 py-2 text-sm font-bold text-stone-700">
-                  {uploadingBackground ? "上傳中…" : "上傳背景圖"}
+                  {uploadingBackground ? "上傳中…" : "上傳全頁背景圖"}
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp,image/gif"
@@ -616,7 +629,7 @@ export function ActivityAppearanceClient() {
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={backgroundSrc}
-                      alt="背景圖預覽"
+                      alt="全頁背景圖預覽"
                       className="aspect-[9/16] w-12 rounded-lg object-cover"
                     />
                     <button
@@ -624,7 +637,7 @@ export function ActivityAppearanceClient() {
                       className="text-sm text-stone-600 underline"
                       onClick={() => patch({ backgroundUrl: "", backgroundPath: "" })}
                     >
-                      移除背景圖
+                      移除全頁背景圖
                     </button>
                   </>
                 ) : null}
@@ -636,6 +649,58 @@ export function ActivityAppearanceClient() {
                 onChange={(e) => patch({ backgroundUrl: e.target.value, backgroundPath: "" })}
               />
             </div>
+
+            {gameType === "wheel" ? (
+              <div>
+                <p className={labelClass}>輪盤背景圖（轉盤圓形內底圖）</p>
+                <p className="mt-1 text-xs text-stone-500">
+                  只顯示在轉盤圓形裡面，跟上面全頁背景圖不同。建議尺寸 1024 × 1024（正方形），
+                  會裁成圓形；獎品格粉彩半透明疊在上面，獎品文字保持清楚。
+                  沒設定就用粉彩獎品格。切換其他遊戲時這張圖會保留，切回轉盤還在。
+                </p>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <label className="cursor-pointer rounded-xl border border-stone-300 px-4 py-2 text-sm font-bold text-stone-700">
+                    {uploadingWheelBackground ? "上傳中…" : "上傳輪盤背景圖"}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      className="sr-only"
+                      disabled={uploadingWheelBackground || !activity}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void uploadAppearanceImage(file, "wheelBackground");
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                  {wheelBackgroundSrc ? (
+                    <>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={wheelBackgroundSrc}
+                        alt="輪盤背景圖預覽"
+                        className="h-12 w-12 rounded-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        className="text-sm text-stone-600 underline"
+                        onClick={() => patch({ wheelBackgroundUrl: "", wheelBackgroundPath: "" })}
+                      >
+                        移除輪盤背景圖
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+                <input
+                  className={`${inputClass} mt-2`}
+                  value={appearance.wheelBackgroundUrl}
+                  placeholder="或貼 https 圖片網址（建議 1024 × 1024）"
+                  onChange={(e) =>
+                    patch({ wheelBackgroundUrl: e.target.value, wheelBackgroundPath: "" })
+                  }
+                />
+              </div>
+            ) : null}
 
             <div>
               <p className={labelClass}>主顏色</p>
@@ -727,7 +792,7 @@ export function ActivityAppearanceClient() {
               {gameType === "wheel" ? (
                 <p className="mt-2 text-sm text-stone-600">
                   會員站是原創森林轉盤：金框木轉盤、粉彩獎品格、燈泡、花藤與紅寶石指針，
-                  格數依獎品池。右邊手機預覽即時顯示；背景圖在上方上傳。
+                  格數依獎品池。右邊手機預覽即時顯示；全頁背景圖與輪盤背景圖在上方分別上傳。
                 </p>
               ) : null}
               {gameType === "buy_bag_draw" ? (
@@ -829,11 +894,13 @@ export function ActivityAppearanceClient() {
                     coverPath: appearance.coverPath,
                     backgroundUrl: appearance.backgroundUrl,
                     backgroundPath: appearance.backgroundPath,
+                    wheelBackgroundUrl: appearance.wheelBackgroundUrl,
+                    wheelBackgroundPath: appearance.wheelBackgroundPath,
                     introText: appearance.introText,
                     howToText: appearance.howToText,
                     buttonText: defaultAppearance(gameType).buttonText,
                   });
-                  setMessage(`已套用「${example.title}」，封面、背景圖、介紹與怎麼參加保留原本設定。按儲存活動頁才會存。`);
+                  setMessage(`已套用「${example.title}」，封面、全頁與輪盤背景圖、介紹與怎麼參加保留原本設定。按儲存活動頁才會存。`);
                 }}
               >
                 套用{example.title}
@@ -956,6 +1023,7 @@ export function ActivityAppearanceClient() {
                   <ForestWheelPreview
                     prizeNames={prizeNames.length ? prizeNames : ["獎品一", "獎品二", "獎品三", "獎品四", "獎品五", "獎品六", "獎品七", "獎品八"]}
                     colors={appearance.gameStyle.wheelColors}
+                    backgroundSrc={wheelBackgroundSrc}
                   />
                 ) : null}
                 {gameType === "scratch" ? (
@@ -1019,11 +1087,21 @@ export function ActivityAppearanceClient() {
 function ForestWheelPreview({
   prizeNames,
   colors,
+  backgroundSrc,
 }: {
   prizeNames: string[];
   colors: string[];
+  backgroundSrc: string;
 }) {
   const segment = 360 / prizeNames.length;
+  // 有輪盤背景圖：獎品格改粉彩半透明疊在圖上；沒設定維持原本粉彩格。
+  const segmentColor = (color: string) => {
+    if (!backgroundSrc) return color;
+    const hex = color.replace("#", "");
+    if (!/^[0-9a-fA-F]{6}$/.test(hex)) return color;
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    return `rgba(${r}, ${g}, ${b}, 0.55)`;
+  };
   const leaves = ["🌿", "🍃", "🌸", "🌼", "🍀", "🌷", "🍃", "🌿"];
   return (
     <div className="relative mx-auto w-fit px-2 pt-5" aria-label="森林轉盤預覽">
@@ -1067,12 +1145,21 @@ function ForestWheelPreview({
             outline: "3px solid #d4af37",
             outlineOffset: -19,
             boxShadow: "inset 0 0 0 5px rgba(212,175,55,.85), 0 14px 28px rgba(101,67,33,.35)",
-            background: `conic-gradient(${prizeNames
-              .map(
-                (_, index) =>
-                  `${colors[index % colors.length]} ${index * segment}deg ${(index + 1) * segment}deg`,
-              )
-              .join(", ")})`,
+            backgroundImage: backgroundSrc
+              ? `conic-gradient(${prizeNames
+                  .map(
+                    (_, index) =>
+                      `${segmentColor(colors[index % colors.length])} ${index * segment}deg ${(index + 1) * segment}deg`,
+                  )
+                  .join(", ")}), url("${backgroundSrc.replace(/["\\]/g, "")}")`
+              : `conic-gradient(${prizeNames
+                  .map(
+                    (_, index) =>
+                      `${colors[index % colors.length]} ${index * segment}deg ${(index + 1) * segment}deg`,
+                  )
+                  .join(", ")})`,
+            backgroundSize: "cover",
+            backgroundPosition: "center",
           }}
         >
           {prizeNames.map((name, index) => (
@@ -1085,7 +1172,16 @@ function ForestWheelPreview({
               }}
             >
               <span aria-hidden="true">{leaves[index % leaves.length]}</span>
-              {name}
+              <span
+                className={backgroundSrc ? "rounded-full bg-white/60 px-1.5 py-0.5" : undefined}
+                style={
+                  backgroundSrc
+                    ? { textShadow: "0 1px 2px rgba(255,255,255,.9)" }
+                    : undefined
+                }
+              >
+                {name}
+              </span>
             </span>
           ))}
         </div>
