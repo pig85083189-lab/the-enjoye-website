@@ -45,6 +45,7 @@ import { isAppointmentRemoteWritePilotEnabled } from "./appointment-remote-write
 import {
   assertNoApprovedStaffLeaveConflict,
   loadApprovedStaffLeaveRows,
+  loadStaffOvertimeRows,
 } from "./appointment-write-leave-guard";
 
 export {
@@ -205,11 +206,13 @@ export async function runAuthenticatedAppointmentWriteCreate(
   assertAppointmentWriteOperationalRole(staff?.role);
   const command = persistence.prepare(input);
   const leaveRows = await loadApprovedStaffLeaveRows(client);
+  const overtimeRows = await loadStaffOvertimeRows(client);
   assertNoApprovedStaffLeaveConflict({
     staffId: command.staffId,
     startAt: command.startAt,
     endAt: command.endAt,
     leaveRows,
+    overtimeRows,
   });
   const created = await persistence.create(command);
   emitAppointmentRemoteWriteRefresh({

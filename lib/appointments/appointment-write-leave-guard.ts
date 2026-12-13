@@ -31,12 +31,42 @@ export function staffLeaveOverlapsRange(
   return leaveStart < rangeEnd && leaveEnd > rangeStart;
 }
 
+export type StaffOvertimeRow = {
+  staff_id: string | null;
+  starts_at: string;
+  ends_at: string;
+};
+
+/**
+ * A window the staff member explicitly opened （加班開放） wins over full-day
+ * leave for appointments that fit completely inside it. Partial overlap
+ * with the window is still blocked by leave.
+ */
+export function isInsideStaffOvertime(input: {
+  staffId: string;
+  startAt: string;
+  endAt: string;
+  overtimeRows?: StaffOvertimeRow[];
+}): boolean {
+  const start = Date.parse(input.startAt);
+  const end = Date.parse(input.endAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return false;
+  return (input.overtimeRows ?? []).some(
+    (row) =>
+      row.staff_id === input.staffId &&
+      Date.parse(row.starts_at) <= start &&
+      end <= Date.parse(row.ends_at),
+  );
+}
+
 export function assertNoApprovedStaffLeaveConflict(input: {
   staffId: string;
   startAt: string;
   endAt: string;
   leaveRows: ApprovedStaffLeaveRow[];
+  overtimeRows?: StaffOvertimeRow[];
 }): void {
+  if (isInsideStaffOvertime(input)) return;
   const hit = input.leaveRows.some(
     (row) =>
       row.staff_id === input.staffId &&
@@ -74,4 +104,38 @@ export async function loadApprovedStaffLeaveRows(
     if (!starts_at || !ends_at) return [];
     return [{ staff_id, starts_at, ends_at }];
   });
+}
+
+/**
+ * Best-effort overtime read for the staff create path. The table is
+ * service-role only until the overtime SQL grants are reviewed, so a
+ * missing table / denied read returns [] and leave keeps blocking —
+ * never the other way round.
+ */
+export async function loadStaffOvertimeRows(
+  client: {
+    from: (table: string) => {
+      select: (columns: string) => PromiseLike<{
+        data: Array<Record<string, unknown>> | null;
+        error: { message: string; code?: string } | null;
+      }>;
+    };
+  },
+): Promise<StaffOvertimeRow[]> {
+  try {
+    const result = await client
+      .from("booking_staff_overtime_slots")
+      .select("staff_id, starts_at, ends_at, status");
+    if (result.error) return [];
+    return (result.data ?? []).flatMap((row) => {
+      if (row.status !== undefined && row.status !== "active") return [];
+      const staff_id = typeof row.staff_id === "string" ? row.staff_id : null;
+      const starts_at = typeof row.starts_at === "string" ? row.starts_at : "";
+      const ends_at = typeof row.ends_at === "string" ? row.ends_at : "";
+      if (!starts_at || !ends_at) return [];
+      return [{ staff_id, starts_at, ends_at }];
+    });
+  } catch {
+    return [];
+  }
 }
