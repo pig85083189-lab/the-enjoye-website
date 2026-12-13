@@ -1758,7 +1758,7 @@ function AppointmentEditor({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-text/30 sm:items-center"
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-text/30 sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
     >
@@ -1771,16 +1771,22 @@ function AppointmentEditor({
       <Card
         ref={dialogRef}
         padding="lg"
-        className="relative z-10 max-h-[90vh] w-full max-w-lg overflow-y-auto"
+        className="relative z-10 flex h-[100dvh] max-h-[100dvh] w-full max-w-lg flex-col overflow-hidden !p-0 sm:h-auto sm:max-h-[92dvh] sm:rounded-3xl"
       >
-        <h2 className="text-lg font-semibold text-text">
-          {remoteCreate ? "新增預約" : initial ? "編輯預約" : "新增預約"}
-        </h2>
-        <div className="mt-4 space-y-3">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#e8dcc8] bg-[#faf3e7] px-4 py-3 sm:px-6">
+          <h2 className="text-lg font-bold text-[#5b4636]">
+            {remoteCreate ? "新增預約" : initial ? "編輯預約" : "新增預約"}
+          </h2>
+          <button type="button" aria-label="關閉" onClick={onClose}
+            className="grid size-11 shrink-0 place-items-center rounded-full border border-[#e8dcc8] bg-white text-[#8a6a4a]">
+            <X size={20} aria-hidden />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
           <label className="block text-sm text-secondary-text">
             分店
             <select
-              className="mt-1 min-h-11 w-full rounded-2xl border border-border px-3"
+              className="mt-1 min-h-11 w-full min-w-0 rounded-2xl border border-border bg-white px-3 text-base"
               value={loc}
               disabled={Boolean(remoteCreate)}
               onChange={(e) => setLoc(e.target.value)}
@@ -1833,7 +1839,7 @@ function AppointmentEditor({
               <label className="block text-sm text-secondary-text">
                 客人姓名
                 <input
-                  className="mt-1 min-h-11 w-full rounded-2xl border border-border px-3"
+                  className="mt-1 min-h-11 w-full min-w-0 rounded-2xl border border-border bg-white px-3 text-base"
                   value={guestName}
                   onChange={(e) => setGuestName(e.target.value)}
                   placeholder="現場客人姓名"
@@ -1843,7 +1849,7 @@ function AppointmentEditor({
               <label className="block text-sm text-secondary-text">
                 聯絡電話
                 <input
-                  className="mt-1 min-h-11 w-full rounded-2xl border border-border px-3"
+                  className="mt-1 min-h-11 w-full min-w-0 rounded-2xl border border-border bg-white px-3 text-base"
                   value={guestPhone}
                   onChange={(e) => setGuestPhone(e.target.value)}
                   placeholder="09xxxxxxxx"
@@ -1856,7 +1862,7 @@ function AppointmentEditor({
               <label className="block text-sm text-secondary-text">
                 搜尋顧客
                 <input
-                  className="mt-1 min-h-11 w-full rounded-2xl border border-border px-3"
+                  className="mt-1 min-h-11 w-full min-w-0 rounded-2xl border border-border bg-white px-3 text-base"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="姓名或電話"
@@ -1866,7 +1872,7 @@ function AppointmentEditor({
                 顧客
                 <select
                   aria-invalid={Boolean(error) && !customerId}
-                  className="mt-1 min-h-11 w-full rounded-2xl border border-border px-3"
+                  className="mt-1 min-h-11 w-full min-w-0 rounded-2xl border border-border bg-white px-3 text-base"
                   value={customerId}
                   onChange={(e) => setCustomerId(e.target.value)}
                 >
@@ -1891,7 +1897,7 @@ function AppointmentEditor({
           <label className="block text-sm text-secondary-text">
             服務
             <select
-              className="mt-1 min-h-11 w-full rounded-2xl border border-border px-3"
+              className="mt-1 min-h-11 w-full min-w-0 rounded-2xl border border-border bg-white px-3 text-base"
               value={serviceId}
               onChange={(e) => {
                 setServiceId(e.target.value);
@@ -1922,15 +1928,16 @@ function AppointmentEditor({
                 }}
               />
               {eligibleAddons.length > 0 && (
-                <fieldset>
-                  <legend>加購服務</legend>
+                <fieldset className="space-y-2">
+                  <legend className="mb-2 text-sm font-medium text-text">加購服務</legend>
                   {eligibleAddons.map(item => (
-                    <label key={item.id} className="block">
-                      <input type="checkbox" checked={selectedAddons.includes(item.id)}
+                    <label key={item.id} className="flex min-h-12 cursor-pointer items-center gap-3 rounded-2xl border border-[#e8dcc8] bg-[#faf3e7] px-3 py-2">
+                      <input type="checkbox" className="size-5 shrink-0 accent-[#b08968]" checked={selectedAddons.includes(item.id)}
                         disabled={!selectedAddons.includes(item.id) && selectedAddons.length >= 20}
                         onChange={event => setSelectedAddons(current => event.target.checked
                           ? [...current, item.id] : current.filter(id => id !== item.id))} />
-                      {" "}{item.name} · {item.minutes} 分 · NT$ {item.price}
+                      <span className="min-w-0 flex-1 break-words leading-snug">{item.name}</span>
+                      <span className="shrink-0 text-xs text-secondary-text">{item.minutes} 分 · NT$ {item.price}</span>
                     </label>
                   ))}
                 </fieldset>
@@ -1943,7 +1950,7 @@ function AppointmentEditor({
           <label className="block text-sm text-secondary-text">
             美容師
             <select
-              className="mt-1 min-h-11 w-full rounded-2xl border border-border px-3"
+              className="mt-1 min-h-11 w-full min-w-0 rounded-2xl border border-border bg-white px-3 text-base"
               value={staffId}
               onChange={(e) => { setStaffId(e.target.value); setExtraServices([]); setSelectedAddons([]); }}
             >
@@ -1971,12 +1978,12 @@ function AppointmentEditor({
               </div>
             </div>
           ) : null}
-          <div className="grid grid-cols-3 gap-2">
-            <label className="text-sm text-secondary-text">
+          <div className="grid grid-cols-2 gap-3">
+            <label className="col-span-2 text-sm text-secondary-text sm:col-span-1">
               日期
               <input
                 type="date"
-                className="mt-1 min-h-11 w-full rounded-2xl border border-border px-2"
+                className="mt-1 min-h-11 w-full min-w-0 rounded-2xl border border-border px-2 text-base"
                 value={date}
                 onChange={(e) => {
                   setDate(e.target.value);
@@ -1989,7 +1996,7 @@ function AppointmentEditor({
               <input
                 type="time"
                 step={1800}
-                className="mt-1 min-h-11 w-full rounded-2xl border border-border px-2"
+                className="mt-1 min-h-11 w-full min-w-0 rounded-2xl border border-border px-2 text-base"
                 value={start}
                 onChange={(e) => {
                   setStart(e.target.value);
@@ -2002,7 +2009,7 @@ function AppointmentEditor({
               <input
                 type="time"
                 step={1800}
-                className="mt-1 min-h-11 w-full rounded-2xl border border-border px-2"
+                className="mt-1 min-h-11 w-full min-w-0 rounded-2xl border border-border px-2 text-base"
                 value={multiEnd}
                 disabled={Boolean(remoteCreate)}
                 onChange={(e) => setEnd(e.target.value)}
@@ -2053,13 +2060,13 @@ function AppointmentEditor({
             </p>
           ) : null}
         </div>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Button variant="outline" className="min-h-11" onClick={onClose}>
+        <div className="flex shrink-0 gap-3 border-t border-[#e8dcc8] bg-[#faf3e7] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+          <Button variant="outline" className="min-h-12 flex-1" onClick={onClose}>
             取消
           </Button>
           {availability && !availability.available && !remoteCreate ? (
             <Button
-              className="min-h-11"
+              className="min-h-12 flex-1"
               onClick={() => {
                 setAllowOverride(true);
                 void save(true);
@@ -2069,7 +2076,7 @@ function AppointmentEditor({
             </Button>
           ) : (
             <Button
-              className="min-h-11"
+              className="min-h-12 flex-1"
               disabled={remoteSaveDisabled}
               onClick={() => void save(false)}
             >
