@@ -129,8 +129,10 @@ export async function GET(request: Request) {
     return fail(503, "OVERTIME_READ_FAILED");
   }
   if ((data?.length ?? 0) > 500) return fail(503, "OVERTIME_RESULT_LIMIT");
+  type OvertimeRow = { id: string; staff_id: string; staff_membership_id: string; work_date: string; starts_at: string; ends_at: string; sticker?: unknown };
+  const rows = (data ?? []) as unknown as OvertimeRow[];
 
-  const membershipIds = [...new Set((data ?? []).map((row) => row.staff_membership_id).filter(Boolean))];
+  const membershipIds = [...new Set(rows.map((row) => row.staff_membership_id).filter(Boolean))];
   let names = new Map<string, string>();
   if (membershipIds.length) {
     const people = await admin!
@@ -143,7 +145,7 @@ export async function GET(request: Request) {
     }
   }
 
-  const overtime = (data ?? []).map((row) => ({
+  const overtime = rows.map((row) => ({
     id: row.id,
     staffId: row.staff_id,
     staffDisplayName: names.get(row.staff_membership_id) ?? "",
@@ -152,7 +154,7 @@ export async function GET(request: Request) {
     end: clockInTaipei(row.ends_at),
     startsAt: row.starts_at,
     endsAt: row.ends_at,
-    sticker: normalizeOvertimeSticker((row as { sticker?: unknown }).sticker),
+    sticker: normalizeOvertimeSticker(row.sticker),
   }));
 
   // Shift end for a single-day read, for the create form's default window.
