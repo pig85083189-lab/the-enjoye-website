@@ -58,6 +58,9 @@ export function StoredValueTicketPurchase({
 }) {
   const [activities, setActivities] = useState<Activity[] | null>(null);
   const [setupMessage, setSetupMessage] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [emptyReason, setEmptyReason] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
   const [activityId, setActivityId] = useState("");
   const [received, setReceived] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -67,6 +70,10 @@ export function StoredValueTicketPurchase({
 
   useEffect(() => {
     const controller = new AbortController();
+    setActivities(null);
+    setSetupMessage("");
+    setLoadError("");
+    setEmptyReason("");
     void fetch("/api/staff/tickets", {
       method: "POST",
       credentials: "same-origin",
@@ -78,23 +85,44 @@ export function StoredValueTicketPurchase({
         const data = await response.json().catch(() => ({}));
         if (controller.signal.aborted) return;
         if (data.setupRequired) {
-          setSetupMessage(data.message || "SQL 未執行，先不要收款。");
+          setSetupMessage(
+            data.message || data.error || "SQL 未執行，先不要收款。",
+          );
           setActivities([]);
           return;
         }
-        if (!response.ok) throw new Error(data.error || "讀取失敗");
+        if (!response.ok) {
+          setActivities([]);
+          if (response.status === 401) {
+            setLoadError("登入已失效，請重新登入員工帳號。先不要收款。");
+          } else if (response.status === 403) {
+            setLoadError(
+              "此員工帳號沒有儲值票權限。請店主確認角色（店主／店長／櫃檯／員工）與啟用狀態。先不要收款。",
+            );
+          } else {
+            setLoadError(
+              `儲值活動讀取失敗（${data.error || `伺服器錯誤 ${response.status}`}）。先不要收款，請稍後重新讀取或通知店主。`,
+            );
+          }
+          return;
+        }
         const rows = (Array.isArray(data.activities) ? data.activities : []) as Activity[];
         setActivities(rows);
-        setActivityId((current) => current || rows[0]?.id || "");
+        setEmptyReason(typeof data.emptyReason === "string" ? data.emptyReason : "");
+        setActivityId((current) =>
+          rows.some((row) => row.id === current) ? current : rows[0]?.id || "",
+        );
       })
       .catch(() => {
         if (!controller.signal.aborted) {
           setActivities([]);
-          setMessage("讀取失敗，請重開。先不要收款。");
+          setLoadError(
+            "連線失敗，無法讀取儲值活動級距。先不要收款，請檢查網路後重新讀取。",
+          );
         }
       });
     return () => controller.abort();
-  }, []);
+  }, [reloadKey]);
 
   const activity = activities?.find((row) => row.id === activityId) ?? null;
   const memberDraw = Boolean(
@@ -144,6 +172,12 @@ export function StoredValueTicketPurchase({
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.purchase) {
         if (data.setupRequired) setSetupMessage(data.error);
+        if (response.status === 401)
+          throw new Error("登入已失效，請重新登入員工帳號。勿重複收款，請查票券紀錄。");
+        if (response.status === 403)
+          throw new Error(
+            "此員工帳號沒有儲值票權限。請店主確認角色（店主／店長／櫃檯／員工）與啟用狀態。勿重複收款，請查票券紀錄。",
+          );
         throw new Error(data.error || "購買未完成，勿重複收款，請查票券紀錄。");
       }
       setResult(data.purchase as Result);
@@ -192,10 +226,33 @@ export function StoredValueTicketPurchase({
         <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2 font-medium text-amber-900">
           {setupMessage}
         </p>
+      ) : loadError ? (
+        <div role="alert" className="space-y-2 rounded-lg bg-amber-50 px-3 py-2 font-medium text-amber-900">
+          <p>{loadError}</p>
+          <button
+            type="button"
+            className="min-h-11 rounded-lg bg-white px-3 font-semibold text-[#81152F]"
+            onClick={() => setReloadKey((key) => key + 1)}
+          >
+            重新讀取
+          </button>
+        </div>
       ) : activities === null ? (
         <p role="status">讀取級距…</p>
       ) : activities.length === 0 ? (
-        <p role="status">無進行中儲值活動。先到活動遊戲設計開始活動。</p>
+        <div role="status" className="space-y-2 rounded-lg bg-amber-50 px-3 py-2 font-medium text-amber-900">
+          <p>
+            {emptyReason ||
+              "無進行中儲值活動。先到活動遊戲設計開始活動。先不要收款。"}
+          </p>
+          <button
+            type="button"
+            className="min-h-11 rounded-lg bg-white px-3 font-semibold text-[#81152F]"
+            onClick={() => setReloadKey((key) => key + 1)}
+          >
+            重新讀取
+          </button>
+        </div>
       ) : (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {activities.map((row) => (

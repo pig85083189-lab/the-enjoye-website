@@ -1545,7 +1545,14 @@ export async function POST(req: Request) {
         activities: [],
       });
     }
-    if (probe.error) return reply({ error: "讀取儲值票活動失敗" }, 503);
+    if (probe.error)
+      return reply(
+        {
+          error: "讀取儲值票活動失敗：資料庫查詢失敗。先不要收款，請稍後重新讀取或通知店主。",
+          code: "SV_ACTIVITY_DB_ERROR",
+        },
+        503,
+      );
     // 會員站抽的儲值活動需要待抽購買欄位；SQL 未執行時只擋這類活動收款，
     // 店家自動抽照常。探測失敗不假裝可用（fail-closed）。
     const memberDrawProbe = await db
@@ -1557,29 +1564,59 @@ export async function POST(req: Request) {
       memberDrawProbe.error,
     );
     if (memberDrawProbe.error && !memberDrawSetupRequired)
-      return reply({ error: "讀取儲值票活動失敗" }, 503);
+      return reply(
+        {
+          error: "讀取儲值票活動失敗：資料庫查詢失敗。先不要收款，請稍後重新讀取或通知店主。",
+          code: "SV_ACTIVITY_DB_ERROR",
+        },
+        503,
+      );
+    // 不只查進行中：級距空白時要分得出「尚未建立／尚未開始／已結束／獎品未設定」，
+    // 不能讓員工只看到無法載入。級距一律來自活動 top_up_amount，不硬編碼金額。
     const found = await db
       .from("ticket_game_activities")
       .select("*")
       .eq("organization_id", auth.orgId)
-      .eq("status", "active")
       .not("top_up_amount", "is", null)
       .order("top_up_amount", { ascending: true })
       .limit(50);
-    if (found.error) return reply({ error: "讀取儲值票活動失敗" }, 503);
+    if (found.error) {
+      if (
+        isMissingTable(found.error) ||
+        isMissingStoredValueSetup(found.error) ||
+        /top_up_amount|bag_price|draw_mode/.test(found.error.message ?? "")
+      ) {
+        return reply({
+          setupRequired: true,
+          message: storedValueSetupMessage,
+          activities: [],
+        });
+      }
+      return reply(
+        {
+          error: "讀取儲值票活動失敗：資料庫查詢失敗。先不要收款，請稍後重新讀取或通知店主。",
+          code: "SV_ACTIVITY_DB_ERROR",
+        },
+        503,
+      );
+    }
     const today = new Date().toISOString().slice(0, 10);
-    const candidates = (found.data ?? [])
+    const allStored = (found.data ?? [])
       .map((row) => activityFromRow(row))
       .filter(
         (activity) =>
           activity.topUpAmount != null &&
           activity.topUpAmount > 0 &&
           activity.bagPrice != null &&
-          activity.bagPrice >= 0 &&
-          (!activity.startsOn || today >= activity.startsOn) &&
-          (!activity.endsOn || today <= activity.endsOn) &&
-          activity.prizes.length > 0,
+          activity.bagPrice >= 0,
       );
+    const candidates = allStored.filter(
+      (activity) =>
+        activity.status === "active" &&
+        (!activity.startsOn || today >= activity.startsOn) &&
+        (!activity.endsOn || today <= activity.endsOn) &&
+        activity.prizes.length > 0,
+    );
     const prizeIds = [
       ...new Set(candidates.flatMap((a) => a.prizes.map((prize) => prize.ticketId))),
     ];
@@ -1590,31 +1627,72 @@ export async function POST(req: Request) {
           .eq("organization_id", auth.orgId)
           .in("id", prizeIds)
       : { data: [] as { id: string; kind: string; pay_rate: number | null }[], error: null };
-    if (definitions.error) return reply({ error: "讀取儲值票活動失敗" }, 503);
+    if (definitions.error)
+      return reply(
+        {
+          error: "讀取儲值票活動失敗：獎品資料查詢失敗。先不要收款，請稍後重新讀取或通知店主。",
+          code: "SV_ACTIVITY_PRIZE_DB_ERROR",
+        },
+        503,
+      );
     const storedIds = new Set(
       (definitions.data ?? [])
         .filter((row) => row.kind === "stored_value" && row.pay_rate != null)
         .map((row) => row.id),
     );
+    const usable = candidates.filter((activity) =>
+      activity.prizes.some((prize) => storedIds.has(prize.ticketId)),
+    );
+    let emptyReason = "";
+    if (usable.length === 0) {
+      const activeRows = allStored.filter((activity) => activity.status === "active");
+      const futureStarts = activeRows
+        .map((activity) => activity.startsOn)
+        .filter((startsOn): startsOn is string => Boolean(startsOn && today < startsOn))
+        .sort();
+      if (allStored.length === 0) {
+        emptyReason =
+          "尚未建立儲值活動。請先到活動遊戲設計建立儲值活動並開始。先不要收款。";
+      } else if (activeRows.length === 0) {
+        emptyReason =
+          "儲值活動尚未開始。請先到活動遊戲設計開始活動。先不要收款。";
+      } else if (
+        futureStarts.length > 0 &&
+        activeRows.every(
+          (activity) =>
+            (activity.startsOn && today < activity.startsOn) ||
+            (activity.endsOn && today > activity.endsOn),
+        )
+      ) {
+        emptyReason = `儲值活動尚未開始（${futureStarts[0]} 開始）。先不要收款。`;
+      } else if (
+        activeRows.every((activity) => activity.endsOn && today > activity.endsOn)
+      ) {
+        emptyReason =
+          "儲值活動已結束。請先到活動遊戲設計開始新的儲值活動。先不要收款。";
+      } else {
+        emptyReason =
+          "儲值活動獎品未設定完成（需儲值票獎品）。請店主檢查活動設計。先不要收款。";
+      }
+    }
     return reply({
       setupRequired: false,
-      activities: candidates
-        .filter((activity) => activity.prizes.some((prize) => storedIds.has(prize.ticketId)))
-        .map((activity) => ({
-          id: activity.id,
-          name: activity.name,
-          gameType: activity.gameType,
-          drawMode: activity.drawMode ?? "member",
-          memberDrawSetupRequired:
-            memberDrawSetupRequired &&
-            activity.gameType !== "direct" &&
-            (activity.drawMode ?? "member") === "member",
-          memberDrawSetupMessage: storedValueMemberDrawSetupMessage,
-          topUpAmount: activity.topUpAmount,
-          bagPrice: activity.bagPrice,
-          appearance: activity.appearance ?? null,
-          totalAmount: (activity.topUpAmount ?? 0) + (activity.bagPrice ?? 0),
-        })),
+      emptyReason,
+      activities: usable.map((activity) => ({
+        id: activity.id,
+        name: activity.name,
+        gameType: activity.gameType,
+        drawMode: activity.drawMode ?? "member",
+        memberDrawSetupRequired:
+          memberDrawSetupRequired &&
+          activity.gameType !== "direct" &&
+          (activity.drawMode ?? "member") === "member",
+        memberDrawSetupMessage: storedValueMemberDrawSetupMessage,
+        topUpAmount: activity.topUpAmount,
+        bagPrice: activity.bagPrice,
+        appearance: activity.appearance ?? null,
+        totalAmount: (activity.topUpAmount ?? 0) + (activity.bagPrice ?? 0),
+      })),
     });
   }
 
