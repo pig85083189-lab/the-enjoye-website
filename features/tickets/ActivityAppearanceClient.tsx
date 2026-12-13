@@ -53,7 +53,6 @@ export function ActivityAppearanceClient() {
   const [message, setMessage] = useState("讀取活動中…");
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [uploadingBackground, setUploadingBackground] = useState(false);
   const [uploadingGameBackground, setUploadingGameBackground] = useState(false);
   const [uploadingWheelBackground, setUploadingWheelBackground] = useState(false);
   const [carouselSlides, setCarouselSlides] = useState<ListCarouselSlide[]>([]);
@@ -144,22 +143,15 @@ export function ActivityAppearanceClient() {
 
   async function uploadAppearanceImage(
     file: File,
-    kind: "cover" | "background" | "gameBackground" | "wheelBackground",
+    kind: "cover" | "gameBackground" | "wheelBackground",
   ) {
     const label =
-      kind === "cover"
-        ? "封面圖"
-        : kind === "background"
-          ? "全頁背景圖"
-          : kind === "gameBackground"
-            ? "遊戲區背景圖"
-            : "輪盤背景圖";
+      kind === "cover" ? "封面圖" : kind === "gameBackground" ? "遊戲區背景圖" : "輪盤背景圖";
     if (file.size > 3 * 1024 * 1024) {
       setMessage(`${label}限 3 MB 以內。`);
       return;
     }
     if (kind === "cover") setUploading(true);
-    else if (kind === "background") setUploadingBackground(true);
     else if (kind === "gameBackground") setUploadingGameBackground(true);
     else setUploadingWheelBackground(true);
     try {
@@ -172,7 +164,6 @@ export function ActivityAppearanceClient() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "上傳失敗");
       if (kind === "cover") patch({ coverPath: data.path, coverUrl: "" });
-      else if (kind === "background") patch({ backgroundPath: data.path, backgroundUrl: "" });
       else if (kind === "gameBackground")
         patch({ gameBackgroundPath: data.path, gameBackgroundUrl: "" });
       else patch({ wheelBackgroundPath: data.path, wheelBackgroundUrl: "" });
@@ -181,7 +172,6 @@ export function ActivityAppearanceClient() {
       setMessage(error instanceof Error ? error.message : "上傳失敗");
     } finally {
       if (kind === "cover") setUploading(false);
-      else if (kind === "background") setUploadingBackground(false);
       else if (kind === "gameBackground") setUploadingGameBackground(false);
       else setUploadingWheelBackground(false);
     }
@@ -197,6 +187,9 @@ export function ActivityAppearanceClient() {
     }
     setSaving(true);
     try {
+      // 全頁背景圖已移除設定介面與預覽套用；appearance 仍帶著已儲存的
+      // backgroundUrl／backgroundPath 原值一起送回，不刪除舊資料，
+      // 也不清空封面、顏色、遊戲區／輪盤背景等其他欄位。
       const response = await fetch("/api/staff/tickets", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -306,11 +299,6 @@ export function ActivityAppearanceClient() {
     ? appearance.coverUrl
     : appearance.coverPath
       ? `/api/staff/tickets/appearance-media?path=${encodeURIComponent(appearance.coverPath)}`
-      : "";
-  const backgroundSrc = appearance.backgroundUrl
-    ? appearance.backgroundUrl
-    : appearance.backgroundPath
-      ? `/api/staff/tickets/appearance-media?path=${encodeURIComponent(appearance.backgroundPath)}`
       : "";
   const gameBackgroundSrc = appearance.gameBackgroundUrl
     ? appearance.gameBackgroundUrl
@@ -621,58 +609,10 @@ export function ActivityAppearanceClient() {
             </div>
 
             <div>
-              <p className={labelClass}>全頁背景圖（頁面底圖）</p>
-              <p className="mt-1 text-xs text-stone-500">
-                鋪滿整個活動頁的底圖。建議尺寸 1080 × 1920（手機直式），內容卡半透明確保文字清楚。
-                沒設定就用預設柔和背景。遊戲大區塊的圖在下面「遊戲區背景圖」，
-                轉盤圓形裡的圖在「輪盤背景圖」，三張分開設定、互不影響。
-              </p>
-              <div className="mt-1 flex flex-wrap items-center gap-2">
-                <label className="cursor-pointer rounded-xl border border-stone-300 px-4 py-2 text-sm font-bold text-stone-700">
-                  {uploadingBackground ? "上傳中…" : "上傳全頁背景圖"}
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    className="sr-only"
-                    disabled={uploadingBackground || !activity}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) void uploadAppearanceImage(file, "background");
-                      e.target.value = "";
-                    }}
-                  />
-                </label>
-                {backgroundSrc ? (
-                  <>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={backgroundSrc}
-                      alt="全頁背景圖預覽"
-                      className="aspect-[9/16] w-12 rounded-lg object-cover"
-                    />
-                    <button
-                      type="button"
-                      className="text-sm text-stone-600 underline"
-                      onClick={() => patch({ backgroundUrl: "", backgroundPath: "" })}
-                    >
-                      移除全頁背景圖
-                    </button>
-                  </>
-                ) : null}
-              </div>
-              <input
-                className={`${inputClass} mt-2`}
-                value={appearance.backgroundUrl}
-                placeholder="或貼 https 圖片網址（建議 1080 × 1920）"
-                onChange={(e) => patch({ backgroundUrl: e.target.value, backgroundPath: "" })}
-              />
-            </div>
-
-            <div>
               <p className={labelClass}>遊戲區背景圖（遊戲大區塊底圖）</p>
               <p className="mt-1 text-xs text-stone-500">
-                鋪滿轉盤／福袋／刮刮樂所在那一整塊的底圖，跟上面全頁背景圖、
-                下面輪盤背景圖不同。建議尺寸 1080 × 1080（正方形），會裁切填滿遊戲區，
+                鋪滿轉盤／福袋／刮刮樂所在那一整塊的底圖，跟下面輪盤背景圖不同，
+                兩張分開設定、互不影響。建議尺寸 1080 × 1080（正方形），會裁切填滿遊戲區，
                 上面加半透明遮罩確保文字清楚。沒設定就用預設卡片底色。
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -722,7 +662,8 @@ export function ActivityAppearanceClient() {
               <div>
                 <p className={labelClass}>輪盤背景圖（轉盤圓形內底圖）</p>
                 <p className="mt-1 text-xs text-stone-500">
-                  只顯示在轉盤圓形裡面，跟上面全頁背景圖、遊戲區背景圖不同。建議尺寸 1024 × 1024（正方形），
+                  只顯示在轉盤圓形裡面，跟上面遊戲區背景圖不同，兩張分開設定、互不影響。
+                  建議尺寸 1024 × 1024（正方形），
                   會裁成圓形；獎品格粉彩半透明疊在上面，獎品文字保持清楚。
                   沒設定就用粉彩獎品格。切換其他遊戲時這張圖會保留，切回轉盤還在。
                 </p>
@@ -860,7 +801,7 @@ export function ActivityAppearanceClient() {
               {gameType === "wheel" ? (
                 <p className="mt-2 text-sm text-stone-600">
                   會員站是原創森林轉盤：金框木轉盤、粉彩獎品格、燈泡與紅寶石指針，
-                  格數依獎品池。右邊手機預覽即時顯示；全頁、遊戲區、輪盤三種背景圖在上方分別上傳。
+                  格數依獎品池。右邊手機預覽即時顯示；遊戲區、輪盤兩種背景圖在上方分別上傳。
                 </p>
               ) : null}
               {gameType === "buy_bag_draw" ? (
@@ -970,7 +911,7 @@ export function ActivityAppearanceClient() {
                     howToText: appearance.howToText,
                     buttonText: defaultAppearance(gameType).buttonText,
                   });
-                  setMessage(`已套用「${example.title}」，封面、全頁、遊戲區與輪盤背景圖、介紹與怎麼參加保留原本設定。按儲存活動頁才會存。`);
+                  setMessage(`已套用「${example.title}」，封面、遊戲區與輪盤背景圖、介紹與怎麼參加保留原本設定。按儲存活動頁才會存。`);
                 }}
               >
                 套用{example.title}
@@ -1002,9 +943,8 @@ export function ActivityAppearanceClient() {
             <div
               className="bg-cover bg-center p-3"
               style={{
-                backgroundImage: backgroundSrc
-                  ? `linear-gradient(180deg, rgba(255,251,243,.78), rgba(250,245,237,.88)), url("${backgroundSrc.replace(/["\\]/g, "")}")`
-                  : "linear-gradient(180deg, #fdf6ec 0%, #f3f7ec 55%, #faf5ed 100%)",
+                backgroundImage:
+                  "linear-gradient(180deg, #fdf6ec 0%, #f3f7ec 55%, #faf5ed 100%)",
               }}
             >
               {coverSrc ? (
