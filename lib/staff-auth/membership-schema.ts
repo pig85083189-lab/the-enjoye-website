@@ -41,6 +41,13 @@ export function isStaffAuthRole(value: string): value is StaffRole {
   return STAFF_AUTH_ROLES.includes(value as StaffRole);
 }
 
+/** DB role variants (lowercase, BEAUTICIAN) normalize to canonical StaffRole. */
+export function normalizeStaffAuthRole(value: string): StaffRole | null {
+  const normalized = value.trim().toUpperCase();
+  if (normalized === "BEAUTICIAN" || normalized === "THERAPIST") return "STAFF";
+  return isStaffAuthRole(normalized) ? normalized : null;
+}
+
 export function assertNoPasswordField(record: Record<string, unknown>): void {
   const keys = Object.keys(record).map((key) => key.toLowerCase());
   if (keys.some((key) => key.includes("password") || key === "pwd" || key === "secret")) {
@@ -64,7 +71,8 @@ export function staffMembershipFromRow(
   locationIds: string[],
 ): StaffMembership {
   assertNoPasswordField(row as unknown as Record<string, unknown>);
-  if (!isStaffAuthRole(row.role)) {
+  const role = normalizeStaffAuthRole(row.role);
+  if (!role) {
     throw new Error("role is not a canonical StaffRole");
   }
   assertOperationalStaffId(row.user_id);
@@ -78,7 +86,7 @@ export function staffMembershipFromRow(
     authUserId: row.auth_user_id,
     email: row.email,
     locationIds,
-    role: row.role,
+    role,
     displayName: row.display_name,
     phone: row.phone ?? null,
     title: row.title ?? null,

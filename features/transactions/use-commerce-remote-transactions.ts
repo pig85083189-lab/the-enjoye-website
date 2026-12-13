@@ -57,7 +57,7 @@ export function useCommerceRemoteTransactions(input: {
         const response = await fetch(`/api/staff/transactions?${params}`, {signal:controller.signal,cache:"no-store"});
         const rows = await response.json();
         if (!response.ok || !Array.isArray(rows.transactions)) {
-          throw new Error(rows.error ?? "目前無法讀取正式交易紀錄");
+          throw new Error(`${rows.error ?? "目前無法讀取正式交易紀錄"}${rows.code ? `（${rows.code}）` : ""}`);
         }
         if (controller.signal.aborted) return;
         setResult({
@@ -69,7 +69,7 @@ export function useCommerceRemoteTransactions(input: {
       } catch (error: unknown) {
         if (controller.signal.aborted) return;
         setResult({
-          key:input.organizationId,
+          key:input.organizationId + ':' + (input.customerId ?? ''),
           state:{status:"error",message:error instanceof Error ? error.message : "目前無法讀取交易紀錄"},
         });
       }

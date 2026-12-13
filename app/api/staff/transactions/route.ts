@@ -18,20 +18,22 @@ export async function GET(request: Request) {
   const customerId = params.get("customerId")?.trim() || null;
   if (customerId && customerId.length>160) return Response.json({error:"請檢查客戶資料"},{status:400,headers});
   const identity = await getAuthenticatedStaffMembership({organizationId});
-  const isReader = identity.status==="ok" && readers.has(identity.membership.role);
-  const isCustomerFinanceReader = identity.status==="ok" && customerFinanceReaders.has(identity.membership.role);
+  const role = identity.status==="ok" ? identity.membership.role.trim().toUpperCase() : null;
+  const normalizedRole = role==="BEAUTICIAN" || role==="THERAPIST" ? "STAFF" : role;
+  const isReader = identity.status==="ok" && normalizedRole !== null && readers.has(normalizedRole);
+  const isCustomerFinanceReader = identity.status==="ok" && normalizedRole !== null && customerFinanceReaders.has(normalizedRole);
   if (identity.status!=="ok" || !identity.membership.isActive || !isCustomerFinanceReader) {
-    return Response.json({error:"沒有查閱交易紀錄的權限"},{status:403,headers});
+    return Response.json({error:"沒有查閱交易紀錄的權限",code:"TX_ROLE_NOT_ALLOWED",diagnostic:{identityStatus:identity.status,role}},{status:403,headers});
   }
   if (!isReader && (!customerId || params.get("view")==="receipts")) {
-    return Response.json({error:"員工只能查閱單一客戶的財務紀錄"},{status:403,headers});
+    return Response.json({error:"員工只能查閱單一客戶的財務紀錄",code:"TX_CUSTOMER_ID_REQUIRED",diagnostic:{role:normalizedRole,hasCustomerId:Boolean(customerId),view:params.get("view")}},{status:403,headers});
   }
-  if (identity.membership.role !== "OWNER" && !identity.membership.locationIds.length) {
-    return Response.json({error:"沒有查閱分店交易紀錄的權限"},{status:403,headers});
+  if (normalizedRole !== "OWNER" && !identity.membership.locationIds.length) {
+    return Response.json({error:"員工帳號尚未設定門市，請管理員在員工設定補上門市",code:"TX_NO_LOCATION",diagnostic:{role:normalizedRole,locationCount:0}},{status:403,headers});
   }
   const booking = createServiceRoleClient();
   const finance = createBeautyOsFinanceClient();
-  if (!booking || !finance) return Response.json({error:"正式交易資料庫暫時無法使用"},{status:503,headers});
+  if (!booking || !finance) return Response.json({error:"正式交易資料庫暫時無法使用",code:"TX_DB_UNAVAILABLE"},{status:503,headers});
   try {
     if (params.get("view") === "receipts") {
       let filters: ReturnType<typeof parseReceiptSearch>;
@@ -139,20 +141,29 @@ export async function GET(request: Request) {
       const matches = (tx: (typeof history.transactions)[number]) =>
         tx.customerId === customerId ||
         tx.customerId.endsWith(":" + customerId) ||
-        (tx as { bookingCustomerAppId?: string }).bookingCustomerAppId === customerId;
+        tx.bookingCustomerAppId === customerId ||
+        tx.financeCustomerAppId === customerId;
       const transactions = history.transactions.filter(matches);
       const ids = new Set(transactions.map(tx => tx.customerId));
       return Response.json({
         transactions,
         customers: history.customers.filter(c => ids.has(c.id)),
         locations: history.locations,
+        diagnostic: {
+          code: transactions.length ? "TX_OK" : "TX_NO_MATCH",
+          role: normalizedRole,
+          locationCount: identity.membership.locationIds.length,
+          scopedLocationCount: bookingScope.locations.length + financeScope.locations.length,
+          scopedTransactionCount: history.transactions.length,
+          matchedTransactionCount: transactions.length,
+        },
       },{headers});
     }
     return Response.json(history,{headers});
   } catch (error) {
     const code = error && typeof error==="object" && "code" in error ? error.code : "history_read";
     console.error("[staff-transactions]",code);
-    return Response.json({error:"正式交易紀錄讀取失敗，請重新載入。"},
+    return Response.json({error:"正式交易紀錄讀取失敗，請重新載入。",code:"TX_HISTORY_READ_FAILED",diagnostic:{detail:String(code)}},
       {status:503,headers});
   }
 }

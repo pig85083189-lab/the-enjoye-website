@@ -11,8 +11,8 @@ import { dbCustomerFromUnknown } from "@/lib/persistence/authenticated-customer-
  */
 export async function GET(request: Request) {
   const headers = { "Cache-Control": "private, no-store" };
-  const fail = (status: number, message: string) =>
-    NextResponse.json({ error: message }, { status, headers });
+  const fail = (status: number, message: string, code = "CUSTOMER_DETAIL_FAILED") =>
+    NextResponse.json({ error: message, code }, { status, headers });
 
   const params = new URL(request.url).searchParams;
   const organizationId = params.get("organizationId")?.trim() ?? "";
@@ -24,7 +24,7 @@ export async function GET(request: Request) {
   const identity = await getAuthenticatedStaffMembership({ organizationId });
   if (identity.status === "unauthenticated") return fail(401, "請先登入員工帳號");
   if (identity.status !== "ok" || !canCheckout(identity.membership)) {
-    return fail(403, "沒有查看儲值顧客的權限");
+    return fail(403, "沒有查看儲值顧客的權限", "CUSTOMER_DETAIL_ROLE_NOT_ALLOWED");
   }
 
   const db = createBeautyOsFinanceClient();
@@ -120,7 +120,7 @@ export async function GET(request: Request) {
     .eq("customer_id", customerRow.id)
     .limit(1);
   if (accountError) return fail(503, "無法確認儲值顧客");
-  if (!account?.length) return fail(404, "找不到此儲值顧客");
+  if (!account?.length) return fail(404, "此客戶尚未建立儲值帳戶", "CUSTOMER_NO_STORED_VALUE_ACCOUNT");
 
   // Finance ledger, not the legacy local CRM wallet, is the balance truth.
   const { data: entries, error: ledgerError } = await db

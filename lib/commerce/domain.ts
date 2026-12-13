@@ -176,6 +176,7 @@ export interface Transaction {
   financeRefundStage?: string;
   ledgerOnly?: boolean;
   bookingCustomerAppId?: string;
+  financeCustomerAppId?: string;
   /** Copied from draft for history display */
   packageRedemption?: PackageRedemptionSelection;
   subtotal: number;

@@ -220,6 +220,7 @@ export function CustomerProfilePage({
       financeTransactions={fromStoredValue
         ? (remote.status === "data" ? remote.financeTransactions : undefined)
         : (financeHistory.status === "data" ? financeHistory.financeTransactions : undefined)}
+      financeError={!fromStoredValue && financeHistory.status === "error" ? financeHistory.message : null}
       appointmentRemoteReadPilot={appointmentRemoteReadPilot}
       appointmentRemoteWritePilot={appointmentRemoteWritePilot}
       treatmentRemoteReadPilot={treatmentRemoteReadPilot}
@@ -255,6 +256,7 @@ function Customer360Workspace({
   financeStoredValueBalanceMinor,
   financeTransactions,
   financeActivity,
+  financeError = null,
   appointmentRemoteReadPilot = false,
   appointmentRemoteWritePilot = false,
   treatmentRemoteReadPilot = false,
@@ -276,6 +278,7 @@ function Customer360Workspace({
   financeStoredValueBalanceMinor?: number;
   financeTransactions?: Transaction[];
   financeActivity?: FinanceActivityRow[];
+  financeError?: string | null;
   appointmentRemoteReadPilot?: boolean;
   appointmentRemoteWritePilot?: boolean;
   treatmentRemoteReadPilot?: boolean;
@@ -313,18 +316,16 @@ function Customer360Workspace({
   );
   const remoteCommerce = useCommerceRemoteTransactions({
     organizationId: organization.id,
-    enabled: commerceRemoteReadPilot,
+    enabled: financeTransactions == null,
     customerId: customer.id,
   });
   const commerceTxReady =
-    !commerceRemoteReadPilot || isCommerceRemoteTransactionListReady(remoteCommerce);
+    financeTransactions != null || isCommerceRemoteTransactionListReady(remoteCommerce);
   const remoteTransactions = financeTransactions != null
     ? financeTransactions
-    : commerceRemoteReadPilot
-    ? transactionsFromRemoteCommerceState(remoteCommerce).filter(
-        (tx) => tx.customerId === customer.id || tx.customerId.endsWith(":" + customer.id) || tx.bookingCustomerAppId === customer.id,
-      )
-    : null;
+    : transactionsFromRemoteCommerceState(remoteCommerce).filter(
+        (tx) => tx.customerId === customer.id || tx.customerId.endsWith(":" + customer.id) || tx.bookingCustomerAppId === customer.id || tx.financeCustomerAppId === customer.id,
+      );
   const customerForView = {
     ...customer,
     primaryStaffName:
@@ -362,8 +363,9 @@ function Customer360Workspace({
   const visitLabel =
     snapshot.visitCount > 0 ? `第 ${snapshot.visitCount} 次來店` : "尚未到店";
 
-  const commerceTxLoading = commerceRemoteReadPilot && financeTransactions == null && !commerceTxReady && remoteCommerce.status !== "error";
-  const commerceTxError = commerceRemoteReadPilot && financeTransactions == null && remoteCommerce.status === "error" ? remoteCommerce.message : null;
+  const commerceTxLoading = financeTransactions == null && !commerceTxReady && remoteCommerce.status !== "error";
+  const commerceTxError = financeTransactions == null && remoteCommerce.status === "error" ? remoteCommerce.message : null;
+  const financeDetailError = financeTransactions == null && financeError && !financeError.includes("CUSTOMER_NO_STORED_VALUE_ACCOUNT") ? financeError : null;
 
   return (
     <div
@@ -574,10 +576,10 @@ function Customer360Workspace({
             {tab === "wallet" && walletSection === "vouchers" ? (
               <VouchersTab organizationId={organization.id} customerId={customer.id} />
             ) : null}
-            {tab === "wallet" && walletSection !== "vouchers" && commerceTxError ? (
+            {tab === "wallet" && walletSection !== "vouchers" && (commerceTxError || financeDetailError) ? (
               <Card padding="lg" className="mb-4 text-center" data-commerce-tx-state="error">
                 <p className="text-[15px] font-medium text-text">財務紀錄暫時無法載入</p>
-                <p className="mt-2 text-sm text-secondary-text">{commerceTxError}。套票、儲值和票券仍可查看。</p>
+                <p className="mt-2 text-sm text-secondary-text">{commerceTxError ?? financeDetailError}。套票、儲值和票券仍可查看。</p>
                 <button type="button" onClick={() => window.location.reload()} className="mt-3 inline-flex min-h-11 items-center text-primary">重新載入</button>
               </Card>
             ) : null}
@@ -586,7 +588,7 @@ function Customer360Workspace({
                 customerId={customer.id}
                 section={walletSection}
                 onOpenTransactions={() => onSelectTab("transactions")}
-                commerceRemoteRead={commerceRemoteReadPilot || financeProfileReadOnly}
+                commerceRemoteRead
                 balanceMinorOverride={financeStoredValueBalanceMinor}
                 remoteTransactions={remoteTransactions}
                 financeActivity={financeActivity}
@@ -611,7 +613,7 @@ function Customer360Workspace({
             {tab === "transactions" && !commerceTxLoading && !commerceTxError ? (
               <TransactionsTab
                 customerId={customer.id}
-                commerceRemoteRead={commerceRemoteReadPilot || financeTransactions != null}
+                commerceRemoteRead
                 remoteTransactions={remoteTransactions}
                 financeActivity={financeActivity}
                 packageCatalog={snapshot.packageCards.map((pkg) => ({
