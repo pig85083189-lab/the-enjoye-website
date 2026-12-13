@@ -1978,12 +1978,12 @@ function AppointmentEditor({
               </div>
             </div>
           ) : null}
-          <div className="grid w-full max-w-full min-w-0 grid-cols-2 gap-x-4 gap-y-5">
-            <label className="col-span-2 block w-full max-w-full min-w-0 text-[15px] font-semibold leading-snug text-[#6b5540] sm:col-span-1">
+          <div className="box-border flex w-full max-w-full min-w-0 flex-wrap gap-x-4 gap-y-5 overflow-x-clip">
+            <label className="box-border block w-full max-w-full min-w-0 flex-[1_1_100%] overflow-x-clip text-[15px] font-semibold leading-snug text-[#6b5540] sm:flex-[1_1_0%]">
               日期
               <input
                 type="date"
-                className="mt-2 box-border h-14 min-h-14 w-full max-w-full min-w-0 rounded-2xl border-2 border-[#d8c3a5] bg-[#fffaf2] px-3 text-base leading-normal text-[#5b4636] outline-none focus:border-[#b08968] focus:ring-4 focus:ring-[#b08968]/15 disabled:opacity-70"
+                className="mt-2 block h-14 min-h-14 w-full max-w-full min-w-0 appearance-none rounded-2xl border-2 border-[#d8c3a5] bg-[#fffaf2] px-3 text-base leading-normal text-[#5b4636] outline-none [box-sizing:border-box] [-webkit-appearance:none] focus:border-[#b08968] focus:ring-4 focus:ring-[#b08968]/15 disabled:opacity-70"
                 value={date}
                 onChange={(e) => {
                   setDate(e.target.value);
@@ -1991,12 +1991,12 @@ function AppointmentEditor({
                 }}
               />
             </label>
-            <label className="block w-full max-w-full min-w-0 text-[15px] font-semibold leading-snug text-[#6b5540]">
+            <label className="box-border block min-w-0 max-w-full flex-[1_1_0%] overflow-x-clip text-[15px] font-semibold leading-snug text-[#6b5540]">
               開始
               <input
                 type="time"
                 step={1800}
-                className="mt-2 box-border h-14 min-h-14 w-full max-w-full min-w-0 rounded-2xl border-2 border-[#d8c3a5] bg-[#fffaf2] px-3 text-base leading-normal text-[#5b4636] outline-none focus:border-[#b08968] focus:ring-4 focus:ring-[#b08968]/15 disabled:opacity-70"
+                className="mt-2 block h-14 min-h-14 w-full max-w-full min-w-0 appearance-none rounded-2xl border-2 border-[#d8c3a5] bg-[#fffaf2] px-3 text-base leading-normal text-[#5b4636] outline-none [box-sizing:border-box] [-webkit-appearance:none] focus:border-[#b08968] focus:ring-4 focus:ring-[#b08968]/15 disabled:opacity-70"
                 value={start}
                 onChange={(e) => {
                   setStart(e.target.value);
@@ -2004,12 +2004,12 @@ function AppointmentEditor({
                 }}
               />
             </label>
-            <label className="block w-full max-w-full min-w-0 text-[15px] font-semibold leading-snug text-[#6b5540]">
+            <label className="box-border block min-w-0 max-w-full flex-[1_1_0%] overflow-x-clip text-[15px] font-semibold leading-snug text-[#6b5540]">
               結束
               <input
                 type="time"
                 step={1800}
-                className="mt-2 box-border h-14 min-h-14 w-full max-w-full min-w-0 rounded-2xl border-2 border-[#d8c3a5] bg-[#fffaf2] px-3 text-base leading-normal text-[#5b4636] outline-none focus:border-[#b08968] focus:ring-4 focus:ring-[#b08968]/15 disabled:opacity-70"
+                className="mt-2 block h-14 min-h-14 w-full max-w-full min-w-0 appearance-none rounded-2xl border-2 border-[#d8c3a5] bg-[#fffaf2] px-3 text-base leading-normal text-[#5b4636] outline-none [box-sizing:border-box] [-webkit-appearance:none] focus:border-[#b08968] focus:ring-4 focus:ring-[#b08968]/15 disabled:opacity-70"
                 value={multiEnd}
                 disabled={Boolean(remoteCreate)}
                 onChange={(e) => setEnd(e.target.value)}
