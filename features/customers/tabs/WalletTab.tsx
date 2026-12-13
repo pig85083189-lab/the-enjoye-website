@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
@@ -169,8 +169,14 @@ export function WalletTab({
   const [pkgAdjDelta, setPkgAdjDelta] = useState("1");
   const [error, setError] = useState("");
 
+  const firstSectionRef = useRef(true);
   useEffect(() => {
     if (!section) return;
+    const isFirst = firstSectionRef.current;
+    firstSectionRef.current = false;
+    // 首次點「財務」進套票總覽時停在分頁列下方，先看到子分頁與套票/儲值摘要，
+    // 不要自動捲走；之後在財務內切換套票/儲值才捲到對應區塊。
+    if (isFirst && section === "packages") return;
     const id =
       section === "packages" ? "customer-wallet-packages" : "customer-wallet-stored-value";
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
