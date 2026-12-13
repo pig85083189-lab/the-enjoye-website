@@ -40,6 +40,7 @@ export function isCommerceRemoteTransactionListReady(
 export function useCommerceRemoteTransactions(input: {
   organizationId: string;
   enabled: boolean;
+  customerId?: string;
 }): CommerceRemoteTransactionState {
   const [result, setResult] = useState<{
     key: string;
@@ -52,6 +53,7 @@ export function useCommerceRemoteTransactions(input: {
     void (async () => {
       try {
         const params = new URLSearchParams({organizationId:input.organizationId});
+        if (input.customerId) params.set("customerId", input.customerId);
         const response = await fetch(`/api/staff/transactions?${params}`, {signal:controller.signal,cache:"no-store"});
         const rows = await response.json();
         if (!response.ok || !Array.isArray(rows.transactions)) {
@@ -59,7 +61,7 @@ export function useCommerceRemoteTransactions(input: {
         }
         if (controller.signal.aborted) return;
         setResult({
-          key: input.organizationId,
+          key: input.organizationId + ':' + (input.customerId ?? ''),
           state: rows.transactions.length === 0 ? {status:"empty"} : {
             status:"data",transactions:rows.transactions,customers:rows.customers,locations:rows.locations,
           },
@@ -73,9 +75,9 @@ export function useCommerceRemoteTransactions(input: {
       }
     })();
     return () => controller.abort();
-  }, [input.enabled, input.organizationId]);
+  }, [input.enabled, input.organizationId, input.customerId]);
 
   if (!input.enabled) return { status: "off" };
-  if (!result || result.key !== input.organizationId) return { status: "loading" };
+  if (!result || result.key !== input.organizationId + ':' + (input.customerId ?? '')) return { status: "loading" };
   return result.state;
 }

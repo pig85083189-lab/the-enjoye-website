@@ -7,14 +7,24 @@ import { parseReceiptSearch, readReceiptSearch, readBookingWalletOrigins, readCo
 
 const headers = { "Cache-Control": "private, no-store" };
 const readers = new Set(["OWNER","MANAGER","RECEPTIONIST","ACCOUNTANT"]);
+// 員工可看單一客戶財務紀錄（必須帶 customerId，限自己門市，只讀）；
+// 全店收據搜尋與營收總覽仍限 readers。
+const customerFinanceReaders = new Set([...readers, "STAFF"]);
 
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const organizationId = params.get("organizationId")?.trim();
   if (!organizationId || organizationId.length>100) return Response.json({error:"請選擇組織"},{status:400,headers});
+  const customerId = params.get("customerId")?.trim() || null;
+  if (customerId && customerId.length>160) return Response.json({error:"請檢查客戶資料"},{status:400,headers});
   const identity = await getAuthenticatedStaffMembership({organizationId});
-  if (identity.status!=="ok" || !identity.membership.isActive || !readers.has(identity.membership.role)) {
+  const isReader = identity.status==="ok" && readers.has(identity.membership.role);
+  const isCustomerFinanceReader = identity.status==="ok" && customerFinanceReaders.has(identity.membership.role);
+  if (identity.status!=="ok" || !identity.membership.isActive || !isCustomerFinanceReader) {
     return Response.json({error:"沒有查閱交易紀錄的權限"},{status:403,headers});
+  }
+  if (!isReader && (!customerId || params.get("view")==="receipts")) {
+    return Response.json({error:"員工只能查閱單一客戶的財務紀錄"},{status:403,headers});
   }
   if (identity.membership.role !== "OWNER" && !identity.membership.locationIds.length) {
     return Response.json({error:"沒有查閱分店交易紀錄的權限"},{status:403,headers});
@@ -123,7 +133,22 @@ export async function GET(request: Request) {
       resolveHistoryScope(booking,organizationId,identity.membership.locationIds),
       resolveHistoryScope(finance,organizationId,identity.membership.locationIds),
     ]);
-    return Response.json(await getProductionTransactionHistory(organizationId,bookingScope,financeScope),{headers});
+    const history = await getProductionTransactionHistory(organizationId,bookingScope,financeScope);
+    if (customerId) {
+      // 伺服器端只回單一客戶紀錄，員工不取得全店交易。
+      const matches = (tx: (typeof history.transactions)[number]) =>
+        tx.customerId === customerId ||
+        tx.customerId.endsWith(":" + customerId) ||
+        (tx as { bookingCustomerAppId?: string }).bookingCustomerAppId === customerId;
+      const transactions = history.transactions.filter(matches);
+      const ids = new Set(transactions.map(tx => tx.customerId));
+      return Response.json({
+        transactions,
+        customers: history.customers.filter(c => ids.has(c.id)),
+        locations: history.locations,
+      },{headers});
+    }
+    return Response.json(history,{headers});
   } catch (error) {
     const code = error && typeof error==="object" && "code" in error ? error.code : "history_read";
     console.error("[staff-transactions]",code);
