@@ -233,7 +233,6 @@ export function CalendarPage({
   const [calendarScope, setCalendarScope] = useState<"all" | "mine">("all");
   const [mobileDay, setMobileDay] = useState(() => new Date());
   const [mobileMonthMode, setMobileMonthMode] = useState(true);
-  const [mobileStaffId, setMobileStaffId] = useState<string>("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -451,10 +450,11 @@ export function CalendarPage({
     (item) => item.staffId && !knownStaffIds.has(item.staffId),
   ).length;
 
-  const mobileStaff =
-    staffRoster.find((s) => s.userId === mobileStaffId) ??
-    staffRoster[0] ??
-    null;
+  // Day view follows the partner funnel filter (staffFilter) directly:
+  // empty = all partners, otherwise exactly the funnel selection.
+  // Only a single selected partner is prefilled when creating.
+  const mobileCreateStaffId =
+    staffFilter.length === 1 ? staffFilter[0] : undefined;
 
   useEffect(() => {
     if (!blockedMsg) return;
@@ -953,7 +953,7 @@ export function CalendarPage({
       ) : null}
 
       {/* Mobile */}
-      <div className={cn("flex h-[calc(100dvh-10.5rem)] max-h-[calc(100dvh-10.5rem)] w-full max-w-full min-w-0 flex-col gap-2 overflow-x-clip [touch-action:pan-y] min-[720px]:hidden", mobileMonthMode ? "overflow-hidden" : "overflow-y-auto pb-24")}>
+      <div className={cn("box-border flex h-[calc(100dvh-10.5rem)] max-h-[calc(100dvh-10.5rem)] w-full max-w-full min-w-0 flex-col gap-2 overflow-x-clip min-[720px]:hidden", mobileMonthMode ? "overflow-hidden [touch-action:pan-y]" : "overflow-y-auto overscroll-contain pb-[calc(env(safe-area-inset-bottom)+2rem)] [touch-action:pan-x_pan-y]")}>
         <div className="flex w-full max-w-full min-w-0 shrink-0 items-center gap-2">
           <div className="flex h-11 min-w-0 flex-1 items-center rounded-full border border-[#e8dcc8] bg-white p-1" role="group" aria-label="行事曆範圍">
             {([["all", "客人預約"], ["mine", "所有人"]] as const).map(([id, label]) => (
@@ -983,41 +983,48 @@ export function CalendarPage({
         ) : null}
         {!mobileMonthMode ? (
           <>
-            <button type="button" onClick={() => { setMobileMonthMode(true); setSelectedId(null); }} className="flex min-h-11 items-center gap-2 rounded-xl border border-border bg-surface px-3 text-sm font-medium text-text"><ChevronLeft className="h-4 w-4" />返回月曆</button>
-            <h2 className="text-lg font-semibold text-text">{formatDayTitle(mobileDay)}</h2>
-        <div className="flex gap-2 overflow-x-auto pb-1">
+            <button type="button" onClick={() => { setMobileMonthMode(true); setView("month"); setSelectedId(null); setDayCardOpen(false); }} className="flex min-h-12 w-full max-w-full min-w-0 shrink-0 items-center justify-center gap-1 rounded-full border border-[#e8dcc8] bg-white px-4 text-[15px] font-black text-[#8a6a4a] shadow-sm active:bg-[#faf3e7]"><ChevronLeft className="h-5 w-5 shrink-0" /><span className="truncate">返回月曆</span></button>
+            <h2 className="w-full max-w-full min-w-0 shrink-0 truncate px-1 text-lg font-black text-[#5b4636]">{formatDayTitle(mobileDay)}</h2>
+        <div className="grid w-full max-w-full min-w-0 shrink-0 grid-cols-[repeat(7,minmax(0,1fr))] gap-1" role="group" aria-label="選擇日期">
           {weekDays.map((day) => {
             const active = formatYmd(day) === formatYmd(mobileDay);
+            const isToday = formatYmd(day) === formatYmd(new Date());
             return (
-              <button key={formatYmd(day)} type="button" onClick={() => goToDay(day)}
-                className={cn("min-h-11 min-w-14 shrink-0 rounded-2xl px-3 text-sm",active?"bg-primary text-white":"bg-surface text-text")}>
-                {WEEKDAY[day.getDay()]} {day.getDate()}
+              <button key={formatYmd(day)} type="button" aria-pressed={active} aria-label={`${formatDayTitle(day)}${isToday ? "，今天" : ""}`} onClick={() => goToDay(day)}
+                className={cn("flex min-h-[3.25rem] min-w-0 flex-col items-center justify-center gap-0.5 rounded-2xl border px-0.5 py-1.5 text-center", active ? "border-[#b08968] bg-[#b08968] text-white shadow-sm" : "border-[#e8dcc8] bg-white text-[#5b4636]", !active && isToday && "ring-2 ring-inset ring-[#c1122f]/50")}>
+                <span className={cn("text-[11px] font-bold leading-none", active ? "text-white/85" : "text-[#a08b74]")}>週{WEEKDAY[day.getDay()]}</span>
+                <span className="text-base font-black leading-none tabular-nums">{day.getDate()}</span>
+                <span className={cn("h-1 w-1 rounded-full", isToday ? (active ? "bg-white" : "bg-[#c1122f]") : "bg-transparent")} aria-hidden="true" />
               </button>
             );
           })}
         </div>
         {staffRoster.length > 0 ? (
-          <label className="block text-sm text-secondary-text">
-            美容師
-            <select
-              className="mt-1 min-h-11 w-full rounded-2xl border border-border bg-surface px-3 text-text"
-              value={mobileStaff?.userId ?? ""}
-              onChange={(e) => setMobileStaffId(e.target.value)}
-            >
-              {staffRoster.map((s) => (
-                <option key={s.userId} value={s.userId}>
-                  {s.displayName}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="w-full max-w-full min-w-0 shrink-0">
+            <p className="px-1 pb-1.5 text-xs font-bold text-[#a08b74]">夥伴篩選（與上方漏斗同步，可多選）</p>
+            <div className="flex w-full max-w-full min-w-0 gap-1.5 overflow-x-auto pb-1 [touch-action:pan-x_pan-y]" role="group" aria-label="夥伴篩選">
+              <button type="button" aria-pressed={staffFilter.length === 0} onClick={() => { setStaffFilter([]); setSelectedId(null); }} className={cn("flex min-h-11 shrink-0 items-center rounded-full border px-3.5 text-sm font-black", staffFilter.length === 0 ? "border-[#b08968] bg-[#b08968] text-white" : "border-[#e8dcc8] bg-white text-[#8a6a4a]")}>全部夥伴</button>
+              {myStaffId && staffRoster.some((partner) => partner.userId === myStaffId) ? (
+                <button type="button" aria-pressed={staffFilter.length === 1 && staffFilter[0] === myStaffId} onClick={() => { setStaffFilter([myStaffId]); setSelectedId(null); }} className={cn("flex min-h-11 shrink-0 items-center rounded-full border px-3.5 text-sm font-black", staffFilter.length === 1 && staffFilter[0] === myStaffId ? "border-[#b08968] bg-[#b08968] text-white" : "border-[#e8dcc8] bg-white text-[#8a6a4a]")}>只看自己</button>
+              ) : null}
+              {staffRoster.map((partner) => {
+                const checked = staffFilter.includes(partner.userId);
+                return (
+                  <button key={partner.userId} type="button" aria-pressed={checked} onClick={() => { toggleStaffFilter(partner.userId); setSelectedId(null); }} className={cn("flex min-h-11 max-w-[10rem] shrink-0 items-center gap-1 rounded-full border px-3.5 text-sm font-black", checked ? "border-[#b08968] bg-[#f3e5d3] text-[#8a6a4a]" : "border-[#e8dcc8] bg-white text-[#5b4636]")}>
+                    {checked ? <Check className="h-4 w-4 shrink-0" aria-hidden="true" /> : null}
+                    <span className="min-w-0 truncate">{partner.displayName}{partner.userId === myStaffId ? "（自己）" : ""}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         ) : null}
         <CalendarRemoteReadErrorBoundary>
           <MobileStaffDayView
             day={mobileDay}
             organizationId={organization.id}
             locationId={locationId}
-            staff={mobileStaff}
+            staffList={visibleStaff}
             appointments={filteredAppointments}
             useTaipeiTime={calendarRemoteReadPilot}
             onSelect={selectAppointment}
@@ -1033,7 +1040,7 @@ export function CalendarPage({
         </CalendarRemoteReadErrorBoundary>
         <Button
           fullWidth
-          className="min-h-11 sticky bottom-4"
+          className="min-h-12 w-full max-w-full min-w-0 shrink-0"
           disabled={!createSurface.createEnabled}
           title={
             createSurface.createEnabled
@@ -1046,7 +1053,7 @@ export function CalendarPage({
           }
           onClick={() =>
             openCreate({
-              staffId: mobileStaff?.userId,
+              staffId: mobileCreateStaffId,
               dateYmd: formatYmd(mobileDay),
             })
           }
