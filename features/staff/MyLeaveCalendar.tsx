@@ -140,7 +140,7 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
   };
   useEffect(() => { void loadOvertimeMonth(); },[locationId,month,refresh]);
   const overtimeByDate = useMemo(() => {
-    const map = new Map<string,Array<{id:string;date:string;start:string;end:string}>>();
+    const map = new Map<string,Array<{id:string;date:string;start:string;end:string;sticker?:OvertimeStickerId}>>();
     for (const row of overtimeRows) map.set(row.date,[...(map.get(row.date) ?? []),row]);
     return map;
   },[overtimeRows]);
