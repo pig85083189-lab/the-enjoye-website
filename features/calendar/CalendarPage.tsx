@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { AlertTriangle, ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Filter, Plus, X } from "lucide-react";
 import { AdditionalCoursePicker } from "@/features/calendar/AdditionalCoursePicker";
 import { OnsiteServiceAdjustment } from "@/features/calendar/OnsiteServiceAdjustment";
 import { Button } from "@/components/ui/Button";
@@ -239,6 +239,7 @@ export function CalendarPage({
   const [editing, setEditing] = useState(false);
   const [prefill, setPrefill] = useState<CreatePrefill | null>(null);
   const [staffFilter, setStaffFilter] = useState<string[]>([]);
+  const [partnerFilterOpen, setPartnerFilterOpen] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<ScheduleAppointment | null>(
     null,
   );
@@ -564,22 +565,84 @@ export function CalendarPage({
       ))}
     </div>
   );
+  const partnerFilterActive = staffFilter.length > 0;
   const partnerFilter = (
-    <label className="flex min-w-0 items-center gap-2 text-sm font-bold text-[#8a6a4a]">
-      <span className="shrink-0">夥伴篩選</span>
-      <select
-        aria-label="夥伴篩選"
-        className="min-h-11 min-w-0 flex-1 rounded-full border border-[#e8dcc8] bg-white px-3 text-sm font-bold text-[#5b4636]"
-        value={staffFilter.length === 0 ? "all" : staffFilter.length === 1 ? staffFilter[0] : "all"}
-        onChange={(e) => { setStaffFilter(e.target.value === "all" ? [] : [e.target.value]); setSelectedId(null); }}
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        aria-label={partnerFilterActive ? `夥伴篩選，已選 ${staffFilter.length} 人` : "夥伴篩選"}
+        aria-expanded={partnerFilterOpen}
+        onClick={() => setPartnerFilterOpen((open) => !open)}
+        className={cn(
+          "relative flex min-h-11 min-w-11 items-center justify-center rounded-full border text-[#8a6a4a] transition-colors",
+          partnerFilterActive ? "border-[#b08968] bg-[#b08968] text-white" : "border-[#e8dcc8] bg-white",
+        )}
       >
-        <option value="all">全部夥伴</option>
-        {myStaffId ? <option value={myStaffId}>只看自己</option> : null}
-        {staffRoster.filter((s) => s.userId !== myStaffId).map((s) => (
-          <option key={s.userId} value={s.userId}>{s.displayName}</option>
-        ))}
-      </select>
-    </label>
+        <Filter className="h-5 w-5" />
+        {partnerFilterActive ? (
+          <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#c1122f] px-1 text-[11px] font-black text-white">
+            {staffFilter.length}
+          </span>
+        ) : null}
+      </button>
+      {partnerFilterOpen ? (
+        <>
+          <button type="button" aria-label="關閉夥伴篩選" className="fixed inset-0 z-40 cursor-default bg-black/20" onClick={() => setPartnerFilterOpen(false)} />
+          <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[min(78vw,300px)] rounded-3xl border border-[#e8dcc8] bg-[#fffaf2] p-3 shadow-xl" role="dialog" aria-label="夥伴篩選">
+            <div className="flex items-center justify-between px-1 pb-2">
+              <p className="text-sm font-black text-[#8a6a4a]">夥伴篩選</p>
+              <button type="button" aria-label="關閉" className="flex min-h-9 min-w-9 items-center justify-center rounded-full text-[#8a6a4a]" onClick={() => setPartnerFilterOpen(false)}>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid max-h-[50vh] gap-1 overflow-y-auto">
+              <button
+                type="button"
+                aria-pressed={!partnerFilterActive}
+                onClick={() => { setStaffFilter([]); setSelectedId(null); }}
+                className={cn("flex min-h-11 items-center justify-between rounded-2xl px-3 text-left text-sm font-bold", !partnerFilterActive ? "bg-[#f3e5d3] text-[#8a6a4a]" : "text-[#5b4636]")}
+              >
+                全部夥伴
+                {!partnerFilterActive ? <Check className="h-4 w-4" /> : null}
+              </button>
+              {myStaffId ? (
+                <button
+                  type="button"
+                  aria-pressed={staffFilter.length === 1 && staffFilter[0] === myStaffId}
+                  onClick={() => { setStaffFilter([myStaffId]); setSelectedId(null); }}
+                  className={cn("flex min-h-11 items-center justify-between rounded-2xl px-3 text-left text-sm font-bold", staffFilter.length === 1 && staffFilter[0] === myStaffId ? "bg-[#f3e5d3] text-[#8a6a4a]" : "text-[#5b4636]")}
+                >
+                  只看自己
+                  {staffFilter.length === 1 && staffFilter[0] === myStaffId ? <Check className="h-4 w-4" /> : null}
+                </button>
+              ) : null}
+              {staffRoster.map((partner) => {
+                const checked = staffFilter.includes(partner.userId);
+                return (
+                  <label key={partner.userId} className={cn("flex min-h-11 cursor-pointer items-center gap-3 rounded-2xl px-3 text-sm font-bold", checked ? "bg-[#f3e5d3] text-[#8a6a4a]" : "text-[#5b4636]")}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => { toggleStaffFilter(partner.userId); setSelectedId(null); }}
+                      className="h-5 w-5 shrink-0 accent-[#b08968]"
+                    />
+                    <span className="min-w-0 truncate">{partner.displayName}{partner.userId === myStaffId ? "（自己）" : ""}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="flex gap-2 pt-3">
+              <button type="button" disabled={!partnerFilterActive} onClick={() => { setStaffFilter([]); setSelectedId(null); }} className="min-h-11 flex-1 rounded-full border border-[#e8dcc8] bg-white px-3 text-sm font-bold text-[#8a6a4a] disabled:opacity-40">
+                清除篩選
+              </button>
+              <button type="button" onClick={() => setPartnerFilterOpen(false)} className="min-h-11 flex-1 rounded-full bg-[#b08968] px-3 text-sm font-bold text-white">
+                完成
+              </button>
+            </div>
+          </div>
+        </>
+      ) : null}
+    </div>
   );
   const monthCalendar = (
     <section className="w-full max-w-full min-w-0 overflow-hidden rounded-[1.75rem] border border-[#e8dcc8] bg-[#faf3e7] shadow-sm">
@@ -870,8 +933,10 @@ export function CalendarPage({
 
       {/* Mobile */}
       <div className="w-full max-w-full min-w-0 space-y-3 overflow-x-clip min-[720px]:hidden">
-        {scopeTabs}
-        {partnerFilter}
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">{scopeTabs}</div>
+          {partnerFilter}
+        </div>
         <div className="flex items-center justify-between gap-2 px-1 text-xs">
           <span className="text-[#a08b74]">點日期查看當日預約</span>
           <div className="flex gap-2">
@@ -973,7 +1038,7 @@ export function CalendarPage({
         <div data-calendar-grid className="min-h-0 min-w-0 flex-1">
           {view === "month" ? (
             <div className="grid w-full max-w-full min-w-0 gap-4">
-              <div className="grid max-w-md gap-2">{scopeTabs}{partnerFilter}</div>
+              <div className="flex max-w-md items-center gap-2"><div className="min-w-0 flex-1">{scopeTabs}</div>{partnerFilter}</div>
               {monthCalendar}
               {selectedDayPanel}
             </div>
