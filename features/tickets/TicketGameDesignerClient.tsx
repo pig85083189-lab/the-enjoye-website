@@ -341,16 +341,16 @@ export function TicketGameDesignerClient() {
               </select>
               <span className="text-xs text-stone-500">先到商品開福袋 500，再回來選。儲值活動不用選。</span>
             </label>
-            {draft.gameType !== "direct" && !draft.topUpAmount ? (
+            {draft.gameType !== "direct" ? (
               <label className={labelClass}>
                 抽獎方式
                 <select className={inputClass} value={draft.drawMode ?? "member"}
                   onChange={(e) => setDraft({ ...draft, drawMode: e.target.value as TicketDrawMode })}>
-                  <option value="member">{ticketDrawModeLabels.member}（買福袋發資格，客人到會員站抽）</option>
-                  <option value="store">{ticketDrawModeLabels.store}（結帳完成馬上抽）</option>
+                  <option value="member">{ticketDrawModeLabels.member}（{draft.topUpAmount ? "儲值購買後發資格，客人到會員站用選定遊戲抽" : "買福袋發資格，客人到會員站抽"}）</option>
+                  <option value="store">{ticketDrawModeLabels.store}（{draft.topUpAmount ? "儲值購買完成馬上抽" : "結帳完成馬上抽"}）</option>
                 </select>
                 {memberDrawSetupRequired && (draft.drawMode ?? "member") === "member" ? (
-                  <span className="text-xs font-bold text-[#74243a]">SQL 未執行：會員站抽獎資格-2026-12-12.sql（Finance）。執行前不能儲存會員站抽獎、福袋不能收款。</span>
+                  <span className="text-xs font-bold text-[#74243a]">SQL 未執行：會員站抽獎資格-2026-12-12.sql（Finance）。執行前不能儲存會員站抽獎，福袋與會員站抽的儲值活動不能收款。</span>
                 ) : null}
               </label>
             ) : null}
@@ -548,7 +548,7 @@ export function TicketGameDesignerClient() {
                       <span>
                         <b>{activity.name}</b>
                         <span className="block text-xs text-stone-500">
-                          {ticketGameLabels[activity.gameType]} · {activity.participation}{activity.designatedProductName ? ` · 指定商品：${activity.designatedProductName}` : ""}{activity.gameType !== "direct" && !activity.topUpAmount ? ` · ${ticketDrawModeLabels[activity.drawMode ?? "member"]}` : ""}
+                          {ticketGameLabels[activity.gameType]} · {activity.participation}{activity.designatedProductName ? ` · 指定商品：${activity.designatedProductName}` : ""}{activity.gameType !== "direct" ? ` · ${ticketDrawModeLabels[activity.drawMode ?? "member"]}` : ""}
                         </span>
                         <span className="block text-xs text-stone-500">
                           獎品：
