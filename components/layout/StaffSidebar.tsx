@@ -2,11 +2,10 @@
 import { useConsultationUnread } from "@/components/live-consultation/ConsultationNotificationProvider";
 
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
-import { ChevronDown, LogOut } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { StaffNavLink } from "@/components/navigation/StaffNavLink";
 import { OrgLocationSwitcher } from "@/components/navigation/OrgLocationSwitcher";
-import { signOutStaff } from "@/lib/staff-auth/sign-out";
+import { StaffLogoutButton } from "@/components/auth/StaffLogoutButton";
 import {
   clusterGroupItems,
   getVisibleNavigationItems,
@@ -24,7 +23,6 @@ export function StaffSidebar({
 }) {
   const unread = useConsultationUnread();
   const { organization, membership, currentLocation } = useOrganization();
-  const router = useRouter();
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     sales: true,
     crm: true,
@@ -192,17 +190,7 @@ export function StaffSidebar({
           <p className="mt-0.5 text-sm font-medium text-text">{staffName}</p>
           <p className="text-xs text-secondary-text">{membership?.role ?? "STAFF"}</p>
         </div>
-        <button
-          type="button"
-          onClick={async () => {
-            await signOutStaff();
-            router.replace("/staff/login");
-          }}
-          className="flex min-h-11 items-center gap-2 rounded-2xl px-3 text-sm font-medium text-secondary-text transition-colors hover:bg-[#FAF7F5] hover:text-text"
-        >
-          <LogOut className="h-4 w-4" aria-hidden />
-          登出
-        </button>
+        <StaffLogoutButton />
       </div>
     </aside>
   );
