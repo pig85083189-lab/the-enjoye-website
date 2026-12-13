@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { AdditionalCoursePicker } from "@/features/calendar/AdditionalCoursePicker";
 import { OnsiteServiceAdjustment } from "@/features/calendar/OnsiteServiceAdjustment";
 import { Button } from "@/components/ui/Button";
@@ -77,6 +77,7 @@ import {
   combineLocalDateTime,
   formatHm,
   formatYmd,
+  STATUS_LABEL,
   type ScheduleAppointment,
 } from "@/lib/appointments/domain";
 import {
@@ -109,7 +110,6 @@ import {
   subscribeStaffSchedule,
 } from "@/lib/staff-schedule/store";
 import {
-  readCalendarViewPrefs,
   writeCalendarViewPrefs,
   type CalendarViewMode,
 } from "@/lib/staff-schedule/prefs";
@@ -118,7 +118,10 @@ import { getServicesForOrganization } from "@/data/mock-services";
 import { selectableServicesForBooking } from "@/lib/services/service-catalog-derived";
 import { calendarViewRangeUtc } from "@/lib/calendar/calendar-appointment-time";
 import { utcIsoToTaipeiLocal } from "@/lib/persistence/appointment-time";
-import { calendarAppointmentYmd } from "@/lib/calendar/calendar-appointment-time";
+import {
+  calendarAppointmentHm,
+  calendarAppointmentYmd,
+} from "@/lib/calendar/calendar-appointment-time";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { useClientNow } from "@/lib/use-client-now";
 import { cn } from "@/lib/utils";
@@ -225,11 +228,8 @@ export function CalendarPage({
   const now = useClientNow();
 
   const [anchor, setAnchor] = useState(() => new Date());
-  const [view, setView] = useState<CalendarViewMode>(() => {
-    const prefs = readCalendarViewPrefs(organization.id);
-    // Prefer day for ops workbench when no saved preference shape — keep saved week/day
-    return prefs.desktopView;
-  });
+  const [view, setView] = useState<"month" | CalendarViewMode>("month");
+  const [calendarScope, setCalendarScope] = useState<"all" | "mine">("all");
   const [mobileDay, setMobileDay] = useState(() => new Date());
   const [mobileMonthMode, setMobileMonthMode] = useState(true);
   const [mobileStaffId, setMobileStaffId] = useState<string>("");
@@ -273,7 +273,7 @@ export function CalendarPage({
   const rangeTo =
     view === "week" ? addDays(weekStart, 6) : startOfDayLocal(anchor);
   const remoteRange = calendarViewRangeUtc({
-    view,
+    view: view === "week" ? "week" : "day",
     dayYmd: formatYmd(anchor),
     weekStartYmd: formatYmd(weekStart),
   });
@@ -361,9 +361,11 @@ export function CalendarPage({
     [appointments, rangeFromYmd, rangeToYmd],
   );
 
-  function setViewPersisted(next: CalendarViewMode) {
+  function setViewPersisted(next: "month" | CalendarViewMode) {
     setView(next);
-    writeCalendarViewPrefs(organization.id, { desktopView: next });
+    if (next !== "month") {
+      writeCalendarViewPrefs(organization.id, { desktopView: next });
+    }
     setSelectedId(null);
   }
 
@@ -433,7 +435,7 @@ export function CalendarPage({
     !shouldResetCalendarSelection({
       selectedId,
       appointments: filteredAppointments,
-      view,
+      view: view === "week" ? "week" : "day",
       anchor,
       weekStart,
       useTaipeiTime: calendarRemoteReadPilot,
@@ -474,6 +476,173 @@ export function CalendarPage({
     ? (appointments.find((item) => item.id === cancelTarget.id) ?? cancelTarget)
     : null;
 
+  const myStaffId = membership?.userId ?? "";
+  const monthSource =
+    calendarRemoteReadPilot && monthRemoteState.status === "data"
+      ? monthRemoteState.value
+      : localAppointments;
+  const monthAppointments = applyRosterStaffDisplayNames(monthSource, staffRoster)
+    .filter((item) => item.status !== "CANCELLED" && item.status !== "NO_SHOW")
+    .filter((item) => staffFilter.length === 0 || staffFilter.includes(item.staffId))
+    .filter((item) => calendarScope === "all" || (myStaffId !== "" && item.staffId === myStaffId))
+    .sort((a, b) => a.startAt.localeCompare(b.startAt));
+  const conflictIds = new Set<string>();
+  for (let i = 0; i < monthAppointments.length; i += 1) {
+    for (let j = i + 1; j < monthAppointments.length; j += 1) {
+      const a = monthAppointments[i];
+      const b = monthAppointments[j];
+      if (a.staffId && a.staffId === b.staffId && a.startAt < b.endAt && b.startAt < a.endAt) {
+        conflictIds.add(a.id);
+        conflictIds.add(b.id);
+      }
+    }
+  }
+  const selectedDayRows = monthAppointments.filter(
+    (item) => calendarAppointmentYmd(item.startAt, calendarRemoteReadPilot) === formatYmd(mobileDay),
+  );
+  const monthCells = Array.from(
+    {
+      length:
+        Math.ceil(
+          (monthStart.getDay() +
+            new Date(mobileDay.getFullYear(), mobileDay.getMonth() + 1, 0).getDate()) /
+            7,
+        ) * 7,
+    },
+    (_, index) =>
+      new Date(mobileDay.getFullYear(), mobileDay.getMonth(), index - monthStart.getDay() + 1),
+  );
+  const scopeTabs = (
+    <div className="grid grid-cols-2 gap-1 rounded-full bg-[#f3e5d3] p-1" role="group" aria-label="行事曆範圍">
+      {([
+        ["all", "客人預約"],
+        ["mine", "我的行事曆"],
+      ] as const).map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={calendarScope === id}
+          onClick={() => {
+            setCalendarScope(id);
+            setSelectedId(null);
+          }}
+          className={cn(
+            "min-h-10 rounded-full px-3 text-sm font-bold transition-colors",
+            calendarScope === id ? "bg-[#b08968] text-white shadow-sm" : "text-[#8a6a4a]",
+          )}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  const monthCalendar = (
+    <section className="overflow-hidden rounded-[1.75rem] border border-[#e8dcc8] bg-[#faf3e7] shadow-sm">
+      <div className="flex items-center justify-between gap-2 px-3 py-3 sm:px-5">
+        <button type="button" aria-label="上個月" className="flex min-h-11 min-w-11 items-center justify-center rounded-full bg-white/70 text-[#8a6a4a]" onClick={() => goToDay(new Date(mobileDay.getFullYear(), mobileDay.getMonth() - 1, 1))}>
+          <ChevronLeft className="h-5 w-5" />
+        </button>
+        <div className="text-center">
+          <h2 className="text-2xl font-black tracking-wide text-[#8a6a4a] sm:text-3xl">
+            {mobileDay.getFullYear()} 年 {mobileDay.getMonth() + 1} 月
+          </h2>
+          <p className="text-xs font-medium text-[#a08b74]">點日期看當天客人</p>
+        </div>
+        <div className="flex items-center gap-1">
+          <button type="button" className="min-h-11 rounded-full bg-white/70 px-3 text-sm font-bold text-[#8a6a4a]" onClick={() => goToDay(new Date())}>今天</button>
+          <button type="button" aria-label="下個月" className="flex min-h-11 min-w-11 items-center justify-center rounded-full bg-white/70 text-[#8a6a4a]" onClick={() => goToDay(new Date(mobileDay.getFullYear(), mobileDay.getMonth() + 1, 1))}>
+            <ChevronRight className="h-5 w-5" />
+          </button>
+        </div>
+      </div>
+      <div className="grid grid-cols-7 px-2 text-center text-xs font-bold text-[#a08b74] sm:px-4">
+        {["日", "一", "二", "三", "四", "五", "六"].map((name) => (
+          <span key={name} className="py-2">週{name}</span>
+        ))}
+      </div>
+      <div className="grid grid-cols-7 gap-1 px-2 pb-3 sm:gap-1.5 sm:px-4 sm:pb-4">
+        {monthCells.map((date) => {
+          const inMonth = date.getMonth() === mobileDay.getMonth();
+          const dateKey = formatYmd(date);
+          const rows = monthAppointments.filter(
+            (item) => calendarAppointmentYmd(item.startAt, calendarRemoteReadPilot) === dateKey,
+          );
+          const hasWarning = rows.some((item) => conflictIds.has(item.id) || item.status === "DRAFT");
+          const isToday = dateKey === formatYmd(new Date());
+          const isSelected = dateKey === formatYmd(mobileDay);
+          return (
+            <button
+              key={dateKey}
+              type="button"
+              disabled={!inMonth}
+              onClick={() => goToDay(date)}
+              aria-label={`${dateKey}，${rows.length} 位客人${hasWarning ? "，有衝突或待確認" : ""}`}
+              className={cn(
+                "flex min-h-[92px] min-w-0 flex-col items-stretch rounded-2xl border p-1 text-left transition sm:min-h-[118px] sm:p-1.5",
+                inMonth ? "border-[#e8dcc8] bg-white/80" : "border-transparent bg-transparent opacity-35",
+                isSelected && "border-[#b08968] bg-[#f3e5d3] ring-2 ring-[#b08968]/30",
+              )}
+            >
+              <span className="flex items-center justify-between gap-0.5">
+                <span className={cn("flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-sm font-black text-[#8a6a4a]", isToday && "bg-[#c1122f] text-white ring-2 ring-[#c1122f]/25")}>
+                  {date.getDate()}
+                </span>
+                {hasWarning ? <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#c1122f]" aria-label="衝突或待確認" /> : null}
+              </span>
+              {rows.slice(0, 2).map((item) => (
+                <span key={item.id} className="mt-1 block truncate rounded-md bg-[#f3e5d3] px-1 py-0.5 text-[10px] font-semibold leading-4 text-[#8a6a4a] sm:text-[11px]">
+                  {calendarAppointmentHm(item.startAt, calendarRemoteReadPilot)} {item.customerName}
+                </span>
+              ))}
+              {rows.length > 0 ? (
+                <span className="mt-auto pt-1 text-center text-[10px] font-bold text-[#a08b74]">{rows.length} 位客人</span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+      {calendarRemoteReadPilot && monthRemoteState.status !== "data" ? (
+        <p className="px-4 pb-3 text-center text-xs text-[#a08b74]">正在同步月曆預約資料…</p>
+      ) : null}
+    </section>
+  );
+  const selectedDayPanel = (
+    <section className="rounded-[1.75rem] border border-[#e8dcc8] bg-white p-4 shadow-sm sm:p-5" aria-label="當天預約">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-lg font-black text-[#8a6a4a]">{formatDayTitle(mobileDay)}</h3>
+          <p className="text-xs font-medium text-[#a08b74]">{selectedDayRows.length} 位客人</p>
+        </div>
+        <button type="button" disabled={!createSurface.createEnabled} onClick={() => openCreate({ dateYmd: formatYmd(mobileDay), staffId: calendarScope === "mine" ? myStaffId || undefined : undefined })} className="min-h-11 rounded-full bg-[#b08968] px-4 text-sm font-bold text-white disabled:opacity-50">
+          ＋ 新增預約
+        </button>
+      </div>
+      {selectedDayRows.length === 0 ? (
+        <p className="py-8 text-center text-sm text-[#a08b74]">這天還沒有預約</p>
+      ) : (
+        <div className="mt-3 grid gap-2">
+          {selectedDayRows.map((item) => {
+            const warning = conflictIds.has(item.id) || item.status === "DRAFT";
+            return (
+              <button key={item.id} type="button" onClick={() => selectAppointment(item)} className="flex min-h-14 items-center gap-3 rounded-2xl bg-[#faf3e7] px-3 py-2.5 text-left">
+                <span className="shrink-0 rounded-xl bg-[#f3e5d3] px-2 py-1 text-sm font-black tabular-nums text-[#8a6a4a]">
+                  {calendarAppointmentHm(item.startAt, calendarRemoteReadPilot)}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-bold text-[#5b4636]">{item.customerName}</span>
+                  <span className="block truncate text-xs text-[#a08b74]">{item.serviceName} · {item.staffName} · {STATUS_LABEL[item.status]}</span>
+                  {warning ? <span className="mt-0.5 flex items-center gap-1 text-xs font-bold text-[#c1122f]"><AlertTriangle className="h-3.5 w-3.5" />{conflictIds.has(item.id) ? "時間衝突，請確認" : "待確認預約"}</span> : null}
+                </span>
+                <ChevronRight className="h-4 w-4 shrink-0 text-[#b08968]" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 min-[720px]:gap-5">
       <div
@@ -506,22 +675,24 @@ export function CalendarPage({
               className="h-8 min-h-8 min-w-8 shrink-0 rounded-full px-1.5"
               aria-label="上一段"
               onClick={() =>
-                goToDay(addDays(anchor, view === "week" ? -7 : -1))
+                goToDay(view === "month" ? new Date(anchor.getFullYear(), anchor.getMonth() - 1, 1) : addDays(anchor, view === "week" ? -7 : -1))
               }
             >
               <ChevronLeft className="h-4 w-4" />
             </Button>
             <p className="min-w-0 truncate px-1 text-center text-[13px] font-medium tabular-nums text-text sm:px-1.5">
-              {view === "week"
-                ? formatWeekTitle(weekStart)
-                : formatDayTitle(anchor)}
+              {view === "month"
+                ? `${anchor.getFullYear()} 年 ${anchor.getMonth() + 1} 月`
+                : view === "week"
+                  ? formatWeekTitle(weekStart)
+                  : formatDayTitle(anchor)}
             </p>
             <Button
               variant="ghost"
               className="h-8 min-h-8 min-w-8 shrink-0 rounded-full px-1.5"
               aria-label="下一段"
               onClick={() =>
-                goToDay(addDays(anchor, view === "week" ? 7 : 1))
+                goToDay(view === "month" ? new Date(anchor.getFullYear(), anchor.getMonth() + 1, 1) : addDays(anchor, view === "week" ? 7 : 1))
               }
             >
               <ChevronRight className="h-4 w-4" />
@@ -532,7 +703,7 @@ export function CalendarPage({
             role="group"
             aria-label="檢視模式"
           >
-            {(["day", "week"] as const).map((id) => (
+            {(["month", "day", "week"] as const).map((id) => (
               <button
                 key={id}
                 type="button"
@@ -545,7 +716,7 @@ export function CalendarPage({
                     : "border border-border bg-surface text-secondary-text hover:bg-primary-light/40",
                 )}
               >
-                {id === "day" ? "日" : "週"}
+                {id === "month" ? "月" : id === "day" ? "日" : "週"}
               </button>
             ))}
           </div>
@@ -637,42 +808,22 @@ export function CalendarPage({
 
       {/* Mobile */}
       <div className="space-y-3 min-[720px]:hidden">
-        <div className="flex items-center justify-between gap-1 border-b border-border bg-surface px-1 py-1">
-          <div className="flex items-center gap-2">
-            <button type="button" className="min-h-9 min-w-9 rounded-lg" aria-label="上個月" onClick={() => goToDay(new Date(mobileDay.getFullYear(), mobileDay.getMonth()-1, 1))}><ChevronLeft className="mx-auto h-5 w-5" /></button>
-            <span className="text-base font-semibold text-primary">{mobileDay.getFullYear()}.{String(mobileDay.getMonth()+1).padStart(2,"0")}</span>
-            <button type="button" className="min-h-11 min-w-11 rounded-xl border border-border" aria-label="下個月" onClick={() => goToDay(new Date(mobileDay.getFullYear(), mobileDay.getMonth()+1, 1))}><ChevronRight className="mx-auto h-5 w-5" /></button>
-          </div>
-          <button type="button" className="min-h-9 rounded-lg border border-border px-2 text-xs" onClick={() => { setMobileMonthMode(!mobileMonthMode); setSelectedId(null); }}>{mobileMonthMode ? "查看今天" : "返回月曆"}</button>
-        </div>
+        {scopeTabs}
         <div className="flex items-center justify-between gap-2 px-1 text-xs">
-          <span className="text-secondary-text">點日期查看當日預約</span>
-          <Link href="/staff/leave-management" className="rounded-lg border border-border px-2 py-1.5 font-medium text-primary">排休管理</Link>
+          <span className="text-[#a08b74]">點日期查看當日預約</span>
+          <div className="flex gap-2">
+            <button type="button" className="min-h-10 rounded-full border border-[#e8dcc8] bg-white px-3 font-bold text-[#8a6a4a]" onClick={() => { setMobileMonthMode(!mobileMonthMode); setSelectedId(null); }}>{mobileMonthMode ? "日檢視" : "返回月曆"}</button>
+            <Link href="/staff/leave-management" className="flex min-h-10 items-center rounded-full border border-[#e8dcc8] bg-white px-3 font-bold text-[#8a6a4a]">排休管理</Link>
+          </div>
         </div>
         {mobileMonthMode ? (
-          <div className="overflow-hidden rounded-2xl border border-border bg-surface">
-            <div className="grid grid-cols-7 border-b border-border">
-              {["日","一","二","三","四","五","六"].map((name) => <span key={name} className="py-2 text-center text-xs text-secondary-text">{name}</span>)}
-            </div>
-            <div className="grid grid-cols-7" style={{ gridTemplateRows: `repeat(${Math.ceil((monthStart.getDay() + new Date(mobileDay.getFullYear(), mobileDay.getMonth()+1,0).getDate())/7)}, minmax(max(112px, calc((100dvh - 230px) / ${Math.ceil((monthStart.getDay() + new Date(mobileDay.getFullYear(), mobileDay.getMonth()+1,0).getDate())/7)})), 1fr))` }}>
-              {Array.from({length: Math.ceil((monthStart.getDay() + new Date(mobileDay.getFullYear(), mobileDay.getMonth()+1,0).getDate())/7)*7},(_,index) => {
-                const date = new Date(mobileDay.getFullYear(),mobileDay.getMonth(),index-monthStart.getDay()+1);
-                const inMonth = date.getMonth()===mobileDay.getMonth();
-                const dateKey = formatYmd(date);
-                const rows = (calendarRemoteReadPilot && monthRemoteState.status==="data" ? monthRemoteState.value : localAppointments)
-                  .filter(item => calendarAppointmentYmd(item.startAt, calendarRemoteReadPilot)===dateKey && item.status!=="CANCELLED" && item.status!=="NO_SHOW")
-                  .filter(item => staffFilter.length===0 || staffFilter.includes(item.staffId));
-                return <button key={dateKey} type="button" disabled={!inMonth} onClick={() => { goToDay(date); setMobileMonthMode(false); }}
-                  className={cn("flex h-full min-h-[112px] min-w-0 flex-col items-stretch justify-start overflow-hidden border-b border-r border-border px-0.5 pb-1 pt-1 text-left",!inMonth&&"bg-background/50 opacity-40",dateKey===formatYmd(mobileDay)&&"bg-primary/10")}
-                  aria-label={`${dateKey}，${rows.length}筆預約`}>
-                  <span className="mb-1 block shrink-0 text-center text-sm font-semibold leading-5 text-text">{date.getDate()}</span>
-                  {rows.slice(0,2).map(item=><span key={item.id} className="mt-0.5 block w-full truncate rounded-sm bg-[#F5E4E7] px-0.5 text-[10px] leading-4 text-[#8E4359]">{item.customerName}</span>)}
-                  {rows.length>2?<span className="block text-center text-[10px] text-secondary-text">+${rows.length-2}筆</span>:null}
-                </button>;
-              })}
-            </div>
-            {calendarRemoteReadPilot && monthRemoteState.status!=="data" ? <p className="p-3 text-center text-xs text-secondary-text">正在同步月曆預約資料…</p>:null}
-          </div>
+          <>
+            {monthCalendar}
+            {selectedDayPanel}
+            <button type="button" aria-label="新增預約" disabled={!createSurface.createEnabled} onClick={() => openCreate({ dateYmd: formatYmd(mobileDay), staffId: calendarScope === "mine" ? myStaffId || undefined : undefined })} className="fixed bottom-24 right-5 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[#b08968] text-white shadow-lg disabled:opacity-50">
+              <Plus className="h-7 w-7" />
+            </button>
+          </>
         ) : null}
         {!mobileMonthMode ? (
           <>
@@ -757,6 +908,13 @@ export function CalendarPage({
         className="hidden min-h-0 min-[720px]:flex min-[720px]:flex-1 min-[720px]:gap-4"
       >
         <div data-calendar-grid className="min-h-0 min-w-0 flex-1">
+          {view === "month" ? (
+            <div className="grid gap-4">
+              <div className="max-w-md">{scopeTabs}</div>
+              {monthCalendar}
+              {selectedDayPanel}
+            </div>
+          ) : (
           <CalendarRemoteReadErrorBoundary>
             {view === "day" ? (
               <StaffDayGrid
@@ -786,6 +944,7 @@ export function CalendarPage({
               />
             )}
           </CalendarRemoteReadErrorBoundary>
+          )}
         </div>
         {showQuickView && selected ? (
           <AppointmentQuickView
