@@ -186,7 +186,7 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
         };
         throw new Error(messages[result?.error] ?? "儲存加班失敗，請稍後再試。");
       }
-      setNotice("已開放 "+overtimeDate+" "+overtimeStart+"–"+overtimeEnd+" 加班，這段時間可以預約。"+(result?.stickerSaved===false?" 貼紙欄位尚未啟用，先顯示預設鬧鐘，請管理員執行貼紙 SQL。":""));
+      setNotice("已開放 "+overtimeDate+" "+overtimeStart+"–"+overtimeEnd+" 加班，這段時間可以預約。"+(result?.stickerSaved===false?(" 貼紙沒有存下來（"+(result?.stickerError||"STICKER_UPDATE_FAILED")+"），先顯示預設鬧鐘，請把這個代碼告訴管理員。"):""));
       setRefresh(n=>n+1);
     } catch(e){ setError(e instanceof Error?e.message:"儲存加班失敗"); }
     finally{ setSubmitting(false); }
