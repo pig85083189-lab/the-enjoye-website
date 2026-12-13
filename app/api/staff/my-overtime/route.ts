@@ -363,14 +363,28 @@ export async function POST(request: Request) {
   }
   const sticker = normalizeOvertimeSticker(input.sticker);
   let stickerSaved = false;
+  let stickerError: string | null = null;
   if (typeof data === "string" && data) {
     const update = await admin!
       .from("booking_staff_overtime_slots")
       .update({ sticker })
       .eq("id", data)
-      .eq("staff_membership_id", member!.id);
-    stickerSaved = !update.error;
-    // Sticker column missing (SQL not run): overtime still saved, default sticker shows.
+      .eq("staff_membership_id", member!.id)
+      .select("id,sticker")
+      .maybeSingle();
+    stickerSaved = !update.error && update.data?.sticker === sticker;
+    if (!stickerSaved) {
+      const code = update.error?.code ?? "";
+      stickerError =
+        code === "42703" || code === "PGRST204"
+          ? "STICKER_COLUMN_MISSING"
+          : code === "23514"
+            ? "STICKER_VALUE_NOT_ALLOWED"
+            : code || "STICKER_UPDATE_FAILED";
+      console.error("[staff-overtime] sticker update failed", stickerError, sticker);
+    }
+  } else {
+    stickerError = "STICKER_UPDATE_FAILED";
   }
-  return NextResponse.json({ ok: true, saved: data, sticker, stickerSaved }, { headers });
+  return NextResponse.json({ ok: true, saved: data, sticker, stickerSaved, stickerError }, { headers });
 }

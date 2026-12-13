@@ -25,19 +25,30 @@ export interface OvertimeWindow {
 }
 
 export const OVERTIME_STICKERS = [
-  { id: "alarm-clock", label: "鬧鐘", src: "/stickers/overtime/overtime-1.svg" },
-  { id: "white-bear-work", label: "白熊工作", src: "/stickers/overtime/overtime-2.svg" },
-  { id: "capybara-rest", label: "水豚休息", src: "/stickers/overtime/overtime-3.svg" },
-  { id: "white-bear-lying", label: "白熊躺", src: "/stickers/overtime/overtime-4.svg" },
+  { id: "alarm", label: "鬧鐘", src: "/stickers/overtime/overtime-1.svg" },
+  { id: "bear-work", label: "白熊工作", src: "/stickers/overtime/overtime-2.svg" },
+  { id: "capybara", label: "水豚休息", src: "/stickers/overtime/overtime-3.svg" },
+  { id: "bear-lie", label: "白熊躺", src: "/stickers/overtime/overtime-4.svg" },
   { id: "overtime-green", label: "加班黃綠", src: "/stickers/overtime/overtime-5.svg" },
   { id: "overtime-cat", label: "加班貓咪", src: "/stickers/overtime/overtime-6.svg" },
   { id: "overtime-pink", label: "加班粉紅", src: "/stickers/overtime/overtime-7.svg" },
 ] as const;
 export type OvertimeStickerId = (typeof OVERTIME_STICKERS)[number]["id"];
-export const DEFAULT_OVERTIME_STICKER: OvertimeStickerId = "alarm-clock";
+export const DEFAULT_OVERTIME_STICKER: OvertimeStickerId = "alarm";
+const LEGACY_OVERTIME_STICKER_IDS: Record<string, OvertimeStickerId> = {
+  "alarm-clock": "alarm",
+  "white-bear-work": "bear-work",
+  "capybara-rest": "capybara",
+  "white-bear-lying": "bear-lie",
+  star: "alarm",
+};
 export function normalizeOvertimeSticker(value: unknown): OvertimeStickerId {
-  // Rows saved with the previous emoji sticker ids intentionally fall back
-  // to the alarm-clock image instead of breaking calendar rendering.
+  // Sticker ids must match the Booking check constraint values
+  // (alarm/bear-work/capybara/bear-lie/overtime-green/overtime-cat/overtime-pink).
+  // Older ids map to the same image instead of falling back to the alarm.
+  if (typeof value === "string" && value in LEGACY_OVERTIME_STICKER_IDS) {
+    return LEGACY_OVERTIME_STICKER_IDS[value];
+  }
   return OVERTIME_STICKERS.some((item) => item.id === value)
     ? (value as OvertimeStickerId)
     : DEFAULT_OVERTIME_STICKER;

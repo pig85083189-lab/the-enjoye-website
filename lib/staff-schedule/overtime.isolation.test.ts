@@ -11,9 +11,11 @@ import {
 describe("staff overtime open slots", () => {
   it("image sticker defaults to alarm clock and old emoji ids fall back", () => {
     expect(normalizeOvertimeSticker("overtime-cat")).toBe("overtime-cat");
-    expect(normalizeOvertimeSticker("moon")).toBe("alarm-clock");
-    expect(normalizeOvertimeSticker("unknown")).toBe("alarm-clock");
-    expect(normalizeOvertimeSticker(undefined)).toBe("alarm-clock");
+    expect(normalizeOvertimeSticker("white-bear-work")).toBe("bear-work");
+    expect(normalizeOvertimeSticker("bear-work")).toBe("bear-work");
+    expect(normalizeOvertimeSticker("moon")).toBe("alarm");
+    expect(normalizeOvertimeSticker("unknown")).toBe("alarm");
+    expect(normalizeOvertimeSticker(undefined)).toBe("alarm");
     expect(overtimeStickerImage("overtime-pink")).toMatchObject({
       label: "加班粉紅",
       src: "/stickers/overtime/overtime-7.svg",
