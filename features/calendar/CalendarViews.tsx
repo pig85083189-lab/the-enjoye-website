@@ -844,7 +844,7 @@ export function MobileStaffDayView({
   if (visibleStaffList.length === 0) {
     return (
       <Card padding="lg" className="w-full max-w-full min-w-0 text-center text-sm text-secondary-text">
-        目前篩選沒有美容師，請點「全部夥伴」清除篩選
+        目前篩選沒有美容師，請點上方漏斗清除篩選
       </Card>
     );
   }
