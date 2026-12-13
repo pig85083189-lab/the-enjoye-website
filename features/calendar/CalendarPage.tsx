@@ -547,7 +547,7 @@ export function CalendarPage({
     <div className="relative shrink-0">
       <button type="button" aria-label={calendarScope === "all" ? "客人預約，點此切換所有人行事曆" : "所有人行事曆，點此切換客人預約"} aria-expanded={scopeMenuOpen} title={calendarScope === "all" ? "客人預約" : "所有人行事曆"} onClick={() => setScopeMenuOpen((open) => !open)} className="relative flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[#e8dcc8] bg-white text-[#8a6a4a]">
         <Users className="h-5 w-5" />
-        <span className="absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#b08968] px-1 text-[10px] font-black text-white">{calendarScope === "all" ? "客" : "全"}</span>
+        <span className="absolute bottom-0 right-0 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#b08968] px-1 text-[10px] font-black text-white">{calendarScope === "all" ? "客" : "全"}</span>
       </button>
       {scopeMenuOpen ? (
         <>
@@ -572,13 +572,13 @@ export function CalendarPage({
         aria-expanded={partnerFilterOpen}
         onClick={() => setPartnerFilterOpen((open) => !open)}
         className={cn(
-          "relative flex min-h-11 min-w-11 items-center justify-center rounded-full border text-[#8a6a4a] transition-colors",
+          "relative flex h-11 min-h-11 w-11 min-w-11 shrink-0 items-center justify-center rounded-full border text-[#8a6a4a] transition-colors",
           partnerFilterActive ? "border-[#b08968] bg-[#b08968] text-white" : "border-[#e8dcc8] bg-white",
         )}
       >
         <Filter className="h-5 w-5" />
         {partnerFilterActive ? (
-          <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#c1122f] px-1 text-[11px] font-black text-white">
+          <span className="absolute right-0 top-0 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#c1122f] px-1 text-[11px] font-black text-white">
             {staffFilter.length}
           </span>
         ) : null}
@@ -643,12 +643,12 @@ export function CalendarPage({
     </div>
   );
   const iconBar = (
-    <div className="flex shrink-0 items-center gap-2" aria-label="行事曆工具">
+    <div className="flex max-w-full min-w-0 shrink flex-wrap items-center justify-end gap-2" aria-label="行事曆工具">
       {scopeTabs}
       {partnerFilter}
       <button type="button" aria-label={mobileMonthMode ? "切換日檢視" : "返回月曆"} title={mobileMonthMode ? "日檢視" : "月曆"} onClick={() => { setMobileMonthMode(!mobileMonthMode); setView(mobileMonthMode ? "day" : "month"); setSelectedId(null); setDayCardOpen(false); }} className="relative flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[#e8dcc8] bg-white text-[#8a6a4a] min-[720px]:hidden">
         <CalendarDays className="h-5 w-5" />
-        <span className="absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#b08968] px-1 text-[10px] font-black text-white">{mobileMonthMode ? "月" : "日"}</span>
+        <span className="absolute bottom-0 right-0 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#b08968] px-1 text-[10px] font-black text-white">{mobileMonthMode ? "月" : "日"}</span>
       </button>
       <Link href={canManageLeave ? "/staff/leave-management" : "/staff/my-leave"} aria-label={canManageLeave ? "排休管理" : "我的排休"} title={canManageLeave ? "排休管理" : "我的排休"} className="flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[#e8dcc8] bg-white text-[#8a6a4a]">
         <Palmtree className="h-5 w-5" />
@@ -954,9 +954,29 @@ export function CalendarPage({
 
       {/* Mobile */}
       <div className={cn("flex h-[calc(100dvh-10.5rem)] max-h-[calc(100dvh-10.5rem)] w-full max-w-full min-w-0 flex-col gap-2 overflow-x-clip [touch-action:pan-y] min-[720px]:hidden", mobileMonthMode ? "overflow-hidden" : "overflow-y-auto pb-24")}>
-        <div className="flex shrink-0 items-center justify-between gap-2">
-          <p className="min-w-0 truncate text-sm font-black text-[#8a6a4a]">{calendarScope === "all" ? "客人預約" : "所有人行事曆"}</p>
-          {iconBar}
+        <div className="flex w-full max-w-full min-w-0 shrink-0 items-center gap-2">
+          <div className="flex h-11 min-w-0 flex-1 items-center rounded-full border border-[#e8dcc8] bg-white p-1" role="group" aria-label="行事曆範圍">
+            {([["all", "客人預約"], ["mine", "所有人"]] as const).map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={calendarScope === id} aria-label={id === "all" ? "客人預約" : "所有人行事曆"} onClick={() => { setCalendarScope(id); setSelectedId(null); }} className={cn("flex h-9 min-w-0 flex-1 items-center justify-center truncate rounded-full px-2 text-sm font-black transition-colors", calendarScope === id ? "bg-[#b08968] text-white" : "text-[#8a6a4a]")}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {partnerFilter}
+        </div>
+        <div className="flex w-full max-w-full min-w-0 shrink-0 items-center gap-2" aria-label="行事曆工具">
+          <button type="button" aria-label={mobileMonthMode ? "切換日檢視" : "返回月曆"} onClick={() => { setMobileMonthMode(!mobileMonthMode); setView(mobileMonthMode ? "day" : "month"); setSelectedId(null); setDayCardOpen(false); }} className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full border border-[#e8dcc8] bg-white px-2 text-[13px] font-bold text-[#8a6a4a]">
+            <CalendarDays className="h-4 w-4 shrink-0" />
+            <span className="truncate">{mobileMonthMode ? "日檢視" : "月曆"}</span>
+          </button>
+          <Link href={canManageLeave ? "/staff/leave-management" : "/staff/my-leave"} aria-label={canManageLeave ? "排休管理" : "我的排休"} className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full border border-[#e8dcc8] bg-white px-2 text-[13px] font-bold text-[#8a6a4a]">
+            <Palmtree className="h-4 w-4 shrink-0" />
+            <span className="truncate">{canManageLeave ? "排休管理" : "我的排休"}</span>
+          </Link>
+          <button type="button" aria-label="新增預約" disabled={!createSurface.createEnabled} onClick={() => openCreate({ dateYmd: formatYmd(mobileDay), staffId: calendarScope === "mine" ? myStaffId || undefined : undefined })} className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full bg-[#b08968] px-2 text-[13px] font-bold text-white shadow-sm disabled:opacity-50">
+            <Plus className="h-4 w-4 shrink-0" />
+            <span className="truncate">新增預約</span>
+          </button>
         </div>
         {mobileMonthMode ? (
           <div className="flex min-h-0 flex-1 flex-col">{monthCalendar}</div>
@@ -1046,7 +1066,7 @@ export function CalendarPage({
         <div data-calendar-grid className="min-h-0 min-w-0 flex-1">
           {view === "month" ? (
             <div className="flex h-full min-h-[calc(100dvh-13rem)] w-full max-w-full min-w-0 flex-col gap-3">
-              <div className="flex items-center justify-between gap-2"><p className="text-sm font-black text-[#8a6a4a]">{calendarScope === "all" ? "客人預約" : "所有人行事曆"}</p>{iconBar}</div>
+              <div className="flex w-full max-w-full min-w-0 flex-wrap items-center justify-between gap-2"><p className="min-w-0 flex-1 truncate text-sm font-black text-[#8a6a4a]">{calendarScope === "all" ? "客人預約" : "所有人行事曆"}</p>{iconBar}</div>
               {monthCalendar}
             </div>
           ) : (
