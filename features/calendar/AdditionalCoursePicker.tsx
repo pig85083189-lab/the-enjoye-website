@@ -33,19 +33,19 @@ export function AdditionalCoursePicker({ courses, selected, onToggle, disabled =
   const atLimit = selected.length >= 11;
 
   return (
-    <fieldset className="space-y-2">
-      <legend className="mb-2 text-sm font-medium text-text">其他主課程</legend>
+    <fieldset className="w-full max-w-full min-w-0 space-y-3 overflow-x-clip">
+      <legend className="mb-3 text-[15px] font-semibold leading-snug text-[#6b5540]">其他主課程</legend>
       {selected.map(id => {
         const course = courses.find(item => item.id === id);
         if (!course) return null;
         return (
-          <div key={id} className="flex min-w-0 items-center gap-2 rounded-2xl border border-border bg-[#FAF7F4] py-1 pl-3 pr-1">
-            <div className="min-w-0 flex-1 py-1">
-              <p className="break-words font-medium text-text">{course.name}</p>
-              <p className="text-xs text-secondary-text">{course.durationMinutes} 分鐘 · {course.priceMinor === undefined ? "價格未設定" : formatTwd(course.priceMinor)}</p>
+          <div key={id} className="box-border flex min-h-[68px] w-full max-w-full min-w-0 items-center gap-3 rounded-3xl border-2 border-[#d8c3a5] bg-[#fffaf2] px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="break-words text-[15px] font-medium leading-snug text-[#5b4636]">{course.name}</p>
+              <p className="mt-1 break-words text-[13px] leading-snug text-secondary-text">{course.durationMinutes} 分鐘 · {course.priceMinor === undefined ? "價格未設定" : formatTwd(course.priceMinor)}</p>
             </div>
             <button type="button" aria-label={`移除 ${course.name}`} disabled={disabled} onClick={() => onToggle(id)}
-              className="grid size-11 shrink-0 place-items-center rounded-xl text-secondary-text hover:bg-primary-light/50 disabled:opacity-50">
+              className="grid size-12 shrink-0 place-items-center rounded-2xl border-2 border-[#d8c3a5] bg-white text-[#8a6a4a] disabled:opacity-50">
               <X size={17} aria-hidden />
             </button>
           </div>
@@ -54,40 +54,40 @@ export function AdditionalCoursePicker({ courses, selected, onToggle, disabled =
       {!disabled && (
         <button type="button" aria-expanded={open} aria-controls={pickerId} disabled={atLimit && !open}
           onClick={() => { setOpen(!open); setCategory(""); setQuery(""); }}
-          className="flex min-h-11 w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-primary/50 px-3 font-medium text-primary hover:bg-primary-light/40 disabled:opacity-50">
+          className="box-border flex min-h-14 w-full max-w-full min-w-0 items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#b08968] bg-[#fffaf2] px-4 text-base font-semibold text-[#8a6a4a] disabled:opacity-50">
           {open ? <ChevronUp size={16} aria-hidden /> : <Plus size={16} aria-hidden />}
           {open ? "收合課程選擇器" : "新增其他主課程"}
         </button>
       )}
       {open && !disabled && (
-        <div id={pickerId} className="space-y-2 rounded-2xl border border-border bg-surface p-2">
-          <div className="grid gap-2 sm:grid-cols-2">
+        <div id={pickerId} className="box-border w-full max-w-full min-w-0 space-y-3 overflow-x-clip rounded-3xl border-2 border-[#d8c3a5] bg-[#fffaf2] p-3">
+          <div className="grid w-full max-w-full min-w-0 gap-3 sm:grid-cols-2">
             <select aria-label="課程分類" value={category} onChange={event => setCategory(event.target.value)}
-              className="min-h-11 w-full min-w-0 rounded-xl border border-border bg-surface px-2">
+              className="box-border h-14 min-h-14 w-full max-w-full min-w-0 rounded-2xl border-2 border-[#d8c3a5] bg-white px-4 text-base leading-normal text-[#5b4636] outline-none focus:border-[#b08968] focus:ring-4 focus:ring-[#b08968]/15">
               <option value="">所有分類</option>
               {categories.map(name => <option key={name}>{name}</option>)}
             </select>
-            <div className="relative min-w-0">
-              <Search size={16} aria-hidden className="pointer-events-none absolute left-3 top-3.5 text-secondary-text" />
+            <div className="relative w-full max-w-full min-w-0">
+              <Search size={16} aria-hidden className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-secondary-text" />
               <input type="search" aria-label="搜尋課程名稱" placeholder="搜尋課程名稱" value={query} onChange={event => setQuery(event.target.value)}
-                className="min-h-11 w-full rounded-xl border border-border bg-surface pl-9 pr-2" />
+                className="box-border h-14 min-h-14 w-full max-w-full min-w-0 rounded-2xl border-2 border-[#d8c3a5] bg-white pl-11 pr-4 text-base leading-normal text-[#5b4636] outline-none focus:border-[#b08968] focus:ring-4 focus:ring-[#b08968]/15" />
             </div>
           </div>
-          <ul className="max-h-52 space-y-1 overflow-y-auto">
+          <ul className="max-h-64 w-full max-w-full min-w-0 space-y-2 overflow-x-clip overflow-y-auto overscroll-contain [touch-action:pan-y]">
             {results.map(course => (
               <li key={course.id}>
                 <button type="button" disabled={atLimit} onClick={() => onToggle(course.id)}
-                  aria-label={`新增 ${course.name}`} className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-2 py-1 text-left hover:bg-primary-light/40 disabled:opacity-50">
+                  aria-label={`新增 ${course.name}`} className="box-border flex min-h-[60px] w-full max-w-full min-w-0 items-center justify-between gap-3 rounded-2xl border-2 border-[#e8dcc8] bg-white px-4 py-3 text-left disabled:opacity-50">
                   <span className="min-w-0 break-words">
-                    <span className="block font-medium">{course.name}</span>
-                    <span className="block text-xs text-secondary-text">{course.durationMinutes} 分鐘 · {course.priceMinor === undefined ? "價格未設定" : formatTwd(course.priceMinor)}</span>
+                    <span className="block break-words text-[15px] font-medium leading-snug text-[#5b4636]">{course.name}</span>
+                    <span className="mt-1 block break-words text-[13px] leading-snug text-secondary-text">{course.durationMinutes} 分鐘 · {course.priceMinor === undefined ? "價格未設定" : formatTwd(course.priceMinor)}</span>
                   </span>
                   <Plus size={17} aria-hidden className="shrink-0 text-primary" />
                 </button>
               </li>
             ))}
           </ul>
-          {!results.length && <p className="px-2 py-1 text-xs text-secondary-text">沒有符合條件的課程</p>}
+          {!results.length && <p className="break-words px-2 py-2 text-[13px] leading-relaxed text-secondary-text">沒有符合條件的課程</p>}
         </div>
       )}
     </fieldset>
