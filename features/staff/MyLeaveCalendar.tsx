@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { OVERTIME_STICKERS, overtimeStickerEmoji, type OvertimeStickerId } from "@/lib/staff-schedule/overtime";
 
 export function MyLeaveCalendar({ locationId }: { locationId: string }) {
   const today = new Date();
@@ -21,7 +22,8 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
   const [overtimeDate,setOvertimeDate]=useState("");
   const [overtimeStart,setOvertimeStart]=useState("18:00");
   const [overtimeEnd,setOvertimeEnd]=useState("20:00");
-  const [overtimeRows,setOvertimeRows]=useState<Array<{id:string;date:string;start:string;end:string}>>([]);
+  const [overtimeRows,setOvertimeRows]=useState<Array<{id:string;date:string;start:string;end:string;sticker?:OvertimeStickerId}>>([]);
+  const [overtimeSticker,setOvertimeSticker]=useState<OvertimeStickerId>("star");
   const [overtimeReady,setOvertimeReady]=useState<boolean|null>(null);
   const [overtimeHint,setOvertimeHint]=useState("");
   const [breakDate, setBreakDate] = useState("");
@@ -170,7 +172,7 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
     setSubmitting(true); setError(""); setNotice("");
     try {
       const response = await fetch("/api/staff/my-overtime",{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({locationId,action:"create",date:overtimeDate,start:overtimeStart,end:overtimeEnd})});
+        body:JSON.stringify({locationId,action:"create",date:overtimeDate,start:overtimeStart,end:overtimeEnd,sticker:overtimeSticker})});
       const result = await response.json().catch(()=>null);
       if (!response.ok) {
         const messages: Record<string,string> = {
@@ -184,7 +186,7 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
         };
         throw new Error(messages[result?.error] ?? "儲存加班失敗，請稍後再試。");
       }
-      setNotice("已開放 "+overtimeDate+" "+overtimeStart+"–"+overtimeEnd+" 加班，這段時間可以預約。");
+      setNotice("已開放 "+overtimeDate+" "+overtimeStart+"–"+overtimeEnd+" 加班，這段時間可以預約。"+(result?.stickerSaved===false?" 貼紙欄位尚未啟用，先顯示預設星星，請管理員執行貼紙 SQL。":""));
       setRefresh(n=>n+1);
     } catch(e){ setError(e instanceof Error?e.message:"儲存加班失敗"); }
     finally{ setSubmitting(false); }
@@ -284,7 +286,7 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
               background: (picked||activeDate===date) ? "#f5e5e9" : request?.status === "rejected" ? "#fff0e8" : already ? "#e8f1e8" : "transparent",
               opacity: valid ? 1 : 0.4, fontWeight: (picked||activeDate===date) ? 700 : 400 }}>
             {Number(date.slice(-2))}{request && <span style={{display:"block",fontSize:10}}>{request.status==="rejected"?"退回":request.status==="approved"?"已排休":request.status==="pending"?"舊制待審":"取消"}</span>}
-            {(overtimeByDate.get(date) ?? []).map(row=><span key={row.id} style={{display:"block",fontSize:10,color:"#8a6a4a",fontWeight:700}}>加班 {row.start}–{row.end}</span>)}
+            {(overtimeByDate.get(date) ?? []).slice(0,1).map(row=><span key={row.id} style={{display:"block",fontSize:16,lineHeight:1.1}} aria-label={"加班貼紙"}>{overtimeStickerEmoji(row.sticker)}</span>)}{(overtimeByDate.get(date) ?? []).map(row=><span key={row.id+"-t"} style={{display:"block",fontSize:10,color:"#fff",background:"#a63d40",borderRadius:3,padding:"1px 2px",fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.start}–{row.end} 加班</span>)}
           </button>;
         })}
       </div>
@@ -356,11 +358,15 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
           <label style={{flex:1}}>加班開始<input type="time" value={overtimeStart} disabled={submitting||overtimeReady!==true||!overtimeDate} onChange={e=>setOvertimeStart(e.target.value)} style={{display:"block",width:"100%",padding:10,border:"1px solid #ddd",borderRadius:8,minHeight:44}} /></label>
           <label style={{flex:1}}>加班結束<input type="time" value={overtimeEnd} disabled={submitting||overtimeReady!==true||!overtimeDate} onChange={e=>setOvertimeEnd(e.target.value)} style={{display:"block",width:"100%",padding:10,border:"1px solid #ddd",borderRadius:8,minHeight:44}} /></label>
         </div>
+        <div style={{marginTop:14}}><span style={{fontSize:13,fontWeight:700,color:"#8a6a4a"}}>加班貼紙</span>
+        <div style={{display:"flex",flexWrap:"wrap",gap:8,marginTop:8}} role="group" aria-label="選擇加班貼紙">
+          {OVERTIME_STICKERS.map(item=><button key={item.id} type="button" aria-pressed={overtimeSticker===item.id} aria-label={item.label} title={item.label} disabled={submitting||overtimeReady!==true} onClick={()=>setOvertimeSticker(item.id)} style={{minWidth:48,minHeight:48,fontSize:24,borderRadius:12,border:overtimeSticker===item.id?"2px solid #b08968":"1px solid #e8dcc8",background:overtimeSticker===item.id?"#f3e5d3":"#faf3e7"}}>{item.emoji}</button>)}
+        </div></div>
         <button type="button" disabled={submitting||overtimeReady!==true||!overtimeDate} onClick={saveOvertime} style={{width:"100%",padding:14,marginTop:14,background:"#9b6575",color:"white",borderRadius:10,opacity:submitting||overtimeReady!==true||!overtimeDate?.5:1}}>{submitting?"儲存中…":"開放這段加班時間"}</button>
         <h3 style={{fontSize:15,marginTop:20,marginBottom:8}}>本月已開放加班（{overtimeRows.length} 段）</h3>
         {overtimeReady===true && overtimeRows.length===0 && <p style={{fontSize:13,color:"#756d70"}}>本月還沒有開放加班。</p>}
         {overtimeRows.map(row=><div key={row.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginTop:10}}>
-          <span>{row.date}　加班 {row.start}–{row.end}</span>
+          <span><span style={{fontSize:20}}>{overtimeStickerEmoji(row.sticker)}</span> {row.date}　加班 {row.start}–{row.end}</span>
           <button type="button" disabled={submitting} onClick={()=>cancelOvertime(row)} style={{minHeight:44}}>取消加班</button>
         </div>)}
       </div>

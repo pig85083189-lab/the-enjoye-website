@@ -109,7 +109,7 @@ import {
   listBookableStaff,
   subscribeStaffSchedule,
 } from "@/lib/staff-schedule/store";
-import { isWithinOvertime } from "@/lib/staff-schedule/overtime";
+import { isWithinOvertime, overtimeStickerEmoji, type OvertimeStickerId } from "@/lib/staff-schedule/overtime";
 import {
   writeCalendarViewPrefs,
   type CalendarViewMode,
@@ -481,7 +481,7 @@ export function CalendarPage({
   const canManageLeave = ["OWNER", "MANAGER", "ADMIN"].includes(membership?.role ?? "");
   // 加班開放標記：讀本月已開放的加班窗（主管看全店、員工看自己）。
   // SQL 未執行時 API 回 OVERTIME_NOT_READY，這裡不顯示標記、不假裝已開放。
-  const [monthOvertime, setMonthOvertime] = useState<Array<{ id: string; date: string; start: string; end: string; staffId: string; staffDisplayName: string }>>([]);
+  const [monthOvertime, setMonthOvertime] = useState<Array<{ id: string; date: string; start: string; end: string; staffId: string; staffDisplayName: string; sticker?: OvertimeStickerId }>>([]);
   const overtimeMonthKey = `${mobileDay.getFullYear()}-${String(mobileDay.getMonth() + 1).padStart(2, "0")}`;
   useEffect(() => {
     if (!locationId) return;
@@ -624,8 +624,11 @@ export function CalendarPage({
                 </span>
               ))}
               {overtimeRows.slice(0, 1).map((row) => (
-                <span key={row.id} className="mt-1 block max-w-full truncate rounded-sm bg-[#b08968] px-1 py-0.5 text-[10px] font-bold leading-4 text-white sm:text-[11px]">
-                  加班 {row.start}–{row.end}
+                <span key={row.id} className="mt-0.5 block min-w-0">
+                  <span className="block text-center text-[22px] leading-6 sm:text-[28px] sm:leading-8" aria-hidden="true">{overtimeStickerEmoji(row.sticker)}</span>
+                  <span className="block max-w-full truncate rounded-[3px] bg-[#a63d40] px-1 py-0.5 text-center text-[10px] font-bold leading-4 text-white sm:text-[11px]">
+                    {row.start}–{row.end} 加班
+                  </span>
                 </span>
               ))}
               {rows.length > 0 ? (
@@ -653,7 +656,7 @@ export function CalendarPage({
       </div>
       {(overtimeByDate.get(formatYmd(mobileDay)) ?? []).map((row) => (
         <p key={row.id} className="mt-2 rounded-xl bg-[#faf3e7] px-3 py-2 text-sm font-bold text-[#8a6a4a]">
-          加班開放 {row.start}–{row.end}{row.staffDisplayName ? ` · ${row.staffDisplayName}` : ""}（這段時間可以預約）
+          <span className="mr-1 text-xl" aria-hidden="true">{overtimeStickerEmoji(row.sticker)}</span>加班開放 {row.start}–{row.end}{row.staffDisplayName ? ` · ${row.staffDisplayName}` : ""}（這段時間可以預約）
         </p>
       ))}
       <p className="mt-2 text-sm">
