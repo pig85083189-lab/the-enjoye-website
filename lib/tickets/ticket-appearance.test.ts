@@ -5,6 +5,7 @@ import {
   mergeAppearance,
   normalizeAppearance,
   validateAppearance,
+  wheelLabelLayout,
 } from "./ticket-appearance";
 
 describe("activity appearance", () => {
@@ -199,5 +200,33 @@ describe("activity appearance", () => {
     expect(validateAppearance({ ...base, coverUrl: "http://example.com/a.png" })).toContain("https");
     expect(validateAppearance({ ...base, coverUrl: "https://example.com/a.png" })).toBeNull();
     expect(validateAppearance({ ...base, coverPath: "../secret.png" })).toContain("路徑");
+  });
+});
+
+describe("wheel label layout (preview matches member site)", () => {
+  it("centers each label on its segment centerline at one radius", () => {
+    const four = [0, 1, 2, 3].map((i) => wheelLabelLayout("精油 8 折券", i, 4));
+    expect(four.map((l) => l.angleDeg)).toEqual([45, 135, 225, 315]);
+    const eight = Array.from({ length: 8 }, (_, i) =>
+      wheelLabelLayout("精油 8 折券", i, 8),
+    );
+    expect(eight.map((l) => l.angleDeg)).toEqual([
+      22.5, 67.5, 112.5, 157.5, 202.5, 247.5, 292.5, 337.5,
+    ]);
+    expect(new Set([...four, ...eight].map((l) => l.radiusRatio)).size).toBe(1);
+    expect(eight[0].widthRatio).toBeLessThan(four[0].widthRatio);
+  });
+
+  it("keeps short names at base size and wraps/shrinks long names", () => {
+    const short = wheelLabelLayout("精油 8 折券", 0, 4);
+    expect(short.fontSizeRatio).toBe(0.046);
+    expect(short.lines).toEqual(["精油 8 折券"]);
+    expect(wheelLabelLayout("精油 8 折券", 0, 8).lines).toEqual(["精油", "8 折券"]);
+    expect(wheelLabelLayout("課程 1,440 元", 0, 8).lines).toEqual(["課程", "1,440 元"]);
+    const long = wheelLabelLayout("儲值金加碼贈送課程體驗券", 0, 8);
+    expect(long.lines).toHaveLength(2);
+    expect(long.fontSizeRatio).toBeLessThan(0.046);
+    expect(long.lines.join("")).toBe("儲值金加碼贈送課程體驗券");
+    expect(wheelLabelLayout("超級無敵長的獎品名稱測試文字券", 0, 8).lines).toHaveLength(3);
   });
 });

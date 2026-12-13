@@ -11,6 +11,7 @@ import {
   defaultAppearance,
   isKnownDefaultButton,
   normalizeAppearance,
+  wheelLabelLayout,
   type ActivityAppearance,
 } from "@/lib/tickets/ticket-appearance";
 import {
@@ -1182,7 +1183,6 @@ function ForestWheelPreview({
     const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
     return `rgba(${r}, ${g}, ${b}, 0.55)`;
   };
-  const leaves = ["🌿", "🍃", "🌸", "🌼", "🍀", "🌷", "🍃", "🌿"];
   return (
     <div className="relative mx-auto w-fit px-2 pt-5" aria-label="森林轉盤預覽">
       <div className="relative h-64 w-64 max-w-full">
@@ -1240,28 +1240,33 @@ function ForestWheelPreview({
             backgroundPosition: "center",
           }}
         >
-          {prizeNames.map((name, index) => (
-            <span
-              key={`${name}-${index}`}
-              className="absolute left-1/2 top-1/2 grid w-20 -translate-x-1/2 justify-items-center text-center text-xs font-bold leading-tight text-stone-700"
-              style={{
-                marginLeft: -40,
-                transform: `rotate(${index * segment + segment / 2}deg) translateY(-96px)`,
-              }}
-            >
-              <span aria-hidden="true">{leaves[index % leaves.length]}</span>
+          {prizeNames.map((name, index) => {
+            // 與會員站同一套 wheelLabelLayout：文字中心落在格中心線上、
+            // 距圓心每格相同（預覽轉盤 256px，比例同會員站），
+            // 長名均衡換行／縮字級，白暈確保背景圖上可讀。
+            const layout = wheelLabelLayout(name, index, prizeNames.length);
+            return (
               <span
-                className={backgroundSrc ? "rounded-full bg-white/60 px-1.5 py-0.5" : undefined}
-                style={
-                  backgroundSrc
-                    ? { textShadow: "0 1px 2px rgba(255,255,255,.9)" }
-                    : undefined
-                }
+                key={`${name}-${index}`}
+                className="absolute left-1/2 top-1/2 text-center font-extrabold text-stone-800"
+                style={{
+                  width: 256 * layout.widthRatio,
+                  fontSize: 256 * layout.fontSizeRatio,
+                  letterSpacing: ".02em",
+                  lineHeight: 1.3,
+                  textShadow:
+                    "0 1px 0 rgba(255,255,255,.9), 0 -1px 0 rgba(255,255,255,.9), 1px 0 0 rgba(255,255,255,.9), -1px 0 0 rgba(255,255,255,.9), 0 0 6px rgba(255,255,255,.85)",
+                  transform: `translate(-50%, -50%) rotate(${layout.angleDeg}deg) translateY(${-256 * layout.radiusRatio}px)`,
+                }}
               >
-                {name}
+                {layout.lines.map((line, lineIndex) => (
+                  <span key={lineIndex} className="block whitespace-nowrap">
+                    {line}
+                  </span>
+                ))}
               </span>
-            </span>
-          ))}
+            );
+          })}
         </div>
         <div
           className="absolute left-1/2 top-1/2 z-10 grid h-20 w-20 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-4 border-[#d4af37] text-lg font-black text-[#7c2d12]"
