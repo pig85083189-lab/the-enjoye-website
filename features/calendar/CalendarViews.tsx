@@ -76,7 +76,7 @@ import {
   staffGridTemplate,
 } from "./grid-shared";
 
-function TimeAxis() {
+function TimeAxis({ widthPx = TIME_COL_PX }: { widthPx?: number } = {}) {
   const labels = Array.from({ length: TOTAL_SLOTS + 1 }, (_, i) => {
     const minutes = DAY_MINUTES_START + i * CALENDAR_SLOT_MINUTES;
     const h = Math.floor(minutes / 60);
@@ -89,8 +89,8 @@ function TimeAxis() {
   });
   return (
     <div
-      className="relative shrink-0"
-      style={{ width: TIME_COL_PX, height: GRID_HEIGHT }}
+      className="relative min-w-0 shrink-0 overflow-hidden"
+      style={{ width: widthPx, height: GRID_HEIGHT }}
       aria-hidden
     >
       {labels.map(({ i, label, hour }) =>
@@ -98,7 +98,7 @@ function TimeAxis() {
           <div
             key={label + i}
             className={cn(
-              "absolute right-2 text-[11px] font-medium tabular-nums text-secondary-text sm:text-xs",
+              "absolute right-1.5 max-w-full truncate text-[11px] font-medium tabular-nums text-secondary-text sm:right-2 sm:text-xs",
               i === 0 ? "translate-y-0" : "-translate-y-1/2",
             )}
             style={{ top: i * CALENDAR_SLOT_PX }}
@@ -237,7 +237,7 @@ export function AppointmentBlock({
       aria-label={tooltip}
       title={tooltip}
       className={cn(
-        "absolute z-10 cursor-pointer overflow-hidden text-left pointer-events-auto",
+        "absolute z-10 box-border max-w-full cursor-pointer overflow-hidden text-left pointer-events-auto",
         APPOINTMENT_INSET_CLASS,
         APPOINTMENT_RADIUS_CLASS,
         fillClass,
@@ -248,7 +248,7 @@ export function AppointmentBlock({
         className={cn("absolute inset-y-0 left-0 w-[3px]", accentClass)}
         aria-hidden
       />
-      <div className="flex h-full min-w-0 flex-col gap-px py-1 pl-2.5 pr-1.5">
+      <div className="flex h-full w-full max-w-full min-w-0 flex-col gap-px overflow-hidden py-1 pl-2.5 pr-1.5">
         {showTimeRange ? (
           <p className="flex shrink-0 items-center gap-1 text-[11px] font-medium leading-tight tabular-nums text-text/80">
             <span className="truncate">
@@ -267,11 +267,11 @@ export function AppointmentBlock({
             {startHm}
           </p>
         )}
-        <p className="truncate text-[12px] font-semibold leading-tight text-text">
+        <p className="line-clamp-2 min-w-0 break-words text-[12px] font-semibold leading-tight text-text [overflow-wrap:anywhere]">
           {item.customerName}
         </p>
         {showService ? (
-          <p className="truncate text-[11px] leading-tight text-secondary-text">
+          <p className="line-clamp-2 min-w-0 break-words text-[11px] leading-tight text-secondary-text [overflow-wrap:anywhere]">
             {item.serviceName}
           </p>
         ) : null}
@@ -366,7 +366,7 @@ function StaffColumn({
 
   return (
     <div
-      className="relative min-w-0 border-l border-[#D8CBC6]"
+      className="relative w-full max-w-full min-w-0 overflow-hidden border-l border-[#D8CBC6]"
       style={{ height: GRID_HEIGHT }}
       role="gridcell"
       aria-label={`${staff.displayName} 時段`}
@@ -587,7 +587,7 @@ export function StaffDayGrid({
   return (
     <div
       className={cn(
-        "flex h-full min-h-0 w-full flex-col overflow-hidden border border-border/80 bg-surface",
+        "flex h-full min-h-0 w-full max-w-full min-w-0 flex-col overflow-hidden border border-border/80 bg-surface",
         WORKSPACE_RADIUS_CLASS,
       )}
     >
@@ -628,7 +628,7 @@ export function StaffDayGrid({
                   >
                     {s.displayName.slice(0, 1)}
                   </div>
-                  <p className="mt-1.5 truncate text-[13px] font-semibold leading-tight text-text">
+                  <p className="mt-1.5 w-full max-w-full truncate text-[13px] font-semibold leading-tight text-text">
                     {s.displayName}
                   </p>
                   {meta ? (
@@ -739,7 +739,7 @@ export function WeekGrid({
   return (
     <div
       className={cn(
-        "flex h-full min-h-0 w-full flex-col overflow-hidden border border-border/80 bg-surface",
+        "flex h-full min-h-0 w-full max-w-full min-w-0 flex-col overflow-hidden border border-border/80 bg-surface",
         WORKSPACE_RADIUS_CLASS,
       )}
     >
@@ -815,12 +815,13 @@ export function WeekGrid({
   );
 }
 
-/** Mobile: single-staff day timeline */
+/** Mobile day timeline: one stacked section per partner in the funnel filter. */
 export function MobileStaffDayView({
   day,
   organizationId,
   locationId,
-  staff,
+  staffList,
+  staff: legacyStaff,
   appointments,
   onSelect,
   onEmptySlot,
@@ -830,97 +831,117 @@ export function MobileStaffDayView({
   day: Date;
   organizationId: string;
   locationId: string;
-  staff: StaffMembership | null;
+  staffList?: StaffMembership[];
+  /** @deprecated single-staff callers; prefer staffList (funnel selection). */
+  staff?: StaffMembership | null;
   appointments: ScheduleAppointment[];
   onSelect: (item: ScheduleAppointment) => void;
   onEmptySlot: (staffId: string, hm: string) => void;
   onBlockedSlot: (message: string) => void;
   useTaipeiTime?: boolean;
 }) {
-  if (!staff) {
+  const visibleStaffList = staffList ?? (legacyStaff ? [legacyStaff] : []);
+  if (visibleStaffList.length === 0) {
     return (
-      <Card padding="lg" className="text-center text-sm text-secondary-text">
-        此分店目前沒有可排班美容師
+      <Card padding="lg" className="w-full max-w-full min-w-0 text-center text-sm text-secondary-text">
+        目前篩選沒有美容師，請點「全部夥伴」清除篩選
       </Card>
     );
   }
 
   const dayStart = startOfDay(day);
   const dayEnd = addDays(dayStart, 1);
-  const hours = getWorkingHoursForDay(
-    organizationId,
-    locationId,
-    staff.userId,
-    dayOfWeekLocal(day),
-  );
-  const breaks = listBreaks(organizationId, {
-    locationId,
-    staffId: staff.userId,
-    from: dayStart,
-    to: dayEnd,
-  });
-  const offs = listTimeOff(organizationId, {
-    locationId,
-    staffId: staff.userId,
-    from: dayStart,
-    to: dayEnd,
-  }).filter((t) => t.status === "APPROVED");
-  const schedule = resolveStaffDayScheduleStatus({
-    organizationId,
-    locationId,
-    staffId: staff.userId,
-    day,
-  });
-  const columnAppts = appointments.filter(
-    (a) =>
-      occupiesCalendarSlot(a.status) &&
-      a.staffId === staff.userId &&
-      calendarAppointmentYmd(a.startAt, useTaipeiTime) === formatYmd(day),
-  );
-  const meta = formatStaffDayHeaderMeta(schedule, columnAppts.length);
 
   return (
-    <div className="overflow-hidden rounded-3xl border border-border/80 bg-surface shadow-[0_1px_3px_rgba(48,43,43,0.04)]">
-      <div className="flex items-center gap-3 border-b border-border/70 px-4 py-3.5">
-        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/12 text-sm font-semibold text-primary">
-          {staff.displayName.slice(0, 1)}
-        </div>
-        <div className="min-w-0">
-          <p className="text-sm font-semibold text-text">{staff.displayName}</p>
-          <p
-            className={cn(
-              "text-xs text-secondary-text",
-              schedule.kind === "not_scheduled" &&
-                columnAppts.length > 0 &&
-                "text-amber-800/80",
-            )}
+    <div className="flex w-full max-w-full min-w-0 shrink-0 flex-col gap-3">
+      {visibleStaffList.map((staff) => {
+        const hours = getWorkingHoursForDay(
+          organizationId,
+          locationId,
+          staff.userId,
+          dayOfWeekLocal(day),
+        );
+        const breaks = listBreaks(organizationId, {
+          locationId,
+          staffId: staff.userId,
+          from: dayStart,
+          to: dayEnd,
+        });
+        const offs = listTimeOff(organizationId, {
+          locationId,
+          staffId: staff.userId,
+          from: dayStart,
+          to: dayEnd,
+        }).filter((t) => t.status === "APPROVED");
+        const schedule = resolveStaffDayScheduleStatus({
+          organizationId,
+          locationId,
+          staffId: staff.userId,
+          day,
+        });
+        const columnAppts = appointments.filter(
+          (a) =>
+            occupiesCalendarSlot(a.status) &&
+            a.staffId === staff.userId &&
+            calendarAppointmentYmd(a.startAt, useTaipeiTime) === formatYmd(day),
+        );
+        const meta = formatStaffDayHeaderMeta(schedule, columnAppts.length);
+
+        return (
+          <section
+            key={staff.userId}
+            aria-label={`${staff.displayName} 當天時間軸`}
+            className="box-border w-full max-w-full min-w-0 overflow-hidden rounded-3xl border border-[#e8dcc8] bg-surface shadow-[0_1px_3px_rgba(48,43,43,0.04)]"
           >
-            {meta}
-            {schedule.dutyLabel ? ` · ${schedule.dutyLabel}` : ""}
-          </p>
-        </div>
-      </div>
-      <div className="calendar-body-scroll max-h-[min(70vh,32rem)] overflow-auto overflow-anchor-none">
-        <div className="grid" style={{ gridTemplateColumns: `${TIME_COL_PX}px minmax(0,1fr)` }}>
-          <TimeAxis />
-          <StaffColumn
-            staff={staff}
-            organizationId={organizationId}
-            locationId={locationId}
-            day={day}
-            workingHours={hours}
-            breaks={breaks}
-            timeOff={offs}
-            appointments={columnAppts}
-            allAppointments={appointments}
-            hideStaffName
-            useTaipeiTime={useTaipeiTime}
-            onSelect={onSelect}
-            onEmptySlot={(hm) => onEmptySlot(staff.userId, hm)}
-            onBlockedSlot={onBlockedSlot}
-          />
-        </div>
-      </div>
+            <div className="flex w-full max-w-full min-w-0 items-center gap-3 border-b border-border/70 px-4 py-3.5">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/12 text-sm font-semibold text-primary" aria-hidden="true">
+                {staff.displayName.slice(0, 1)}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-text">{staff.displayName}</p>
+                <p
+                  className={cn(
+                    "truncate text-xs text-secondary-text",
+                    schedule.kind === "not_scheduled" &&
+                      columnAppts.length > 0 &&
+                      "text-amber-800/80",
+                  )}
+                >
+                  {meta}
+                  {schedule.dutyLabel ? ` · ${schedule.dutyLabel}` : ""}
+                </p>
+              </div>
+              <span className="shrink-0 rounded-full bg-[#f3e5d3] px-2.5 py-1 text-xs font-black tabular-nums text-[#8a6a4a]">
+                {columnAppts.length} 位
+              </span>
+            </div>
+            <div className="calendar-body-scroll max-h-[min(62dvh,30rem)] w-full max-w-full min-w-0 overflow-x-hidden overflow-y-auto overflow-anchor-none">
+              <div
+                className="grid w-full max-w-full min-w-0"
+                style={{ gridTemplateColumns: "3rem minmax(0,1fr)" }}
+              >
+                <TimeAxis widthPx={48} />
+                <StaffColumn
+                  staff={staff}
+                  organizationId={organizationId}
+                  locationId={locationId}
+                  day={day}
+                  workingHours={hours}
+                  breaks={breaks}
+                  timeOff={offs}
+                  appointments={columnAppts}
+                  allAppointments={appointments}
+                  hideStaffName
+                  useTaipeiTime={useTaipeiTime}
+                  onSelect={onSelect}
+                  onEmptySlot={(hm) => onEmptySlot(staff.userId, hm)}
+                  onBlockedSlot={onBlockedSlot}
+                />
+              </div>
+            </div>
+          </section>
+        );
+      })}
     </div>
   );
 }
