@@ -13,6 +13,7 @@ import {
 } from "./domain";
 import { canReceiveAppointments, staffCanPerformService } from "./capability";
 import { blocksMemberBookingForLeave } from "./leave-booking-policy";
+import { isWithinOvertime, type OvertimeWindow } from "./overtime";
 import {
   getWorkingHoursForDay,
   listBookableStaff,
@@ -34,6 +35,12 @@ export interface AvailabilityQuery {
    * Caller supplies to avoid circular imports with appointment store.
    */
   appointments: ScheduleAppointment[];
+  /**
+   * Extra windows the staff member opened for this date （加班開放）.
+   * An appointment fully inside one is not blocked by shift end or
+   * full-day leave; breaks and appointment conflicts still apply.
+   */
+  overtimeWindows?: Array<Pick<OvertimeWindow, "startsAt" | "endsAt">>;
 }
 
 /**
@@ -88,19 +95,20 @@ export function getStaffAvailability(query: AvailabilityQuery): AvailabilityResu
     details.push("美容師尚未具備此服務能力");
   }
 
+  const inOvertime = isWithinOvertime(query.overtimeWindows, startAt, endAt);
   const dow = dayOfWeekLocal(startAt);
   const hours = getWorkingHoursForDay(organizationId, locationId, staffId, dow);
-  if (!hours || !hours.isWorking) {
+  if (!inOvertime && (!hours || !hours.isWorking)) {
     reasons.push("OUTSIDE_WORKING_HOURS");
     details.push(`${membership.displayName}：${AVAILABILITY_REASON_LABEL.OUTSIDE_WORKING_HOURS}`);
-  } else {
+  } else if (hours) {
     const start = new Date(startAt);
     const end = new Date(endAt);
     const startMin = start.getHours() * 60 + start.getMinutes();
     const endMin = end.getHours() * 60 + end.getMinutes();
     const workStart = parseHmToMinutes(hours.startTime);
     const workEnd = parseHmToMinutes(hours.endTime);
-    if (startMin < workStart || endMin > workEnd) {
+    if (!inOvertime && (startMin < workStart || endMin > workEnd)) {
       reasons.push("OUTSIDE_WORKING_HOURS");
       details.push(
         `${membership.displayName}工作時間 ${hours.startTime}–${hours.endTime}`,
@@ -136,7 +144,7 @@ export function getStaffAvailability(query: AvailabilityQuery): AvailabilityResu
     to: dayEnd,
   }).filter((item) => blocksMemberBookingForLeave(item.status));
   for (const off of offs) {
-    if (rangesOverlap(startAt, endAt, off.startAt, off.endAt)) {
+    if (!inOvertime && rangesOverlap(startAt, endAt, off.startAt, off.endAt)) {
       reasons.push("TIME_OFF");
       details.push(
         `${membership.displayName}休假${off.reason ? `：${off.reason}` : ""}`,
@@ -192,6 +200,8 @@ export function findAvailableStaff(input: {
   serviceId?: string;
   ignoreAppointmentId?: string;
   appointments: ScheduleAppointment[];
+  /** Opened overtime windows keyed by staffId （加班開放）. */
+  overtimeWindowsByStaff?: Record<string, Array<Pick<OvertimeWindow, "startsAt" | "endsAt">>>;
 }): Array<{ staffId: string; displayName: string; role: string }> {
   const staff = listBookableStaff(input.organizationId, input.locationId);
   return staff
@@ -205,6 +215,7 @@ export function findAvailableStaff(input: {
         serviceId: input.serviceId,
         ignoreAppointmentId: input.ignoreAppointmentId,
         appointments: input.appointments,
+        overtimeWindows: input.overtimeWindowsByStaff?.[m.userId],
       });
       return result.available;
     })
