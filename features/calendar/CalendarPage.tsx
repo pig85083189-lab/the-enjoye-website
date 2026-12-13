@@ -999,26 +999,6 @@ export function CalendarPage({
             );
           })}
         </div>
-        {staffRoster.length > 0 ? (
-          <div className="w-full max-w-full min-w-0 shrink-0">
-            <p className="px-1 pb-1.5 text-xs font-bold text-[#a08b74]">夥伴篩選（與上方漏斗同步，可多選）</p>
-            <div className="flex w-full max-w-full min-w-0 gap-1.5 overflow-x-auto pb-1 [touch-action:pan-x_pan-y]" role="group" aria-label="夥伴篩選">
-              <button type="button" aria-pressed={staffFilter.length === 0} onClick={() => { setStaffFilter([]); setSelectedId(null); }} className={cn("flex min-h-11 shrink-0 items-center rounded-full border px-3.5 text-sm font-black", staffFilter.length === 0 ? "border-[#b08968] bg-[#b08968] text-white" : "border-[#e8dcc8] bg-white text-[#8a6a4a]")}>全部夥伴</button>
-              {myStaffId && staffRoster.some((partner) => partner.userId === myStaffId) ? (
-                <button type="button" aria-pressed={staffFilter.length === 1 && staffFilter[0] === myStaffId} onClick={() => { setStaffFilter([myStaffId]); setSelectedId(null); }} className={cn("flex min-h-11 shrink-0 items-center rounded-full border px-3.5 text-sm font-black", staffFilter.length === 1 && staffFilter[0] === myStaffId ? "border-[#b08968] bg-[#b08968] text-white" : "border-[#e8dcc8] bg-white text-[#8a6a4a]")}>只看自己</button>
-              ) : null}
-              {staffRoster.map((partner) => {
-                const checked = staffFilter.includes(partner.userId);
-                return (
-                  <button key={partner.userId} type="button" aria-pressed={checked} onClick={() => { toggleStaffFilter(partner.userId); setSelectedId(null); }} className={cn("flex min-h-11 max-w-[10rem] shrink-0 items-center gap-1 rounded-full border px-3.5 text-sm font-black", checked ? "border-[#b08968] bg-[#f3e5d3] text-[#8a6a4a]" : "border-[#e8dcc8] bg-white text-[#5b4636]")}>
-                    {checked ? <Check className="h-4 w-4 shrink-0" aria-hidden="true" /> : null}
-                    <span className="min-w-0 truncate">{partner.displayName}{partner.userId === myStaffId ? "（自己）" : ""}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
         <CalendarRemoteReadErrorBoundary>
           <MobileStaffDayView
             day={mobileDay}
