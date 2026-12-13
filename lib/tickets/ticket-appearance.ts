@@ -359,3 +359,122 @@ export function mergeAppearance(
   }
   return merged;
 }
+
+/**
+ * 轉盤獎品文字排版（會員站與後台手機預覽共用同一套數字，兩邊同步修改）：
+ * - 每格文字中心落在該格中心線上（angleDeg = 格中心角，指針在正上方 0 度），
+ *   距圓心固定 radiusRatio × 轉盤直徑，不因獎品名長短或行數偏位；
+ * - 文字盒寬依格數算：不超過該格在文字半徑處的弦寬（留邊距），
+ *   格數越多盒越窄，文字不溢進相鄰格；
+ * - 短名維持基準字級不縮小；長名先均衡換行（最多 2 行，極長 3 行），
+ *   仍放不下才逐級縮字級，行寬大致相等、不出現歪斜的鋸齒換行。
+ * 呼叫端用 translate(-50%,-50%) rotate(angleDeg) translateY(-radius)
+ * 把文字盒中心精準放在格中心線上，旋轉時跟著格子一起轉；
+ * 停格時中獎格中心線對齊正上方指針，文字正向好讀。
+ */
+export type WheelLabelLayout = {
+  /** 格中心角（度，0 = 正上方，順時針）。 */
+  angleDeg: number;
+  /** 文字中心距圓心 / 轉盤直徑，每格相同。 */
+  radiusRatio: number;
+  /** 文字盒寬 / 轉盤直徑。 */
+  widthRatio: number;
+  /** 字級 / 轉盤直徑。 */
+  fontSizeRatio: number;
+  /** 均衡切好的顯示行（1-3 行）。 */
+  lines: string[];
+};
+
+const WHEEL_LABEL_RADIUS_RATIO = 0.355;
+const WHEEL_LABEL_FONT_RATIOS = [0.046, 0.043, 0.04, 0.037, 0.034];
+
+/** 估字寬（em）：中文字 1、半形字約 0.55、空白 0.35。 */
+function wheelLabelCharUnits(char: string): number {
+  if (char === " ") return 0.35;
+  return char.charCodeAt(0) <= 0xff ? 0.55 : 1;
+}
+
+function wheelLabelTextUnits(text: string): number {
+  return Array.from(text).reduce(
+    (sum, char) => sum + wheelLabelCharUnits(char),
+    0,
+  );
+}
+
+/** 把獎品名切成行寬大致相等的 lineCount 行；半形詞組（如 1,440）不切斷，行首行尾不留空白。 */
+function splitWheelLabelLines(name: string, lineCount: number): string[] {
+  const text = name.replace(/\s+/g, " ").trim();
+  if (lineCount <= 1 || text.length <= 1) return [text];
+  // token：半形連續字元一組、中文字一字一組、空白獨立一組。
+  const tokens = text.match(/[\x00-\xff]+|[^\x00-\xff]/g) ?? [text];
+  const tokenUnits = tokens.map((token) =>
+    token === " " ? 0 : wheelLabelTextUnits(token),
+  );
+  // 在 token 邊界切 lineCount-1 刀，挑最寬一行最窄的切法（行寬最均衡）。
+  let best: string[] | null = null;
+  let bestWidest = Infinity;
+  const choose = (start: number, linesLeft: number, acc: string[]) => {
+    if (linesLeft === 1) {
+      const lines = [...acc, tokens.slice(start).join("").trim()];
+      const widest = Math.max(
+        ...lines.map((line) => wheelLabelTextUnits(line)),
+      );
+      if (lines.every(Boolean) && widest < bestWidest) {
+        bestWidest = widest;
+        best = lines;
+      }
+      return;
+    }
+    let units = 0;
+    for (let end = start; end < tokens.length - linesLeft + 1; end += 1) {
+      units += tokenUnits[end];
+      if (units === 0) continue;
+      choose(end + 1, linesLeft - 1, [
+        ...acc,
+        tokens.slice(start, end + 1).join("").trim(),
+      ]);
+    }
+  };
+  choose(0, lineCount, []);
+  return best ?? [text];
+}
+
+export function wheelLabelLayout(
+  name: string,
+  prizeIndex: number,
+  segmentCount: number,
+): WheelLabelLayout {
+  const count = Math.max(1, Math.floor(segmentCount) || 1);
+  const index = ((Math.floor(prizeIndex) % count) + count) % count;
+  const segment = 360 / count;
+  const angleDeg = index * segment + segment / 2;
+  const widthRatio =
+    count <= 2
+      ? 0.36
+      : Math.min(
+          0.36,
+          2 * WHEEL_LABEL_RADIUS_RATIO * Math.sin(Math.PI / count) * 0.92,
+        );
+  const label = name.trim() || "獎品";
+  const units = Math.max(1, wheelLabelTextUnits(label));
+  // 1.04 補字距（letter-spacing .02em）與估寬誤差。
+  const linesNeeded = (fontRatio: number) =>
+    Math.ceil((units * fontRatio * 1.04) / widthRatio);
+  let fontSizeRatio =
+    WHEEL_LABEL_FONT_RATIOS[WHEEL_LABEL_FONT_RATIOS.length - 1];
+  let lineCount = Math.min(3, Math.max(1, linesNeeded(fontSizeRatio)));
+  for (const candidate of WHEEL_LABEL_FONT_RATIOS) {
+    if (linesNeeded(candidate) <= 2) {
+      fontSizeRatio = candidate;
+      lineCount = Math.max(1, linesNeeded(candidate));
+      break;
+    }
+  }
+  return {
+    angleDeg,
+    radiusRatio: WHEEL_LABEL_RADIUS_RATIO,
+    widthRatio,
+    fontSizeRatio,
+    lines: splitWheelLabelLines(label, lineCount),
+  };
+}
