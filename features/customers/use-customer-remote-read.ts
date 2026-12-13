@@ -101,10 +101,11 @@ export function useCustomerRemoteDetail(
             credentials: "same-origin",
             cache: "no-store",
           });
-          if (response.status === 404) {
-            row = undefined;
-          } else {
-            if (!response.ok) throw new Error("Stored-value customer detail unavailable");
+          if (!response.ok) {
+            const body = await response.json().catch(() => null) as { error?: string; code?: string } | null;
+            throw new Error(`${body?.error ?? "客戶財務資料無法載入"}（${body?.code ?? `HTTP_${response.status}`}）`);
+          }
+          {
             const result = (await response.json()) as {
               customer?: Customer;
               storedValueBalanceMinor?: number;
@@ -112,7 +113,7 @@ export function useCustomerRemoteDetail(
               financeActivity?: FinanceActivityRow[];
             };
             if (!result.customer || result.customer.id !== customerId || result.customer.organizationId !== organizationId) {
-              throw new Error("Stored-value customer identity mismatch");
+              throw new Error("客戶身分對應不一致（CUSTOMER_IDENTITY_MISMATCH）");
             }
             if (!Number.isSafeInteger(result.storedValueBalanceMinor)) {
               throw new Error("Stored-value balance unavailable");

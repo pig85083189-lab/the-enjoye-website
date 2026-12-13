@@ -133,6 +133,7 @@ export async function getProductionTransactionHistory(organizationId: string, bo
       id:source==="finance" ? `finance:${row.id}` : row.app_id ?? row.id, organizationId, locationId:locationKey(source,scope,row.location_id),
       customerId:customerKey(source,row.customer_id,row.customer), appointmentId:row.appointment_id ?? undefined,
       bookingCustomerAppId:source==="booking" ? row.customer?.app_id ?? undefined : undefined,
+      financeCustomerAppId:source==="finance" ? row.customer?.app_id ?? undefined : undefined,
       transactionNumber:row.transaction_number,status:row.status,currency:row.currency,
       subtotal:row.subtotal_minor,discountTotal:row.discount_total_minor,total:row.total_minor,
       createdByStaffId:row.created_by_staff_id,completedAt:row.completed_at,voidedAt:row.voided_at ?? undefined,
