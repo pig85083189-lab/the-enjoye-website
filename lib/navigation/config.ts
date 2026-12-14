@@ -70,6 +70,16 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     requiredPermissions: ["calendar.read"],
   },
   {
+    id: "booking-approvals",
+    label: "預約審核",
+    href: "/staff/booking-approvals",
+    icon: CalendarCheck2,
+    group: "primary",
+    status: "ready",
+    description: "客人預約主管審核，通過後 LINE 推播員工",
+    roles: ["OWNER", "MANAGER"],
+  },
+  {
     id: "customers",
     label: "客戶",
     href: "/staff/customers",

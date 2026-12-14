@@ -6,7 +6,8 @@ import {
   CALENDAR_SLOT_PX,
 } from "@/lib/appointments/calendar-config";
 import {
-  STATUS_LABEL,
+  appointmentDisplayLabel,
+  isAwaitingApproval,
   combineLocalDateTime,
   formatYmd,
   occupiesCalendarSlot,
@@ -62,6 +63,8 @@ import {
   OFF_HOURS_STYLE,
   BREAK_STYLE,
   TIME_OFF_STYLE,
+  AWAITING_APPROVAL_ACCENT,
+  AWAITING_APPROVAL_BLOCK_BG,
   STATUS_ACCENT,
   STATUS_BLOCK_BG,
   STAFF_DAY_HEADER_STICKY_PX,
@@ -180,14 +183,19 @@ export function AppointmentBlock({
   const muted = item.status === "CANCELLED" || item.status === "NO_SHOW";
   const service = getServiceById(item.serviceId, item.organizationId);
   const typeTone = muted ? null : serviceTypeCardTone(service?.serviceType);
-  const fillClass = muted
+  const awaitingApproval = isAwaitingApproval(item.status, item.approvalStatus);
+  const fillClass = awaitingApproval
+    ? AWAITING_APPROVAL_BLOCK_BG
+    : muted
     ? STATUS_BLOCK_BG[item.status]
     : item.status === "COMPLETED"
       ? typeTone
         ? `${typeTone.bg} opacity-80`
         : STATUS_BLOCK_BG.COMPLETED
       : (typeTone?.bg ?? STATUS_BLOCK_BG[item.status]);
-  const accentClass = muted
+  const accentClass = awaitingApproval
+    ? AWAITING_APPROVAL_ACCENT
+    : muted
     ? STATUS_ACCENT[item.status]
     : item.status === "COMPLETED"
       ? STATUS_ACCENT.COMPLETED
@@ -199,7 +207,7 @@ export function AppointmentBlock({
     item.customerName,
     item.serviceName,
     hideStaffName ? null : item.staffName,
-    STATUS_LABEL[item.status],
+    appointmentDisplayLabel(item.status, item.approvalStatus),
   ]
     .filter(Boolean)
     .join(" · ");

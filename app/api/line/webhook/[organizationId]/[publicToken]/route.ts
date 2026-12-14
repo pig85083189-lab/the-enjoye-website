@@ -5,7 +5,7 @@ import {
   CONSUME_LINE_OWNER_BIND_PUBLIC_RPC,
   READ_LINE_WEBHOOK_CHANNEL_SECRET_CIPHER_RPC,
 } from "@/lib/line/line-command";
-import { createLineCustomerBindServerProof } from "@/lib/line/line-bind";
+import { createLineCustomerBindServerProof, hashLineBindCode } from "@/lib/line/line-bind";
 import { decryptLineCredential, encryptLineCredential } from "@/lib/line/line-crypto";
 import { evaluateLineWebhookAdmission } from "@/lib/line/line-webhook-host";
 import { processLineWebhookBind } from "@/lib/line/line-webhook";
@@ -127,6 +127,19 @@ export async function POST(
         p_key_id: bind.keyId,
       });
       const row = customer.data && typeof customer.data === "object" ? customer.data : {};
+      if ((row as { captured?: unknown }).captured !== true) {
+        // Staff binding (booking-approval push recipient), same 8-char code flow.
+        const staff = await supabase.rpc("consume_line_staff_bind_challenge_public", {
+          p_organization_id: bind.organizationId,
+          p_code_hash: hashLineBindCode(bind.organizationId, bind.code),
+          p_line_user_id_cipher: bind.cipher,
+          p_line_user_id_hint: bind.hint,
+          p_line_user_id_hash: bind.userIdHash,
+          p_key_id: bind.keyId,
+        });
+        const staffRow = staff.data && typeof staff.data === "object" ? staff.data : {};
+        if ((staffRow as { bound?: unknown }).bound === true) return { bound: true };
+      }
       return {
         bound: (row as { captured?: unknown }).captured === true,
         reason: (

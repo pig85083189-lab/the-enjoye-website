@@ -3,6 +3,8 @@
  * Canonical datetimes + lifecycle. Legacy pending/in_progress/completed are normalized.
  */
 
+// No PENDING_APPROVAL: it is not a value of the DB appointment_status enum
+// (22P02). Awaiting supervisor approval is BOOKED + approvalStatus=PENDING.
 export type CanonicalAppointmentStatus =
   | "DRAFT"
   | "BOOKED"
@@ -48,6 +50,8 @@ export interface ScheduleAppointment {
   createdAt: string;
   updatedBy?: string;
   updatedAt: string;
+  /** Supervisor approval: PENDING / APPROVED / REJECTED; absent pre-SQL. */
+  approvalStatus?: string | null;
   bookingOrigin?: AppointmentBookingOrigin;
   guestContactPhone?: string;
 }
@@ -63,7 +67,25 @@ export const STATUS_LABEL: Record<CanonicalAppointmentStatus, string> = {
   NO_SHOW: "未到",
 };
 
+/** Calendar label: BOOKED + approval PENDING reads as awaiting approval. */
+export function appointmentDisplayLabel(
+  status: CanonicalAppointmentStatus,
+  approvalStatus?: string | null,
+): string {
+  if (status === "BOOKED" && approvalStatus === "PENDING") return "待審核";
+  return STATUS_LABEL[status];
+}
+
+export function isAwaitingApproval(
+  status: CanonicalAppointmentStatus,
+  approvalStatus?: string | null,
+): boolean {
+  return status === "BOOKED" && approvalStatus === "PENDING";
+}
+
 const TRANSITIONS: Record<CanonicalAppointmentStatus, CanonicalAppointmentStatus[]> = {
+  // Supervisor approval is approvalStatus only: approve keeps BOOKED,
+  // reject -> CANCELLED (slot released). See lib/booking-approval/domain.
   DRAFT: ["BOOKED", "CANCELLED"],
   BOOKED: ["CONFIRMED", "CANCELLED", "NO_SHOW", "ARRIVED"],
   CONFIRMED: ["ARRIVED", "CANCELLED", "NO_SHOW"],
@@ -78,6 +100,8 @@ export function normalizeAppointmentStatus(
   status: string | undefined | null,
 ): CanonicalAppointmentStatus {
   switch (status) {
+    // Legacy display compatibility only; never written back to the DB.
+    case "PENDING_APPROVAL":
     case "pending":
     case "BOOKED":
       return "BOOKED";

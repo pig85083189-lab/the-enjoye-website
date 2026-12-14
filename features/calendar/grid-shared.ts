@@ -120,6 +120,10 @@ export const STATUS_BLOCK_BG: Record<CanonicalAppointmentStatus, string> = {
   NO_SHOW: "bg-[#F4EBE3] opacity-80",
 };
 
+/** BOOKED + approval_status=PENDING (awaiting supervisor approval) tone. */
+export const AWAITING_APPROVAL_ACCENT = "bg-[#D9A441]";
+export const AWAITING_APPROVAL_BLOCK_BG = "bg-[#FBF3DF]";
+
 /** Off-hours / not working — reference hatch is tighter than 6/12 */
 export const OFF_HOURS_STYLE: CSSProperties = {
   backgroundImage:
