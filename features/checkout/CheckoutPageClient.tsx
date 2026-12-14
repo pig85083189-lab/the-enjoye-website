@@ -33,6 +33,7 @@ import {
 } from "@/features/checkout/use-commerce-remote-write";
 import type { CommerceCheckoutCandidate } from "@/lib/commerce/commerce-remote-identity";
 import { useCommerceRemoteTransactions } from "@/features/transactions/use-commerce-remote-transactions";
+import { useSettledAppointments } from "@/features/checkout/use-settled-appointments";
 import { getServicesForOrganization } from "@/data/mock-services";
 import { formatHm } from "@/lib/appointments/domain";
 import {
@@ -163,6 +164,10 @@ export function CheckoutPageClient({
     return null;
   });
   const [now] = useState(() => new Date());
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [locallySettledIds, setLocallySettledIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [error, setError] = useState("");
   const [generalSaleOpen, setGeneralSaleOpen] = useState(false);
   const [saleQuery, setSaleQuery] = useState("");
@@ -172,6 +177,7 @@ export function CheckoutPageClient({
     locationId: currentLocation?.id,
     actor: membership,
     enabled: remoteReadEnabled,
+    refreshKey,
   });
   const remoteDetailState = useCommerceRemoteCheckoutCandidate({
     organizationId: organization.id,
@@ -188,9 +194,23 @@ export function CheckoutPageClient({
     }
     return [...listed, remoteDetailState.value];
   }, [remoteDetailState, remoteListState]);
+  const settledState = useSettledAppointments({
+    organizationId: organization.id,
+    appointmentIds: remoteCandidates.map((row) => row.identity.appointmentId),
+    enabled: remoteReadEnabled,
+    refreshKey,
+  });
+  const settledAppointmentIds = useMemo(() => {
+    const ids = new Set(locallySettledIds);
+    if (settledState.status === "data") {
+      for (const id of settledState.settledIds) ids.add(id);
+    }
+    return ids;
+  }, [locallySettledIds, settledState]);
   const remoteTransactionState = useCommerceRemoteTransactions({
     organizationId: organization.id,
     enabled: remoteReadEnabled,
+    refreshKey,
   });
   const remoteTransactions = useMemo(
     () =>
@@ -234,6 +254,7 @@ export function CheckoutPageClient({
         transactions: remoteTransactions,
         customers: remoteTransactionCustomers,
         locationId: currentLocation?.id,
+        settledAppointmentIds,
       });
     }
     const openDrafts = [
@@ -263,6 +284,7 @@ export function CheckoutPageClient({
     remoteCandidates,
     remoteTransactions,
     remoteTransactionCustomers,
+    settledAppointmentIds,
   ]);
 
   const visible = useMemo(
@@ -453,6 +475,17 @@ export function CheckoutPageClient({
           {error}
         </p>
       ) : null}
+      {remoteReadEnabled && settledState.status === "error" ? (
+        <p className="mb-3 text-sm text-[#B07A4A]" role="alert">
+          {settledState.message}。列表可能仍顯示已結帳項目，收款前請先到交易紀錄確認。
+        </p>
+      ) : remoteReadEnabled &&
+        settledState.status === "data" &&
+        !settledState.complete ? (
+        <p className="mb-3 text-sm text-[#B07A4A]" role="alert">
+          套票結帳狀態確認不完整，收款前請先到交易紀錄確認，避免重複收款。
+        </p>
+      ) : null}
 
       <section className="mb-4 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <CheckoutSummaryCard
@@ -544,7 +577,10 @@ export function CheckoutPageClient({
             </div>
           </div>
 
-          {!isClient || (remoteReadEnabled && remoteListState.status === "loading") ? (
+          {!isClient ||
+          (remoteReadEnabled &&
+            (remoteListState.status === "loading" ||
+              settledState.status === "loading")) ? (
             <ListSkeleton />
           ) : remoteReadEnabled && remoteListState.status === "error" ? (
             <Card padding="lg" className="text-center">
@@ -635,7 +671,14 @@ export function CheckoutPageClient({
                   : currentLocation?.name
               }
               onClose={closePanel}
-              onCompleted={(txId) => router.push(`/staff/transactions?id=${txId}`)}
+              onCompleted={(txId) => {
+                const appointmentId = selectedPanelItem.appointmentId;
+                if (appointmentId) {
+                  setLocallySettledIds((prev) => new Set(prev).add(appointmentId));
+                }
+                setRefreshKey((key) => key + 1);
+                router.push(`/staff/transactions?id=${txId}`);
+              }}
             />
           </div>
         ) : null}

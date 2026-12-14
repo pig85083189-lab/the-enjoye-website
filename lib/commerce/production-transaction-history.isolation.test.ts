@@ -67,6 +67,18 @@ describe("official transaction history",()=>{
     expect(countTodayPaymentBreakdown(rows,now).nonCash.find(row=>row.method==="STORED_VALUE")).toMatchObject({amountMinor:600,count:1});
     expect(f.queries).toContainEqual(["transactions","in","location_id",["db-location"]]);
   });
+  it("resolves Booking appointment uuid to app_id for settled matching",async()=>{
+    const paid={...receipt("paid","paid-app",[tender("CASH",1440)]),appointment_id:"db-appointment",total_minor:1440};
+    const b=fixtureDb({organizations:[{id:"B"}],locations:[location],transactions:[paid],
+      appointments:[{id:"db-appointment",app_id:"apt-paid"}]});
+    const f=fixtureDb({organizations:[{id:"F"}],locations:[location]});
+    const scopes=await Promise.all([resolveHistoryScope(b.db,"shop",["main"]),resolveHistoryScope(f.db,"shop",["main"])]);
+    const result=await getProductionTransactionHistory("shop",scopes[0],scopes[1]);
+    expect(result.transactions).toHaveLength(1);
+    expect(result.transactions[0].appointmentId).toBe("db-appointment");
+    expect(result.transactions[0].appointmentAppId).toBe("apt-paid");
+    expect(b.queries).toContainEqual(["appointments","in","id",["db-appointment"]]);
+  });
   it("does not query transaction data outside a restricted employee's branches",async()=>{
     const f=fixtureDb({organizations:[{id:"F"}],locations:[location]});
     const scope=await resolveHistoryScope(f.db,"shop",["other"]);

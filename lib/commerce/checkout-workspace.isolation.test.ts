@@ -10,6 +10,7 @@ import {
 } from "@/lib/commerce/domain";
 import {
   buildCheckoutWorkspaceItems,
+  buildRemoteCommerceWorkspaceItems,
   canConfirmCheckoutPayment,
   checkoutListPresentation,
   checkoutRemainingDue,
@@ -40,6 +41,7 @@ import {
   type CheckoutWorkspaceItem,
 } from "@/lib/commerce/checkout-workspace-derived";
 import type { Customer } from "@/types";
+import type { CommerceCheckoutCandidate } from "@/lib/commerce/commerce-remote-identity";
 
 const NOW = new Date(2026, 8, 28, 14, 30, 0);
 const ORG = "org-the-enjoye";
@@ -661,6 +663,93 @@ describe("keyboard / panel render condition typing", () => {
     const id = items[0].id;
     expect(resolveSelectedCheckout(items, id)?.id).toBe(id);
     expect(resolveSelectedCheckout(items, { ...(items[0] as object) } as never)).toBeNull();
+  });
+});
+
+
+describe("remote settled appointments", () => {
+  function candidate(appointmentId: string, treatmentId = "tr-1"): CommerceCheckoutCandidate {
+    return {
+      identity: {
+        organizationId: ORG,
+        customerId: "c-1",
+        appointmentId,
+        treatmentId,
+        serviceId: "svc-breast",
+        staffId: "staff-001",
+        locationId: LOC,
+      },
+      customerName: "杜宜欣",
+      customerPhone: "",
+      serviceName: "孕媽咪腿部輕盈SPA 60分鐘",
+      staffName: "怡蓁",
+      locationId: LOC,
+      startAt: "2026-12-11T10:00:00+08:00",
+      durationMinutes: 60,
+      appointmentStatus: "COMPLETED",
+      treatmentStatus: "completed",
+      href: `/staff/checkout?appointment=${appointmentId}`,
+    };
+  }
+
+  it("removes a paid candidate when history carries uuid plus appointment app_id", () => {
+    const items = buildRemoteCommerceWorkspaceItems({
+      candidates: [candidate("apt-paid")],
+      transactions: [
+        tx({
+          id: "tx-paid",
+          customerId: "c-1",
+          appointmentId: "11111111-1111-4111-8111-111111111111",
+          appointmentAppId: "apt-paid",
+          total: 1440,
+        }),
+      ],
+      locationId: LOC,
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0].kind).toBe("transaction");
+    expect(items[0].paid).toBe(true);
+    expect(items[0].appointmentId).toBe("apt-paid");
+    expect(filterCheckoutItems(items, "pending", "", "all", NOW)).toHaveLength(0);
+  });
+
+  it("removes settled candidates without readable history and keeps unpaid ones", () => {
+    const items = buildRemoteCommerceWorkspaceItems({
+      candidates: [candidate("apt-paid"), candidate("apt-open", "tr-2")],
+      transactions: [],
+      locationId: LOC,
+      settledAppointmentIds: new Set(["apt-paid"]),
+    });
+    expect(items.map((item) => item.appointmentId)).toEqual(["apt-open"]);
+    expect(items[0].status.title).toBe("待結帳");
+  });
+
+  it("renders one pending row per appointment despite duplicate treatments", () => {
+    const items = buildRemoteCommerceWorkspaceItems({
+      candidates: [candidate("apt-dup", "tr-1"), candidate("apt-dup", "tr-2")],
+      transactions: [],
+      locationId: LOC,
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0].id).toBe("appointment:apt-dup");
+  });
+
+  it("does not settle on a voided transaction", () => {
+    const items = buildRemoteCommerceWorkspaceItems({
+      candidates: [candidate("apt-void")],
+      transactions: [
+        tx({
+          id: "tx-void",
+          customerId: "c-1",
+          appointmentAppId: "apt-void",
+          status: "VOIDED",
+        }),
+      ],
+      locationId: LOC,
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0].paid).toBe(false);
+    expect(items[0].status.title).toBe("待結帳");
   });
 });
 
