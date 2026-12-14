@@ -98,6 +98,7 @@ export function startOfWeek(date: Date): Date {
 
 /** Left accent — muted rose / sage, never high-saturation */
 export const STATUS_ACCENT: Record<CanonicalAppointmentStatus, string> = {
+  PENDING_APPROVAL: "bg-[#D9A441]",
   DRAFT: "bg-[#C4B4B0]",
   BOOKED: "bg-[#C9797D]",
   CONFIRMED: "bg-[#C9797D]",
@@ -110,6 +111,7 @@ export const STATUS_ACCENT: Record<CanonicalAppointmentStatus, string> = {
 
 /** Appointment fill — enough contrast vs white calendar, still low chroma */
 export const STATUS_BLOCK_BG: Record<CanonicalAppointmentStatus, string> = {
+  PENDING_APPROVAL: "bg-[#FBF3DF]",
   DRAFT: "bg-[#F7F4F2]",
   BOOKED: "bg-[#F8ECEB]",
   CONFIRMED: "bg-[#F5E8E6]",
