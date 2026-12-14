@@ -32,6 +32,7 @@ import {
   shiftPeriod,
   taipeiYmdFromInstant,
 } from "@/lib/finance/period";
+import { filterRefundsInRange, type FinanceRefundEvent } from "@/lib/finance/refund";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { listMemberships } from "@/lib/tenant/organization-store";
 import { canCreateExpense } from "@/lib/staff-auth/operational-capabilities";
@@ -118,9 +119,11 @@ export function FinanceWorkspace({
     locationId: currentLocation?.id ?? "",
     range: previousRange,
   });
-  const totals = sumFinanceTotals(scoped.metrics, scoped.expenses);
-  const previousTotals = sumFinanceTotals(previous.metrics, previous.expenses);
-  const trend = buildFinanceTrend(range, scoped.metrics, scoped.expenses);
+  const scopedRefunds = filterRefundsInRange(rows.refunds, range);
+  const previousRefunds = filterRefundsInRange(rows.refunds, previousRange);
+  const totals = sumFinanceTotals(scoped.metrics, scoped.expenses, scopedRefunds);
+  const previousTotals = sumFinanceTotals(previous.metrics, previous.expenses, previousRefunds);
+  const trend = buildFinanceTrend(range, scoped.metrics, scoped.expenses, scopedRefunds);
   const expenseSlices = buildExpenseCategorySlices(scoped.expenses);
   const staffNameById = useMemo(() => {
     const names: Record<string, string> = {};
@@ -262,18 +265,49 @@ export function FinanceWorkspace({
       {!financeRemoteReadPilot ? (
         <Card padding="md">
           <p className="text-sm text-secondary-text">
-            財務遠端讀取尚未開放。畫面不使用本機快取，也不會寫入支出。
+            財務資料尚未開放讀取，因此不顯示金額，避免把「還沒讀到」誤看成 NT$0。
+            開放後，收入會來自已完成的交易、支出來自支出記帳。
           </p>
         </Card>
-      ) : null}
-      {remote.status === "loading" ? (
-        <p className="text-sm text-secondary-text">讀取財務資料中…</p>
-      ) : null}
-      {remote.status === "error" ? (
-        <p className="text-sm text-[#B15B5B]">{remote.message}</p>
-      ) : null}
-
-      {children({
+      ) : remote.status === "loading" ? (
+        <Card padding="md">
+          <p className="text-sm text-secondary-text">讀取財務資料中…</p>
+        </Card>
+      ) : remote.status === "error" ? (
+        <Card padding="md">
+          <p className="text-sm text-[#B15B5B]">
+            財務資料讀取失敗，未顯示金額（不是 NT$0）：{remote.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => setRefreshEpoch((value) => value + 1)}
+            className="mt-3 min-h-11 rounded-2xl border border-border bg-surface px-4 text-sm font-medium text-text"
+          >
+            重新讀取
+          </button>
+        </Card>
+      ) : (
+        <>
+          {rows.refundAvailability === "unavailable" ? (
+            <Card padding="md">
+              <p className="text-sm text-[#B15B5B]">{rows.refundMessage}</p>
+            </Card>
+          ) : null}
+          {rows.truncation.expenses || rows.truncation.refunds ? (
+            <Card padding="md">
+              <p className="text-sm text-[#B15B5B]">
+                資料筆數超過一次載入上限（20,000 筆），目前合計可能不完整，請縮小期間或聯絡管理者處理。
+              </p>
+            </Card>
+          ) : null}
+          {rows.truncation.transactionCount >= 10000 ? (
+            <Card padding="md">
+              <p className="text-sm text-secondary-text">
+                已載入 {rows.truncation.transactionCount.toLocaleString()} 筆交易（全量載入），期間切換可能較慢；金額仍依所選期間計算。
+              </p>
+            </Card>
+          ) : null}
+          {children({
         financeRemoteReadPilot,
         expenseRemoteWritePilot,
         organizationId: organization.id,
@@ -291,8 +325,14 @@ export function FinanceWorkspace({
         remoteStatus: remote.status,
         canCreateExpense: canCreate,
         staffNameById,
-        refreshFinance: () => setRefreshEpoch((value) => value + 1),
-      })}
+        scopedRefunds,
+        refundAvailability: rows.refundAvailability,
+        refundMessage: rows.refundMessage,
+        truncation: rows.truncation,
+          refreshFinance: () => setRefreshEpoch((value) => value + 1),
+          })}
+        </>
+      )}
     </div>
   );
 }
@@ -315,6 +355,10 @@ export type FinanceWorkspaceContext = {
   remoteStatus: string;
   canCreateExpense: boolean;
   staffNameById: Record<string, string>;
+  scopedRefunds: FinanceRefundEvent[];
+  refundAvailability: ReturnType<typeof financeRemoteRows>["refundAvailability"];
+  refundMessage: string;
+  truncation: ReturnType<typeof financeRemoteRows>["truncation"];
   refreshFinance: () => void;
 };
 
@@ -369,6 +413,7 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
   const collectedShare = (part: number) =>
     shareOf(part, ctx.totals.collectedRevenueMinor);
   const expenseUnavailable = ctx.expenseAvailability === "unavailable";
+  const refundUnavailable = ctx.refundAvailability === "unavailable";
   return (
     <>
       <section
@@ -377,12 +422,25 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
       >
         <FinanceKpiCard
           primary
-          label="實收收入"
-          value={formatTwd(ctx.totals.collectedRevenueMinor)}
-          comparison={compareMinor(
-            ctx.totals.collectedRevenueMinor,
-            ctx.previousTotals.collectedRevenueMinor,
+          label={refundUnavailable ? "本期收款（未扣退款）" : "淨實收（扣退款）"}
+          hint={
+            refundUnavailable
+              ? "退款資料尚未啟用，這不是淨實收"
+              : `收款 ${formatTwd(ctx.totals.collectedRevenueMinor)} − 退款 ${formatTwd(ctx.totals.refundMinor)}；不含儲值、套票抵用`
+          }
+          value={formatTwd(
+            refundUnavailable
+              ? ctx.totals.collectedRevenueMinor
+              : ctx.totals.netCollectedMinor,
           )}
+          comparison={
+            refundUnavailable
+              ? undefined
+              : compareMinor(
+                  ctx.totals.netCollectedMinor,
+                  ctx.previousTotals.netCollectedMinor,
+                )
+          }
         />
         <FinanceKpiCard
           label="服務收入"
@@ -390,7 +448,7 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
           hint={`佔比 ${formatSharePercent(collectedShare(ctx.totals.serviceCollectedMinor))}`}
         />
         <FinanceKpiCard
-          label="套票銷售"
+          label="套票銷售（預收）"
           value={formatTwd(ctx.totals.packageSalesMinor)}
           hint={`佔比 ${formatSharePercent(collectedShare(ctx.totals.packageSalesMinor))}`}
         />
@@ -400,7 +458,14 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
           hint={`佔比 ${formatSharePercent(collectedShare(ctx.totals.productSalesMinor))}`}
         />
       </section>
-      <section className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-2">
+      <section className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-3">
+        <FinanceKpiCard
+          tone="expense"
+          label="本期退款（已扣減）"
+          hint="退款發生期扣減；已作廢原交易不重複扣"
+          value={formatTwd(ctx.totals.refundMinor)}
+          pendingLabel={refundUnavailable ? "退款資料尚未啟用" : undefined}
+        />
         <FinanceKpiCard
           tone="expense"
           label="支出總額"
@@ -415,10 +480,17 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
         <FinanceKpiCard
           tone="delta"
           label="營運收支差額"
+          hint="淨實收 − 支出；非淨利，未扣刷卡手續費，套票/儲值預收未遞延認列"
           value={formatTwd(ctx.totals.operatingCashDeltaMinor)}
-          pendingLabel={expenseUnavailable ? EXPENSE_DELTA_PENDING_MESSAGE : undefined}
-          comparison={
+          pendingLabel={
             expenseUnavailable
+              ? EXPENSE_DELTA_PENDING_MESSAGE
+              : refundUnavailable
+                ? "退款資料尚未啟用，暫時算不出差額"
+                : undefined
+          }
+          comparison={
+            expenseUnavailable || refundUnavailable
               ? undefined
               : compareMinor(
                   ctx.totals.operatingCashDeltaMinor,
@@ -447,7 +519,7 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
           <FinanceTrendChart
             points={ctx.trend}
             includeExpense={!expenseUnavailable}
-            summary={`實收 ${formatTwd(ctx.totals.collectedRevenueMinor)}${
+            summary={`淨實收 ${formatTwd(ctx.totals.netCollectedMinor)}${
               expenseUnavailable
                 ? `，${EXPENSE_LEDGER_UNAVAILABLE_MESSAGE}`
                 : `，支出 ${formatTwd(ctx.totals.expenseMinor)}`

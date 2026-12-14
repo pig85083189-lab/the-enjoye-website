@@ -14,6 +14,7 @@ import {
   type FinanceIncomeKind,
 } from "./domain";
 import { eachYmd, isYmdInRange, taipeiYmdFromInstant, type FinanceDateRange } from "./period";
+import { sumRefundDeductedMinor, type FinanceRefundEvent } from "./refund";
 
 export type FinanceTransactionMetrics = {
   transactionId: string;
@@ -27,18 +28,36 @@ export type FinanceTransactionMetrics = {
   packageSalesMinor: number;
   productSalesMinor: number;
   otherCollectedMinor: number;
+  /** STORED_VALUE_TOP_UP collected cash: prepaid liability, not earned revenue. */
+  storedValueTopUpMinor: number;
   packageRedemptionValueMinor: number;
   storedValueRedemptionMinor: number;
+  /** CARD tender collected; card fees are not deducted (rate not configured). */
+  cardCollectedMinor: number;
+  /**
+   * Memo subset of collected already inside product/other buckets:
+   * bag/ticket items identified by item name containing 福袋/票券.
+   * Never added on top of collected.
+   */
+  ticketCollectedMinor: number;
   tender: TransactionTenderPresentation;
 };
 
 export type FinanceTotals = {
+  /** Gross collected from COMPLETED transactions, before refunds. */
   collectedRevenueMinor: number;
+  /** Completed refunds deducted in this period (refund-period basis). */
+  refundMinor: number;
+  /** Gross collected minus deducted refunds. */
+  netCollectedMinor: number;
+  cardCollectedMinor: number;
+  ticketCollectedMinor: number;
   serviceValueMinor: number;
   serviceCollectedMinor: number;
   packageSalesMinor: number;
   productSalesMinor: number;
   otherCollectedMinor: number;
+  storedValueTopUpMinor: number;
   packageRedemptionValueMinor: number;
   storedValueRedemptionMinor: number;
   expenseMinor: number;
@@ -94,10 +113,14 @@ export function presentFinanceTransaction(
   const tender = presentTransactionTender(transaction, catalog);
   const collected = transaction.status === "COMPLETED" ? tender.collectedMinor : 0;
   const types = transaction.items.map((item) => item.type);
-  const weights: Record<"SERVICE" | "PACKAGE_PURCHASE" | "PRODUCT" | "OTHER", number> = {
+  const weights: Record<
+    "SERVICE" | "PACKAGE_PURCHASE" | "PRODUCT" | "STORED_VALUE_TOP_UP" | "OTHER",
+    number
+  > = {
     SERVICE: 0,
     PACKAGE_PURCHASE: 0,
     PRODUCT: 0,
+    STORED_VALUE_TOP_UP: 0,
     OTHER: 0,
   };
   for (const item of transaction.items) {
@@ -105,19 +128,40 @@ export function presentFinanceTransaction(
     if (item.type === "SERVICE") weights.SERVICE += weight;
     else if (item.type === "PACKAGE_PURCHASE") weights.PACKAGE_PURCHASE += weight;
     else if (item.type === "PRODUCT") weights.PRODUCT += weight;
+    else if (item.type === "STORED_VALUE_TOP_UP") weights.STORED_VALUE_TOP_UP += weight;
     else weights.OTHER += weight;
   }
   const weightTotal =
-    weights.SERVICE + weights.PACKAGE_PURCHASE + weights.PRODUCT + weights.OTHER;
+    weights.SERVICE +
+    weights.PACKAGE_PURCHASE +
+    weights.PRODUCT +
+    weights.STORED_VALUE_TOP_UP +
+    weights.OTHER;
+  const ticketWeight = transaction.items
+    .filter(
+      (item) =>
+        (item.type === "PRODUCT" || item.type === "CUSTOM") &&
+        /福袋|票券/.test(item.nameSnapshot),
+    )
+    .reduce((sum, item) => sum + lineCollectedWeight(item.type, item.lineTotal), 0);
   let serviceCollectedMinor = 0;
   let packageSalesMinor = 0;
   let productSalesMinor = 0;
   let otherCollectedMinor = 0;
+  let storedValueTopUpMinor = 0;
   if (collected > 0 && weightTotal > 0) {
     serviceCollectedMinor = Math.round((collected * weights.SERVICE) / weightTotal);
     packageSalesMinor = Math.round((collected * weights.PACKAGE_PURCHASE) / weightTotal);
     productSalesMinor = Math.round((collected * weights.PRODUCT) / weightTotal);
-    otherCollectedMinor = collected - serviceCollectedMinor - packageSalesMinor - productSalesMinor;
+    storedValueTopUpMinor = Math.round(
+      (collected * weights.STORED_VALUE_TOP_UP) / weightTotal,
+    );
+    otherCollectedMinor =
+      collected -
+      serviceCollectedMinor -
+      packageSalesMinor -
+      productSalesMinor -
+      storedValueTopUpMinor;
   } else if (collected > 0) {
     otherCollectedMinor = collected;
   }
@@ -134,10 +178,21 @@ export function presentFinanceTransaction(
     packageSalesMinor,
     productSalesMinor,
     otherCollectedMinor,
+    storedValueTopUpMinor,
     packageRedemptionValueMinor:
       transaction.status === "COMPLETED" ? tender.packageRedemption?.redeemedValueMinor ?? 0 : 0,
     storedValueRedemptionMinor:
       transaction.status === "COMPLETED" ? tender.storedValueMinor : 0,
+    cardCollectedMinor:
+      transaction.status === "COMPLETED"
+        ? transaction.payments
+            .filter((payment) => payment.method === "CARD")
+            .reduce((sum, payment) => sum + Math.max(0, payment.amount), 0)
+        : 0,
+    ticketCollectedMinor:
+      collected > 0 && weightTotal > 0
+        ? Math.round((collected * ticketWeight) / weightTotal)
+        : 0,
     tender,
   };
 }
@@ -145,11 +200,16 @@ export function presentFinanceTransaction(
 export function emptyFinanceTotals(): FinanceTotals {
   return {
     collectedRevenueMinor: 0,
+    refundMinor: 0,
+    netCollectedMinor: 0,
+    cardCollectedMinor: 0,
+    ticketCollectedMinor: 0,
     serviceValueMinor: 0,
     serviceCollectedMinor: 0,
     packageSalesMinor: 0,
     productSalesMinor: 0,
     otherCollectedMinor: 0,
+    storedValueTopUpMinor: 0,
     packageRedemptionValueMinor: 0,
     storedValueRedemptionMinor: 0,
     expenseMinor: 0,
@@ -161,6 +221,7 @@ export function emptyFinanceTotals(): FinanceTotals {
 export function sumFinanceTotals(
   metrics: FinanceTransactionMetrics[],
   expenses: Expense[],
+  refunds: FinanceRefundEvent[] = [],
 ): FinanceTotals {
   const totals = emptyFinanceTotals();
   for (const row of metrics) {
@@ -170,13 +231,18 @@ export function sumFinanceTotals(
     totals.packageSalesMinor += row.packageSalesMinor;
     totals.productSalesMinor += row.productSalesMinor;
     totals.otherCollectedMinor += row.otherCollectedMinor;
+    totals.storedValueTopUpMinor += row.storedValueTopUpMinor;
     totals.packageRedemptionValueMinor += row.packageRedemptionValueMinor;
     totals.storedValueRedemptionMinor += row.storedValueRedemptionMinor;
+    totals.cardCollectedMinor += row.cardCollectedMinor;
+    totals.ticketCollectedMinor += row.ticketCollectedMinor;
   }
+  totals.refundMinor = sumRefundDeductedMinor(refunds);
+  totals.netCollectedMinor = totals.collectedRevenueMinor - totals.refundMinor;
   for (const expense of expenses) {
     totals.expenseMinor += expense.amountMinor;
   }
-  totals.operatingCashDeltaMinor = totals.collectedRevenueMinor - totals.expenseMinor;
+  totals.operatingCashDeltaMinor = totals.netCollectedMinor - totals.expenseMinor;
   return totals;
 }
 
@@ -236,6 +302,7 @@ export function buildFinanceTrend(
   range: FinanceDateRange,
   metrics: FinanceTransactionMetrics[],
   expenses: Expense[],
+  refunds: FinanceRefundEvent[] = [],
 ): FinanceTrendPoint[] {
   const collected = new Map<string, number>();
   const spent = new Map<string, number>();
@@ -244,6 +311,12 @@ export function buildFinanceTrend(
   }
   for (const row of expenses) {
     spent.set(row.expenseDate, (spent.get(row.expenseDate) ?? 0) + row.amountMinor);
+  }
+  // Trend collected is net: refunds deduct on the day the money went out.
+  for (const row of refunds) {
+    if (row.deductedMinor > 0) {
+      collected.set(row.refundYmd, (collected.get(row.refundYmd) ?? 0) - row.deductedMinor);
+    }
   }
   return eachYmd(range).map((ymd) => ({
     ymd,

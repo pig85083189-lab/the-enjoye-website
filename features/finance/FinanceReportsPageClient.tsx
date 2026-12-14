@@ -21,6 +21,7 @@ function incomeSourceSlices(ctx: FinanceWorkspaceContext): DonutSlice[] {
     { key: "SERVICE", label: FINANCE_INCOME_KIND_LABEL.SERVICE, amountMinor: ctx.totals.serviceCollectedMinor },
     { key: "PACKAGE_SALE", label: FINANCE_INCOME_KIND_LABEL.PACKAGE_SALE, amountMinor: ctx.totals.packageSalesMinor },
     { key: "PRODUCT", label: FINANCE_INCOME_KIND_LABEL.PRODUCT, amountMinor: ctx.totals.productSalesMinor },
+    { key: "STORED_VALUE_TOP_UP", label: "儲值加值（預收）", amountMinor: ctx.totals.storedValueTopUpMinor },
     { key: "OTHER", label: FINANCE_INCOME_KIND_LABEL.OTHER, amountMinor: ctx.totals.otherCollectedMinor },
   ];
   const whole = ctx.totals.collectedRevenueMinor;
@@ -31,13 +32,30 @@ function incomeSourceSlices(ctx: FinanceWorkspaceContext): DonutSlice[] {
 
 function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
   const expenseUnavailable = ctx.expenseAvailability === "unavailable";
+  const refundUnavailable = ctx.refundAvailability === "unavailable";
   return (
     <>
-      <section className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-3">
+      <section className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-2 min-[1200px]:grid-cols-4">
         <FinanceKpiCard
           primary
-          label="實收收入"
-          value={formatTwd(ctx.totals.collectedRevenueMinor)}
+          label={refundUnavailable ? "本期收款（未扣退款）" : "淨實收（扣退款）"}
+          hint={
+            refundUnavailable
+              ? "退款資料尚未啟用，這不是淨實收"
+              : `收款 ${formatTwd(ctx.totals.collectedRevenueMinor)} − 退款 ${formatTwd(ctx.totals.refundMinor)}`
+          }
+          value={formatTwd(
+            refundUnavailable
+              ? ctx.totals.collectedRevenueMinor
+              : ctx.totals.netCollectedMinor,
+          )}
+        />
+        <FinanceKpiCard
+          tone="expense"
+          label="本期退款（已扣減）"
+          hint="退款發生期扣減；已作廢不重複扣"
+          value={formatTwd(ctx.totals.refundMinor)}
+          pendingLabel={refundUnavailable ? "退款資料尚未啟用" : undefined}
         />
         <FinanceKpiCard
           tone="expense"
@@ -48,8 +66,15 @@ function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
         <FinanceKpiCard
           tone="delta"
           label="營運收支差額"
+          hint="淨實收 − 支出；非淨利，未扣刷卡手續費，預收未遞延認列"
           value={formatTwd(ctx.totals.operatingCashDeltaMinor)}
-          pendingLabel={expenseUnavailable ? EXPENSE_DELTA_PENDING_MESSAGE : undefined}
+          pendingLabel={
+            expenseUnavailable
+              ? EXPENSE_DELTA_PENDING_MESSAGE
+              : refundUnavailable
+                ? "退款資料尚未啟用，暫時算不出差額"
+                : undefined
+          }
         />
       </section>
       <div className="grid grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
@@ -62,9 +87,22 @@ function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
           />
           <ul className="mt-4 space-y-1 text-sm text-secondary-text">
             <li>服務收入 {formatTwd(ctx.totals.serviceCollectedMinor)}</li>
-            <li>套票銷售 {formatTwd(ctx.totals.packageSalesMinor)}</li>
+            <li>套票銷售（預收，尚未服務） {formatTwd(ctx.totals.packageSalesMinor)}</li>
+            <li>儲值加值（預收負債） {formatTwd(ctx.totals.storedValueTopUpMinor)}</li>
             <li>產品銷售 {formatTwd(ctx.totals.productSalesMinor)}</li>
             <li>其他 {formatTwd(ctx.totals.otherCollectedMinor)}</li>
+            <li>
+              福袋/票券（備註，已含在上方分類內，不另外加總）{" "}
+              {formatTwd(ctx.totals.ticketCollectedMinor)}
+            </li>
+            <li>
+              刷卡收款 {formatTwd(ctx.totals.cardCollectedMinor)}
+              （刷卡手續費尚未設定費率，未扣減）
+            </li>
+            <li>
+              本期預收增加（套票+儲值加值，尚未認列收入）{" "}
+              {formatTwd(ctx.totals.packageSalesMinor + ctx.totals.storedValueTopUpMinor)}
+            </li>
           </ul>
         </Card>
         <Card padding="md" className="flex min-h-[280px] flex-col">
@@ -87,11 +125,16 @@ function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
           )}
         </Card>
       </div>
-      <section className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-2">
+      <section className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-3">
         <FinanceKpiCard
-          label="本月服務價值"
+          label="本期服務價值"
           value={formatTwd(ctx.totals.serviceValueMinor)}
           hint="完成服務的價值，不含套票購買"
+        />
+        <FinanceKpiCard
+          label="儲值抵用"
+          value={formatTwd(ctx.totals.storedValueRedemptionMinor)}
+          hint="客人用儲值餘額付款，不計入本期實收"
         />
         <FinanceKpiCard
           label="套票抵用價值"
@@ -115,7 +158,7 @@ export function FinanceReportsPageClient({
       financeRemoteReadPilot={financeRemoteReadPilot}
       expenseRemoteWritePilot={expenseRemoteWritePilot}
       title="月報表"
-      description="查看每月的收入、支出與營運報表"
+      description="預設本月，可切換日/週/自訂；與營運總覽、收入紀錄同一口徑"
     >
       {(ctx) => <ReportsBody ctx={ctx} />}
     </FinanceWorkspace>

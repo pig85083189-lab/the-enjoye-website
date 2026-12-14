@@ -53,6 +53,10 @@ function buildFixtureContext(): FinanceWorkspaceContext {
     remoteStatus: "data",
     canCreateExpense: false,
     staffNameById: { "staff-001": "怡蓁" },
+    scopedRefunds: [],
+    refundAvailability: "ready",
+    refundMessage: "",
+    truncation: { expenses: false, refunds: false, transactionCount: transactions.length },
     refreshFinance: () => undefined,
   };
 }

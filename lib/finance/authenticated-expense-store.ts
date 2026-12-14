@@ -98,6 +98,25 @@ function mapRows(
   return rows.map((row) => expenseFromRemoteRow(row, ids));
 }
 
+export const EXPENSE_PAGE_SIZE = 1000;
+export const EXPENSE_LOAD_LIMIT = 20000;
+
+export type ExpenseListMeta = {
+  expenses: Expense[];
+  /** True when the load cap was hit; totals may be incomplete. */
+  truncated: boolean;
+  limit: number;
+};
+
+type PagedQueryBuilder = {
+  eq(column: string, value: string): PagedQueryBuilder;
+  order(column: string, options?: { ascending?: boolean }): PagedQueryBuilder;
+  range(from: number, to: number): PromiseLike<{
+    data: Record<string, unknown>[] | null;
+    error: { message: string; code?: string } | null;
+  }>;
+};
+
 export class AuthenticatedExpenseReadStore {
   constructor(private readonly client: IdentitySupabaseClient) {}
 
@@ -119,23 +138,71 @@ export class AuthenticatedExpenseReadStore {
     organizationAppId: string;
     locationAppId: string;
   }): Promise<Expense[]> {
-    const result = await this.client
-      .from("expenses")
-      .select(EXPENSE_SELECT)
-      .eq("organization_id", input.organizationDbId)
-      .eq("location_id", input.locationDbId);
-    if (result.error) {
-      if (isExpenseSchemaUnavailableError(result.error)) {
-        throw new ExpenseSchemaUnavailableError(result.error.message);
+    return (await this.listExpensesWithMeta(input)).expenses;
+  }
+
+  /**
+   * Paged load (PostgREST caps a single response, commonly 1000 rows) so a
+   * large ledger is never silently truncated. Stops at EXPENSE_LOAD_LIMIT
+   * and reports truncated=true instead of pretending the total is complete.
+   */
+  async listExpensesWithMeta(input: {
+    organizationDbId: string;
+    locationDbId: string;
+    organizationAppId: string;
+    locationAppId: string;
+  }): Promise<ExpenseListMeta> {
+    const makeBase = () =>
+      this.client
+        .from("expenses")
+        .select(EXPENSE_SELECT)
+        .eq("organization_id", input.organizationDbId)
+        .eq("location_id", input.locationDbId) as unknown as Partial<PagedQueryBuilder>;
+    const base = makeBase();
+    const mapAll = (rows: Record<string, unknown>[]) =>
+      rows.map((row) =>
+        expenseFromRemoteRow(row, {
+          organizationId: input.organizationAppId,
+          locationId: input.locationAppId,
+        }),
+      );
+    if (typeof base.order !== "function" || typeof base.range !== "function") {
+      const result = await (base as unknown as PromiseLike<{
+        data: Record<string, unknown>[] | null;
+        error: { message: string; code?: string } | null;
+      }>);
+      if (result.error) {
+        if (isExpenseSchemaUnavailableError(result.error)) {
+          throw new ExpenseSchemaUnavailableError(result.error.message);
+        }
+        throw new Error(result.error.message);
       }
-      throw new Error(result.error.message);
+      const rows = result.data ?? [];
+      return {
+        expenses: mapAll(rows),
+        truncated: rows.length >= EXPENSE_PAGE_SIZE,
+        limit: EXPENSE_PAGE_SIZE,
+      };
     }
-    return (result.data ?? []).map((row) =>
-      expenseFromRemoteRow(row as Record<string, unknown>, {
-        organizationId: input.organizationAppId,
-        locationId: input.locationAppId,
-      }),
-    );
+    const expenses: Expense[] = [];
+    let truncated = false;
+    for (let offset = 0; offset < EXPENSE_LOAD_LIMIT; offset += EXPENSE_PAGE_SIZE) {
+      const result = await (makeBase() as PagedQueryBuilder)
+        .order("expense_date", { ascending: false })
+        .order("id", { ascending: true })
+        .range(offset, offset + EXPENSE_PAGE_SIZE - 1);
+      if (result.error) {
+        if (isExpenseSchemaUnavailableError(result.error)) {
+          throw new ExpenseSchemaUnavailableError(result.error.message);
+        }
+        throw new Error(result.error.message);
+      }
+      const rows = result.data ?? [];
+      expenses.push(...mapAll(rows));
+      if (rows.length < EXPENSE_PAGE_SIZE) break;
+      if (offset + EXPENSE_PAGE_SIZE >= EXPENSE_LOAD_LIMIT) truncated = true;
+    }
+    return { expenses, truncated, limit: EXPENSE_LOAD_LIMIT };
   }
 
   async getExpenseByAppId(input: {
