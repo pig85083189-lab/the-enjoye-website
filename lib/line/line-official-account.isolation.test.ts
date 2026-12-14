@@ -3783,6 +3783,32 @@ describe("LINE Phase 1G.12 preview oneshot authorized send", () => {
   });
 });
 
+describe("LINE webhook URL for the managing owner", () => {
+  it("ensures and shows the webhook URL outside engineer diagnostics", () => {
+    const settings = source("features/line/LineOfficialAccountSettings.tsx");
+    const actions = source("lib/line/actions.ts");
+    // The webhook card renders before (outside) the engineer-only card.
+    expect(settings.indexOf("data-line-webhook-url")).toBeGreaterThan(-1);
+    expect(settings.indexOf("data-line-webhook-url")).toBeLessThan(
+      settings.indexOf("data-line-engineer-diagnostics"),
+    );
+    // Load and save ensure the URL on secretConfigured alone, with no
+    // engineer-organization gate, and failures surface a real message.
+    expect(settings).toMatch(/loaded\.data\?\.secretConfigured/);
+    expect(settings).toMatch(/next\.account\?\.secretConfigured/);
+    expect(settings).not.toMatch(
+      /secretConfigured &&\s*canShowLineEngineerDiagnostics/,
+    );
+    expect(settings).toMatch(/無法產生 Webhook URL：/);
+    expect(settings).toMatch(/window\.confirm\(/);
+    // Generic guidance for the current official account, no stale
+    // test-account-only restriction.
+    expect(settings).toMatch(/Use webhook/);
+    expect(settings).not.toMatch(/專用測試官方帳號|禁止改 THE ENJOYE/);
+    expect(actions).not.toMatch(/專用測試官方帳號|不要改 THE ENJOYE/);
+  });
+});
+
 function withShortTimeout(fetchImpl: typeof fetch): typeof fetch {
   return async (input, init) => {
     const controller = new AbortController();

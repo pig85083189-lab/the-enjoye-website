@@ -114,6 +114,10 @@ export function LineOfficialAccountSettings({
   });
   const [recipient, setRecipient] = useState<LineOwnerRecipientPublic | null>(null);
   const [webhook, setWebhook] = useState<LineWebhookPublicUrl | null>(null);
+  const [webhookFeedback, setWebhookFeedback] = useState<LineActionFeedback>({
+    kind: "idle",
+    message: "",
+  });
   const [bindCode, setBindCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [oneshotProbe, setOneshotProbe] = useState<LineOneshotReadOnlyProbePublic | null>(
@@ -139,12 +143,46 @@ export function LineOfficialAccountSettings({
     [loadState, account],
   );
 
+  // Webhook URL is for whoever can manage LINE in this organization, not
+  // engineer diagnostics: ensure it whenever the Channel Secret is saved.
+  async function ensureWebhookUrl(generation: number, showSuccess: boolean) {
+    try {
+      const ensured = await ensureLineWebhookPublicUrlAction({
+        organizationId: organization.id,
+      });
+      if (generation !== generationRef.current) return;
+      if (ensured.ok && ensured.data) {
+        setWebhook(ensured.data);
+        if (showSuccess) {
+          setWebhookFeedback({ kind: "success", message: ensured.message });
+        }
+      } else {
+        setWebhookFeedback({
+          kind: "error",
+          message: `無法產生 Webhook URL：${ensured.message}`,
+        });
+      }
+    } catch (error) {
+      if (generation !== generationRef.current) return;
+      setWebhookFeedback({
+        kind: "error",
+        message: `無法產生 Webhook URL：${
+          error instanceof Error && error.message
+            ? error.message
+            : LINE_SETTINGS_UNEXPECTED_ERROR
+        }`,
+      });
+    }
+  }
+
   useEffect(() => {
     if (!allowed || !connectionPilotEnabled) return;
     const generation = ++generationRef.current;
     void (async () => {
       try {
         setLoadState("loading");
+        setWebhook(null);
+        setWebhookFeedback({ kind: "idle", message: "" });
         const loaded = await loadLineOfficialAccountAction(organization.id);
         const next = applyLineSettingsLoadResult({
           generation,
@@ -157,26 +195,23 @@ export function LineOfficialAccountSettings({
         setAccount(next.account);
         if (next.account?.channelId) setChannelId(next.account.channelId);
         if (next.feedback.kind !== "idle") setCredentialFeedback(next.feedback);
+        let preparedWebhook: LineWebhookPublicUrl | null = null;
         if (canShowLineEngineerDiagnostics(organization.id)) {
           const prepared = await loadLineBroadcastPrepareAction(organization.id);
           if (generation === generationRef.current && prepared.ok && prepared.data) {
             setRecipient(prepared.data.recipient ?? null);
-            setWebhook(prepared.data.webhook ?? null);
+            preparedWebhook = prepared.data.webhook ?? null;
+            setWebhook(preparedWebhook);
             if (prepared.data.account) setAccount(prepared.data.account);
           }
-          if (
-            generation === generationRef.current &&
-            loaded.ok &&
-            loaded.data?.secretConfigured &&
-            !(prepared.ok && prepared.data?.webhook)
-          ) {
-            const ensured = await ensureLineWebhookPublicUrlAction({
-              organizationId: organization.id,
-            });
-            if (generation === generationRef.current && ensured.ok && ensured.data) {
-              setWebhook(ensured.data);
-            }
-          }
+        }
+        if (
+          generation === generationRef.current &&
+          loaded.ok &&
+          loaded.data?.secretConfigured &&
+          !preparedWebhook
+        ) {
+          await ensureWebhookUrl(generation, false);
         }
       } catch {
         if (generation !== generationRef.current) return;
@@ -312,16 +347,8 @@ export function LineOfficialAccountSettings({
                         setChannelAccessToken("");
                       }
                       setCredentialFeedback(next.feedback);
-                      if (
-                        next.account?.secretConfigured &&
-                        canShowLineEngineerDiagnostics(organization.id)
-                      ) {
-                        const ensured = await ensureLineWebhookPublicUrlAction({
-                          organizationId: organization.id,
-                        });
-                        if (generation === generationRef.current && ensured.ok && ensured.data) {
-                          setWebhook(ensured.data);
-                        }
+                      if (next.account?.secretConfigured) {
+                        await ensureWebhookUrl(generation, true);
                       }
                     } catch {
                       if (generation !== generationRef.current) return;
@@ -372,6 +399,101 @@ export function LineOfficialAccountSettings({
                 {account.botDisplayName ? ` · ${account.botDisplayName}` : ""}
               </p>
             ) : null}
+          </Card>
+
+          <Card data-line-webhook-url padding="lg" className="min-w-0 space-y-3">
+            <h2 className="text-[16px] font-semibold text-text">Webhook URL</h2>
+            <p className="text-[13px] text-secondary-text">
+              複製下方 URL，填到目前官方帳號的 LINE Developers Console → Messaging API →
+              Webhook settings，開啟 Use webhook，再按 Verify。輪替後舊 URL 立即失效，必須把新
+              URL 重新填回 LINE 並再次 Verify。
+            </p>
+            <input
+              className={`${fieldClass} max-w-full font-mono text-[12px]`}
+              readOnly
+              aria-label="Webhook URL"
+              value={
+                webhook?.url ??
+                (account?.secretConfigured
+                  ? "正在產生 Webhook URL…"
+                  : "請先保存 Channel Secret，系統會產生 URL")
+              }
+              onFocus={(event) => event.currentTarget.select()}
+            />
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || !webhook?.url}
+                onClick={() => {
+                  if (!webhook?.url) return;
+                  void navigator.clipboard.writeText(webhook.url).then(
+                    () =>
+                      setWebhookFeedback({
+                        kind: "success",
+                        message:
+                          "已複製 Webhook URL。請貼到目前官方帳號 Messaging API 的 Webhook settings，開啟 Use webhook 並按 Verify。",
+                      }),
+                    () =>
+                      setWebhookFeedback({
+                        kind: "error",
+                        message: "無法複製，請手動選取 URL。",
+                      }),
+                  );
+                }}
+              >
+                複製 Webhook URL
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy || loadState === "loading" || !account?.secretConfigured}
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      "輪替後舊 Webhook URL 立即失效，必須把新 URL 重新填回目前官方帳號的 Webhook settings 並按 Verify。確定要輪替嗎？",
+                    )
+                  ) {
+                    return;
+                  }
+                  const generation = ++generationRef.current;
+                  setBusy(true);
+                  setWebhookFeedback({ kind: "idle", message: "" });
+                  void (async () => {
+                    try {
+                      const result = await rotateLineWebhookPublicTokenAction({
+                        organizationId: organization.id,
+                      });
+                      if (generation !== generationRef.current) return;
+                      setWebhookFeedback(
+                        result.ok
+                          ? { kind: "success", message: result.message }
+                          : {
+                              kind: "error",
+                              message: `無法輪替 Webhook URL：${result.message}`,
+                            },
+                      );
+                      if (result.ok && result.data) setWebhook(result.data);
+                    } catch (error) {
+                      if (generation !== generationRef.current) return;
+                      setWebhookFeedback({
+                        kind: "error",
+                        message: `無法輪替 Webhook URL：${
+                          error instanceof Error && error.message
+                            ? error.message
+                            : LINE_SETTINGS_UNEXPECTED_ERROR
+                        }`,
+                      });
+                    } finally {
+                      if (generation === generationRef.current) setBusy(false);
+                    }
+                  })();
+                }}
+              >
+                輪替 URL
+              </Button>
+            </div>
+            <Feedback feedback={webhookFeedback} testId="webhook" />
           </Card>
 
           <Card padding="lg" className="space-y-3">
@@ -516,73 +638,6 @@ export function LineOfficialAccountSettings({
               店長用自己的 LINE 把驗證碼傳給本官方帳號。系統用 Webhook 簽章確認身分，不能手填
               User ID，也不能使用 Developers Console 的管理者 ID。
             </p>
-            <div data-line-webhook-url className="space-y-2">
-              <p className="text-sm font-medium text-text">專用測試官方帳號 Webhook URL</p>
-              <p className="text-[13px] text-secondary-text">
-                只填到<strong>新的測試官方帳號</strong>。禁止改 THE ENJOYE 既有 Webhook，也禁止覆蓋已保存的
-                THE ENJOYE 憑證。專用 webhook 主機核准後，此 URL 不會指向 Staff Preview 網域。
-              </p>
-              <input
-                className={`${fieldClass} font-mono text-[12px]`}
-                readOnly
-                value={webhook?.url ?? "請先保存 Channel Secret，系統會產生 URL"}
-                onFocus={(event) => event.currentTarget.select()}
-              />
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={busy || !webhook?.url}
-                  onClick={() => {
-                    if (!webhook?.url) return;
-                    void navigator.clipboard.writeText(webhook.url).then(
-                      () =>
-                        setBindFeedback({
-                          kind: "success",
-                          message: "已複製 Webhook URL。請只貼到專用測試官方帳號。",
-                        }),
-                      () =>
-                        setBindFeedback({
-                          kind: "error",
-                          message: "無法複製，請手動選取 URL。",
-                        }),
-                    );
-                  }}
-                >
-                  複製 Webhook URL
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={busy || loadState === "loading"}
-                  onClick={() => {
-                    const generation = ++generationRef.current;
-                    setBusy(true);
-                    void (async () => {
-                      try {
-                        const result = await rotateLineWebhookPublicTokenAction({
-                          organizationId: organization.id,
-                        });
-                        if (generation !== generationRef.current) return;
-                        setBindFeedback(
-                          result.ok
-                            ? { kind: "success", message: result.message }
-                            : { kind: "error", message: result.message },
-                        );
-                        if (result.ok && result.data) setWebhook(result.data);
-                      } catch {
-                        if (generation !== generationRef.current) return;
-                        setBindFeedback(lineActionCaughtError(LINE_SETTINGS_UNEXPECTED_ERROR));
-                      } finally {
-                        if (generation === generationRef.current) setBusy(false);
-                      }
-                    })();
-                  }}
-                >
-                  輪替 URL
-                </Button>
-              </div>
-            </div>
             <p className="text-sm text-text" data-line-owner-bind-status>
               {lineOwnerRecipientLabel(recipient)}
             </p>

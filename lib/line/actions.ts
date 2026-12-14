@@ -1056,8 +1056,8 @@ async function writeLineWebhookPublicToken(input: {
   return {
     ok: true,
     message: input.rotate
-      ? "已輪替 Webhook URL。請只填到專用測試官方帳號，不要改 THE ENJOYE。"
-      : "Webhook URL 已準備。請只填到專用測試官方帳號，不要改 THE ENJOYE。",
+      ? "已輪替 Webhook URL。請把新 URL 填到目前官方帳號 Messaging API 的 Webhook settings，開啟 Use webhook 並按 Verify。"
+      : "Webhook URL 已準備。請填到目前官方帳號 Messaging API 的 Webhook settings，開啟 Use webhook 並按 Verify。",
     data: {
       url: lineWebhookPublicUrl(input.organizationId, token),
       hint: tokenHintFromAccessToken(token),
