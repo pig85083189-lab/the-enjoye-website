@@ -16,7 +16,8 @@ export const BOOKING_APPROVAL_APP_URL_ENV = "BEAUTY_OS_BOOKING_APPROVAL_APP_URL"
 export type BookingApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type BookingLineNotificationStatus =
   | "QUEUED" | "SENDING" | "ACCEPTED" | "FAILED" | "SEND_CLOSED" | "UNBOUND";
-export type BookingLineNotificationKind = "STAFF_APPROVED" | "MANAGER_OVERDUE";
+export type BookingLineNotificationKind =
+  | "STAFF_APPROVED" | "MANAGER_OVERDUE" | "MANAGER_NEW" | "CUSTOMER_REJECTED";
 
 export function isPendingApproval(row: {
   status?: string | null;
@@ -120,4 +121,148 @@ export function buildManagerOverdueMessage(input: {
 
 export function canRetryNotification(status: string | null | undefined): boolean {
   return status === "FAILED" || status === "SEND_CLOSED" || status === "UNBOUND" || status === "QUEUED";
+}
+
+// ---------------------------------------------------------------------------
+// Manager approval inside LINE (postback buttons).
+// New pending booking -> push bound OWNER/MANAGER a buttons template ->
+// manager taps 確定通過/拒絕 -> webhook postback -> shared decide logic ->
+// staff push (approved) / customer notice (rejected). Postback data carries
+// only the appointment id; identity/role are re-verified server-side from the
+// bound LINE user, never trusted from the payload.
+// ---------------------------------------------------------------------------
+
+export type BookingApprovalPostback = {
+  decision: "APPROVED" | "REJECTED";
+  appointmentId: string;
+};
+
+const POSTBACK_PREFIX = "bka:v1:";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function bookingApprovalPostbackData(
+  decision: "APPROVED" | "REJECTED", appointmentId: string,
+): string {
+  return `${POSTBACK_PREFIX}${decision === "APPROVED" ? "approve" : "reject"}:${appointmentId}`;
+}
+
+export function parseBookingApprovalPostback(
+  data: string | null | undefined,
+): BookingApprovalPostback | null {
+  const parts = (data ?? "").trim().split(":");
+  if (parts.length !== 4 || `${parts[0]}:${parts[1]}:` !== POSTBACK_PREFIX) return null;
+  if (parts[2] !== "approve" && parts[2] !== "reject") return null;
+  if (!UUID_RE.test(parts[3] ?? "")) return null;
+  return {
+    decision: parts[2] === "approve" ? "APPROVED" : "REJECTED",
+    appointmentId: parts[3]!,
+  };
+}
+
+export type LinePostbackEvent = {
+  eventId: string | null;
+  isRedelivery: boolean;
+  sourceType: string | null;
+  userId: string | null;
+  replyToken: string | null;
+  data: string | null;
+};
+
+/** Extract postback events from a signature-verified LINE webhook payload. */
+export function extractLinePostbackEvents(payload: unknown): LinePostbackEvent[] {
+  if (!payload || typeof payload !== "object") return [];
+  const events = (payload as { events?: unknown }).events;
+  if (!Array.isArray(events)) return [];
+  return events.flatMap((event) => {
+    const row = event && typeof event === "object" ? (event as Record<string, unknown>) : {};
+    if (row.type !== "postback") return [];
+    const source = row.source && typeof row.source === "object"
+      ? (row.source as Record<string, unknown>) : {};
+    const postback = row.postback && typeof row.postback === "object"
+      ? (row.postback as Record<string, unknown>) : {};
+    const delivery = row.deliveryContext && typeof row.deliveryContext === "object"
+      ? (row.deliveryContext as Record<string, unknown>) : {};
+    return [{
+      eventId: typeof row.webhookEventId === "string" ? row.webhookEventId : null,
+      isRedelivery: delivery.isRedelivery === true,
+      sourceType: typeof source.type === "string" ? source.type : null,
+      userId: typeof source.userId === "string" ? source.userId : null,
+      replyToken: typeof row.replyToken === "string" ? row.replyToken : null,
+      data: typeof postback.data === "string" ? postback.data : null,
+    }];
+  });
+}
+
+export function buildManagerNewMessage(input: {
+  customerName: string; staffName: string; serviceName: string;
+  startsAt: string; endsAt: string; appUrl?: string | null;
+}): string {
+  const base = (input.appUrl ?? "").trim().replace(/\/$/, "");
+  return [
+    "【新預約待審核】",
+    `客人：${input.customerName || "（未填）"}`,
+    `被預約員工：${input.staffName || "（未填）"}`,
+    `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
+    `課程：${input.serviceName || "（未填）"}`,
+    "請按下方「確定通過」或「拒絕」；通過後會自動推播員工。",
+    `後台審核：${base ? `${base}/staff/booking-approvals` : "/staff/booking-approvals"}`,
+  ].join("\n");
+}
+
+export function buildCustomerRejectedMessage(input: {
+  customerName: string; serviceName: string; startsAt: string; endsAt: string;
+  reason?: string | null;
+}): string {
+  const lines = [
+    "【預約未成立】",
+    `${input.customerName || "您好"}，您預約的${input.serviceName || "課程"}（${formatTaipeiRange(input.startsAt, input.endsAt)}）經店家確認無法安排，該時段已取消。`,
+  ];
+  if (input.reason?.trim()) lines.push(`原因：${input.reason.trim()}`);
+  lines.push("歡迎改約其他時段，或聯絡店家協助安排。");
+  return lines.join("\n");
+}
+
+function clip(text: string, max: number): string {
+  const t = text.trim();
+  return t.length <= max ? t : `${t.slice(0, max - 1)}…`;
+}
+
+/**
+ * LINE buttons template (title <=40 chars, text <=160 with title,
+ * action label <=20, postback data <=300). altText is the full text
+ * fallback stored in the outbox message_text.
+ */
+export function buildManagerApprovalTemplateMessage(input: {
+  appointmentId: string;
+  customerName: string; staffName: string; serviceName: string;
+  startsAt: string; endsAt: string; overdue?: boolean;
+}): Record<string, unknown> {
+  const text = clip([
+    `客人：${input.customerName || "（未填）"}`,
+    `員工：${input.staffName || "（未填）"}`,
+    `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
+    `課程：${input.serviceName || "（未填）"}`,
+  ].join("\n"), 160);
+  return {
+    type: "template",
+    altText: clip(
+      `${input.overdue ? "【預約待審核逾時提醒】" : "【新預約待審核】"}\n${text}`, 400),
+    template: {
+      type: "buttons",
+      title: input.overdue ? "預約待審核逾時提醒" : "新預約待審核",
+      text,
+      actions: [
+        {
+          type: "postback", label: "確定通過",
+          data: bookingApprovalPostbackData("APPROVED", input.appointmentId),
+          displayText: "確定通過這筆預約",
+        },
+        {
+          type: "postback", label: "拒絕",
+          data: bookingApprovalPostbackData("REJECTED", input.appointmentId),
+          displayText: "拒絕這筆預約",
+        },
+      ],
+    },
+  };
 }

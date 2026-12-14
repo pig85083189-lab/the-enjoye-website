@@ -16,12 +16,14 @@ type Data = {
   pending: Appt[]; decided: Appt[]; notifications: Notif[];
   bindings: { staff_id: string; line_user_id_hint: string | null; status: string }[];
   staff: { user_id: string; display_name: string; role: string }[];
+  ownerBinding: { staff_user_id: string; line_user_id_hint: string | null } | null;
+  ownerBindingReadable: boolean;
   pushOpen: boolean; remindMinutes: number; sqlReady: boolean;
 };
 
 const PUSH_LABEL: Record<string, string> = {
   QUEUED: "待推播", SENDING: "推播中", ACCEPTED: "LINE 已推播",
-  FAILED: "推播失敗", SEND_CLOSED: "推播未開啟（未發送）", UNBOUND: "員工未綁 LINE（未發送）",
+  FAILED: "推播失敗", SEND_CLOSED: "推播未開啟（未發送）", UNBOUND: "收件人未綁 LINE（未發送）",
 };
 
 function when(a: Appt) {
@@ -74,7 +76,7 @@ export function BookingApprovalCenter() {
       <header>
         <h1 className="text-xl font-bold">預約審核</h1>
         <p className="mt-1 text-sm opacity-80">
-          客人預約先審核，通過後才推播官方 LINE 給被預約員工。待審核期間時段保留。
+          客人預約後會推播官方 LINE 給已綁定主管（客人／員工／時間／課程），主管在 LINE 按「確定通過」或「拒絕」，也可以在這裡審核；通過後自動推播員工，拒絕會通知已綁定客人。待審核期間時段保留。
           {!data.pushOpen && " 目前 LINE 推播開關未開啟：通過後只會記錄「未發送」，不會假裝已推播。"}
           {!data.sqlReady && " 資料表尚未就緒，請先執行 Booking SQL。"}
         </p>
@@ -91,6 +93,8 @@ export function BookingApprovalCenter() {
               <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900">待審核・時段保留</span>
               {a.overdue && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-800">逾時未審（超過 {data.remindMinutes} 分鐘）</span>}
               {!bound.has(a.staffId) && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs">員工未綁 LINE</span>}
+              {notifFor(a.id).some((n) => n.kind === "MANAGER_NEW" && n.status === "ACCEPTED")
+                && <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs text-sky-900">已推播主管 LINE</span>}
             </div>
             <p className="mt-2 text-sm">{when(a)}・{a.serviceName}・員工 {a.staffName}</p>
             {a.customerNote && <p className="mt-1 text-sm opacity-80">備註：{a.customerNote}</p>}
@@ -107,8 +111,13 @@ export function BookingApprovalCenter() {
       </section>
 
       <section className="space-y-3">
-        <h2 className="font-semibold">員工 LINE 綁定</h2>
-        <p className="text-sm opacity-80">產生綁定碼後，請員工在 10 分鐘內把碼傳到官方 LINE。已綁定：{bound.size} 人。</p>
+        <h2 className="font-semibold">員工／主管 LINE 綁定</h2>
+        <p className="text-sm opacity-80">產生綁定碼後，請對方在 10 分鐘內把碼傳到官方 LINE。主管（OWNER／MANAGER）綁定後才會收到新預約審核按鈕，也才能在 LINE 內通過／拒絕。已綁定：{bound.size} 人。
+          {data.ownerBindingReadable
+            ? (data.ownerBinding
+              ? ` 既有店長綁定：已綁（${data.ownerBinding.line_user_id_hint ?? "••••"}），主管通知會一併送到該 LINE。`
+              : " 既有店長綁定：未綁，請用下方綁定碼綁定主管。")
+            : " 既有店長綁定狀態讀不到（需先執行主管 LINE 審核 SQL），不代表未綁。"}</p>
         <div className="flex flex-wrap gap-2">
           {data.staff.map((s) => (
             <button key={s.user_id} disabled={busy === s.user_id}

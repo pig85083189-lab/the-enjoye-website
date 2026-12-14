@@ -19,6 +19,10 @@
     {
       "path": "/api/cron/special-activity-qualifications",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/booking-approval-reminders",
+      "schedule": "* * * * *"
     }
   ]
 }

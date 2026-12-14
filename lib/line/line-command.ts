@@ -103,6 +103,7 @@ export const LINE_BROADCAST_STALE_SENDING_SECONDS = 30;
 export const LINE_BOT_INFO_PATH = "/v2/bot/info";
 export const LINE_BROADCAST_PATH = "/v2/bot/message/broadcast";
 export const LINE_PUSH_PATH = "/v2/bot/message/push";
+export const LINE_REPLY_PATH = "/v2/bot/message/reply";
 export const LINE_QUOTA_PATH = "/v2/bot/message/quota";
 export const LINE_QUOTA_CONSUMPTION_PATH = "/v2/bot/message/quota/consumption";
 export const LINE_OAUTH_VERIFY_PATH = "/v2/oauth/verify";

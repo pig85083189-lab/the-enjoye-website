@@ -9,11 +9,15 @@ import { randomBytes } from "node:crypto";
 import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { getAuthenticatedStaffMembership, getServerStaffAuthUser } from "@/lib/staff-auth/server";
 import { decryptLineCredential } from "@/lib/line/line-crypto";
-import { hashLineBindCode, isLineUserId } from "@/lib/line/line-bind";
-import { executeLineTestPushHttp } from "@/lib/line/line-push-adapter";
+import { hashLineBindCode, hashLineUserId, isLineUserId } from "@/lib/line/line-bind";
+import {
+  executeLinePushMessagesHttp, executeLineReplyHttp, executeLineTestPushHttp,
+} from "@/lib/line/line-push-adapter";
 import {
   BOOKING_APPROVAL_APP_URL_ENV, approvalRemindMinutes, bookingLineRequestId,
-  buildManagerOverdueMessage, buildStaffApprovedMessage, canRetryNotification,
+  buildCustomerRejectedMessage, buildManagerApprovalTemplateMessage,
+  buildManagerNewMessage, buildManagerOverdueMessage, buildStaffApprovedMessage,
+  canRetryNotification, parseBookingApprovalPostback,
   BOOKING_APPROVAL_LIST_OR_FILTER, isApprovalOverdue,
   isBookingApprovalLinePushOpen, isPendingApproval,
   type BookingLineNotificationKind,
@@ -105,11 +109,19 @@ export async function listBookingApprovals(actor: ApprovalActor) {
   const members = await client.from("staff_auth_memberships")
     .select("user_id,display_name,role,is_active")
     .eq("organization_id", actor.organizationId).eq("is_active", true);
+  // Owner binding from the existing LINE owner-bind flow (one per org).
+  // Read may fail before the manager-approval SQL grants service_role;
+  // surface as "unknown" instead of pretending bound/unbound.
+  const ownerBinding = await client.from("line_owner_recipients")
+    .select("staff_user_id,line_user_id_hint,bound_at")
+    .eq("organization_id", actor.organizationId).maybeSingle();
   return { ok: true as const, data: {
     pending, decided,
     notifications: notifs.error ? [] : (notifs.data ?? []),
     bindings: bindings.error ? [] : (bindings.data ?? []),
     staff: members.error ? [] : (members.data ?? []),
+    ownerBinding: ownerBinding.error ? null : (ownerBinding.data ?? null),
+    ownerBindingReadable: !ownerBinding.error,
     pushOpen: isBookingApprovalLinePushOpen(actor.organizationId),
     remindMinutes: approvalRemindMinutes(),
     sqlReady: !notifs.error && !bindings.error,
@@ -137,14 +149,62 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
     return finish("SEND_CLOSED",
       "LINE 推播開關未開啟（BEAUTY_OS_BOOKING_APPROVAL_LINE_PUSH_OPEN／ORG），尚未發送");
   }
-  const binding = await client.from("line_staff_recipients")
-    .select("line_user_id_cipher,status")
-    .eq("organization_id", organizationId)
-    .eq("staff_id", String(n.recipient_staff_id)).maybeSingle();
-  const cipher = (binding.data as { line_user_id_cipher?: string } | null)?.line_user_id_cipher ?? "";
-  if (binding.error || !cipher.startsWith("v1.")
-      || (binding.data as { status?: string } | null)?.status !== "active") {
-    return finish("UNBOUND", "被預約員工尚未綁定官方 LINE，尚未發送");
+  const kind = String(n.kind ?? "") as BookingLineNotificationKind;
+  const recipientId = String(n.recipient_staff_id ?? "");
+  // Resolve the recipient LINE user id by kind. Fail-closed: any missing
+  // binding / unverified customer / unreadable secret records UNBOUND.
+  let recipientCipher = "";
+  let unboundMessage = "收件人尚未綁定官方 LINE，尚未發送";
+  if (kind === "CUSTOMER_REJECTED") {
+    // recipient_staff_id column holds the customer key (customers.id uuid).
+    const cust = await client.from("customers").select("id,app_id")
+      .eq("id", recipientId).maybeSingle();
+    const keys = [recipientId,
+      String((cust.data as { app_id?: string } | null)?.app_id ?? "")].filter(Boolean);
+    const binding = await client.from("line_customer_bindings")
+      .select("id,verified,status,confirmed_at")
+      .eq("organization_id", organizationId).in("customer_id", keys)
+      .eq("verified", true).eq("status", "active")
+      .not("confirmed_at", "is", null).maybeSingle();
+    const bindingId = String((binding.data as { id?: string } | null)?.id ?? "");
+    if (!binding.error && bindingId) {
+      const secret = await client.from("line_customer_binding_secrets")
+        .select("line_user_id_cipher").eq("binding_id", bindingId).maybeSingle();
+      recipientCipher = String(
+        (secret.data as { line_user_id_cipher?: string } | null)?.line_user_id_cipher ?? "");
+    }
+    unboundMessage = "客人尚未綁定（或未驗證）官方 LINE，拒絕通知尚未發送；請改用電話等管道聯絡客人";
+  } else {
+    const binding = await client.from("line_staff_recipients")
+      .select("line_user_id_cipher,status")
+      .eq("organization_id", organizationId)
+      .eq("staff_id", recipientId).maybeSingle();
+    if (!binding.error
+        && (binding.data as { status?: string } | null)?.status === "active") {
+      recipientCipher = String(
+        (binding.data as { line_user_id_cipher?: string } | null)?.line_user_id_cipher ?? "");
+    }
+    if (!recipientCipher.startsWith("v1.")
+        && (kind === "MANAGER_NEW" || kind === "MANAGER_OVERDUE")) {
+      // Fallback: manager bound through the existing owner-bind flow
+      // (line_owner_recipients, one per org) instead of a staff bind code.
+      const owner = await client.from("line_owner_recipients")
+        .select("staff_user_id").eq("organization_id", organizationId).maybeSingle();
+      if (!owner.error
+          && String((owner.data as { staff_user_id?: string } | null)?.staff_user_id ?? "")
+            === recipientId) {
+        const secret = await client.from("line_owner_recipient_secrets")
+          .select("line_user_id_cipher").eq("organization_id", organizationId).maybeSingle();
+        recipientCipher = String(
+          (secret.data as { line_user_id_cipher?: string } | null)?.line_user_id_cipher ?? "");
+      }
+    }
+    unboundMessage = kind === "STAFF_APPROVED"
+      ? "被預約員工尚未綁定官方 LINE，尚未發送"
+      : "主管尚未綁定官方 LINE（後台「預約審核」產生綁定碼，或既有店長綁定），尚未發送";
+  }
+  if (!recipientCipher.startsWith("v1.")) {
+    return finish("UNBOUND", unboundMessage);
   }
   const secret = await client.from("line_official_account_secrets")
     .select("channel_access_token_cipher").eq("organization_id", organizationId).maybeSingle();
@@ -154,9 +214,30 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
     return finish("FAILED", "找不到官方 LINE 憑證（line_official_account_secrets），尚未發送");
   }
   const token = decryptLineCredential(tokenCipher);
-  const userId = decryptLineCredential(cipher);
+  const userId = decryptLineCredential(recipientCipher);
   if (!token.ok || !userId.ok || !isLineUserId(userId.plaintext)) {
     return finish("FAILED", "LINE 憑證解密失敗（檢查 BEAUTY_OS_LINE_CREDENTIAL_KEY），尚未發送");
+  }
+  // Manager kinds carry approve/reject postback buttons, built fresh from
+  // the appointment so a stale button message is never sent after a decision.
+  let messages: Record<string, unknown>[] | null = null;
+  if (kind === "MANAGER_NEW" || kind === "MANAGER_OVERDUE") {
+    const appt = await client.from("appointments").select(APPT_COLUMNS)
+      .eq("id", String(n.appointment_id)).maybeSingle();
+    const row = appt.data as Record<string, unknown> | null;
+    if (appt.error || !row) return finish("FAILED", "找不到預約，主管通知尚未發送");
+    if (!isPendingApproval({
+      status: String(row.status ?? ""), appId: String(row.app_id ?? ""),
+      approvalStatus: (row.approval_status as string | null) ?? null,
+    })) {
+      return finish("FAILED", "這筆預約已審核，不再推播主管審核按鈕");
+    }
+    const a = mapAppointment(row);
+    messages = [buildManagerApprovalTemplateMessage({
+      appointmentId: a.id, customerName: a.customerName, staffName: a.staffName,
+      serviceName: a.serviceName, startsAt: a.startsAt, endsAt: a.endsAt,
+      overdue: kind === "MANAGER_OVERDUE",
+    })];
   }
   // Claim: only one concurrent attempt may move QUEUED/FAILED/... -> SENDING.
   const claimed = await client.from("booking_line_notifications")
@@ -165,11 +246,16 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
   if (claimed.error || !claimed.data?.length) {
     return { status: "SENDING", message: "另一位主管正在發送，未重複推播" };
   }
-  const result = await executeLineTestPushHttp({
-    accessToken: token.plaintext, lineUserId: userId.plaintext,
-    textBody: String(n.message_text ?? ""), requestId: String(n.request_id),
-    testPushOpen: true, // our own fail-closed gate above replaces the test-push gate
-  });
+  const result = messages
+    ? await executeLinePushMessagesHttp({
+        accessToken: token.plaintext, lineUserId: userId.plaintext,
+        messages, requestId: String(n.request_id), pushOpen: true,
+      })
+    : await executeLineTestPushHttp({
+        accessToken: token.plaintext, lineUserId: userId.plaintext,
+        textBody: String(n.message_text ?? ""), requestId: String(n.request_id),
+        testPushOpen: true, // our own fail-closed gate above replaces the test-push gate
+      });
   if (result.httpOk) {
     return finish("ACCEPTED", "LINE 已接受推播", {
       line_request_id: result.lineRequestId, http_status: result.httpStatus,
@@ -198,6 +284,35 @@ export async function decideBookingApproval(
     return { ok: true as const, message: "這筆預約已審核過，未重複推播", push: null };
   }
   let push: { status: string; message: string } | null = null;
+  if (decision === "REJECTED") {
+    // Slot already released by the RPC. Notify the customer if they have a
+    // verified LINE binding; otherwise the outbox records UNBOUND honestly.
+    // Staff are never pushed for a rejection.
+    let customerKey = String(outcome.customer_id ?? "");
+    if (!customerKey) {
+      const appt = await client.from("appointments").select("customer_id")
+        .eq("id", appointmentId).maybeSingle();
+      customerKey = String(
+        (appt.data as { customer_id?: string } | null)?.customer_id ?? "");
+    }
+    if (customerKey) {
+      const notificationId = await enqueue(client, {
+        organizationId: actor.organizationId, appointmentId,
+        kind: "CUSTOMER_REJECTED", recipientStaffId: customerKey,
+        message: buildCustomerRejectedMessage({
+          customerName: String(outcome.customer_name ?? ""),
+          serviceName: String(outcome.service_name ?? ""),
+          startsAt: String(outcome.starts_at ?? ""), endsAt: String(outcome.ends_at ?? ""),
+          reason,
+        }),
+      });
+      push = notificationId
+        ? await attemptPush(client, actor.organizationId, notificationId)
+        : { status: "FAILED", message: "客人通知紀錄建立失敗，請到清單重試" };
+    } else {
+      push = { status: "UNBOUND", message: "找不到客人識別，拒絕通知未發送；請改用電話等管道聯絡客人" };
+    }
+  }
   if (decision === "APPROVED") {
     const notificationId = await enqueue(client, {
       organizationId: actor.organizationId, appointmentId,
@@ -257,16 +372,157 @@ async function enqueue(client: Db, input: {
   organizationId: string; appointmentId: string; kind: BookingLineNotificationKind;
   recipientStaffId: string; message: string;
 }): Promise<string | null> {
+  const { id } = await enqueueTracked(client, input);
+  return id;
+}
+
+async function enqueueTracked(client: Db, input: {
+  organizationId: string; appointmentId: string; kind: BookingLineNotificationKind;
+  recipientStaffId: string; message: string;
+}): Promise<{ id: string | null; created: boolean; status: string | null }> {
   const requestId = bookingLineRequestId(input.appointmentId, input.kind, input.recipientStaffId);
   const inserted = await client.from("booking_line_notifications").insert({
     organization_id: input.organizationId, appointment_id: input.appointmentId,
     kind: input.kind, recipient_staff_id: input.recipientStaffId,
     request_id: requestId, message_text: input.message, status: "QUEUED",
-  }).select("id").maybeSingle();
-  if (!inserted.error && inserted.data) return String((inserted.data as { id: string }).id);
-  const existing = await client.from("booking_line_notifications").select("id")
+  }).select("id,status").maybeSingle();
+  if (!inserted.error && inserted.data) {
+    return { id: String((inserted.data as { id: string }).id), created: true, status: "QUEUED" };
+  }
+  const existing = await client.from("booking_line_notifications").select("id,status")
     .eq("request_id", requestId).maybeSingle();
-  return existing.data ? String((existing.data as { id: string }).id) : null;
+  return existing.data
+    ? { id: String((existing.data as { id: string }).id), created: false,
+        status: String((existing.data as { status?: string }).status ?? "") || null }
+    : { id: null, created: false, status: null };
+}
+
+async function managerStaffIds(client: Db, organizationId: string): Promise<string[]> {
+  const managers = await client.from("staff_auth_memberships")
+    .select("user_id").eq("organization_id", organizationId)
+    .eq("is_active", true).in("role", ["OWNER", "MANAGER"]);
+  return ((managers.data ?? []) as { user_id: string }[]).map((m) => String(m.user_id));
+}
+
+/**
+ * New pending bookings -> push every bound manager a buttons message.
+ * Member bookings are created on the member site (DB trigger marks PENDING),
+ * so the backend discovers them by scanning (cron, every minute). Outbox
+ * unique (appointment, kind, recipient) makes re-scans idempotent; rows
+ * recorded SEND_CLOSED/UNBOUND are retried once the gate opens / binding
+ * exists, while the booking is still pending and in the future.
+ */
+export async function notifyManagersNewPending(organizationId: string) {
+  const client = db();
+  if (!client) return { ok: false as const, message: "config missing", notified: 0 };
+  const uuid = await orgUuid(client, organizationId);
+  if (!uuid) return { ok: false as const, message: "org mapping missing", notified: 0 };
+  const since = new Date(Date.now() - 72 * 60 * 60_000).toISOString();
+  const appts = await client.from("appointments").select(APPT_COLUMNS)
+    .eq("organization_id", uuid).eq("status", "BOOKED")
+    .eq("approval_status", "PENDING").like("app_id", "apt-member-%")
+    .gte("approval_requested_at", since)
+    .gt("starts_at", new Date().toISOString())
+    .order("approval_requested_at", { ascending: true }).limit(50);
+  if (appts.error) return { ok: false as const, message: BOOKING_APPROVAL_SQL_HINT, notified: 0 };
+  const managerIds = await managerStaffIds(client, organizationId);
+  const gateOpen = isBookingApprovalLinePushOpen(organizationId);
+  let notified = 0;
+  for (const row of appts.data ?? []) {
+    const a = mapAppointment(row as Record<string, unknown>);
+    for (const managerId of managerIds) {
+      const tracked = await enqueueTracked(client, {
+        organizationId, appointmentId: a.id, kind: "MANAGER_NEW",
+        recipientStaffId: managerId,
+        message: buildManagerNewMessage({ ...a, appUrl: process.env[BOOKING_APPROVAL_APP_URL_ENV] }),
+      });
+      if (!tracked.id) continue;
+      // Attempt on first sight (records SEND_CLOSED/UNBOUND honestly), then
+      // only retry while the gate is open so attempts do not spin every minute.
+      if (tracked.created || (gateOpen && canRetryNotification(tracked.status))) {
+        await attemptPush(client, organizationId, tracked.id);
+        notified += 1;
+      }
+    }
+  }
+  return { ok: true as const, message: "done", notified };
+}
+
+/**
+ * Manager tapped 確定通過/拒絕 in LINE. Caller (webhook route) has already
+ * verified the Channel Secret signature and claimed the webhook event.
+ * Identity: bound LINE user -> staff (hash lookup, or owner-bind cipher
+ * compare) -> active OWNER/MANAGER membership. Decision goes through the
+ * same decideBookingApproval as the backstage, so double taps / backstage
+ * races hit ALREADY_DECIDED and never double-push.
+ */
+export async function handleManagerLinePostback(input: {
+  organizationId: string; lineUserId: string; data: string | null;
+  replyToken: string | null;
+}): Promise<{ handled: boolean; outcome: string }> {
+  const parsed = parseBookingApprovalPostback(input.data);
+  if (!parsed || !isLineUserId(input.lineUserId)) {
+    return { handled: false, outcome: "NOT_BOOKING_APPROVAL" };
+  }
+  const client = db();
+  const reply = async (text: string) => {
+    if (!client || !input.replyToken) return;
+    const secret = await client.from("line_official_account_secrets")
+      .select("channel_access_token_cipher")
+      .eq("organization_id", input.organizationId).maybeSingle();
+    const cipher = (secret.data as { channel_access_token_cipher?: string } | null)
+      ?.channel_access_token_cipher ?? "";
+    const token = cipher.startsWith("v1.") ? decryptLineCredential(cipher) : null;
+    if (!token?.ok) return;
+    await executeLineReplyHttp({
+      accessToken: token.plaintext, replyToken: input.replyToken,
+      messages: [{ type: "text", text }],
+    });
+  };
+  if (!client) return { handled: true, outcome: "CONFIG_MISSING" };
+
+  let staffId = "";
+  const byHash = await client.from("line_staff_recipients").select("staff_id,status")
+    .eq("organization_id", input.organizationId)
+    .eq("line_user_id_hash", hashLineUserId(input.lineUserId))
+    .eq("status", "active").maybeSingle();
+  if (!byHash.error && byHash.data) {
+    staffId = String((byHash.data as { staff_id?: string }).staff_id ?? "");
+  }
+  if (!staffId) {
+    const owner = await client.from("line_owner_recipients")
+      .select("staff_user_id").eq("organization_id", input.organizationId).maybeSingle();
+    const ownerStaffId = String(
+      (owner.data as { staff_user_id?: string } | null)?.staff_user_id ?? "");
+    if (!owner.error && ownerStaffId) {
+      const secret = await client.from("line_owner_recipient_secrets")
+        .select("line_user_id_cipher").eq("organization_id", input.organizationId).maybeSingle();
+      const cipher = String(
+        (secret.data as { line_user_id_cipher?: string } | null)?.line_user_id_cipher ?? "");
+      const opened = cipher.startsWith("v1.") ? decryptLineCredential(cipher) : null;
+      if (opened?.ok && opened.plaintext === input.lineUserId) staffId = ownerStaffId;
+    }
+  }
+  const membership = staffId
+    ? await client.from("staff_auth_memberships")
+        .select("user_id,role,display_name,is_active")
+        .eq("organization_id", input.organizationId).eq("user_id", staffId)
+        .eq("is_active", true).in("role", ["OWNER", "MANAGER"]).maybeSingle()
+    : { data: null, error: null };
+  if (!staffId || membership.error || !membership.data) {
+    await reply("這個 LINE 帳號沒有主管審核權限（需先在後台「預約審核」綁定，且身分為 OWNER／MANAGER）。");
+    return { handled: true, outcome: "FORBIDDEN" };
+  }
+  const m = membership.data as Record<string, unknown>;
+  const result = await decideBookingApproval(
+    { organizationId: input.organizationId, staffId,
+      role: String(m.role ?? ""), displayName: String(m.display_name ?? "") },
+    parsed.appointmentId, parsed.decision, null);
+  const pushNote = result.ok && result.push ? `\n${result.push.message}` : "";
+  await reply(result.ok
+    ? `${result.message}${pushNote}`
+    : `審核未完成：${result.message}。請到後台「預約審核」確認。`);
+  return { handled: true, outcome: result.ok ? parsed.decision : "FAILED" };
 }
 
 /** Overdue reminder: in-app list always shows it; LINE goes to bound managers. */
@@ -281,10 +537,7 @@ export async function runOverdueReminders(organizationId: string) {
     .eq("approval_status", "PENDING").like("app_id", "apt-member-%")
     .is("approval_reminded_at", null).lte("approval_requested_at", cutoff).limit(50);
   if (appts.error) return { ok: false as const, message: BOOKING_APPROVAL_SQL_HINT, reminded: 0 };
-  const managers = await client.from("staff_auth_memberships")
-    .select("user_id").eq("organization_id", organizationId)
-    .eq("is_active", true).in("role", ["OWNER", "MANAGER"]);
-  const managerIds = ((managers.data ?? []) as { user_id: string }[]).map((m) => String(m.user_id));
+  const managerIds = await managerStaffIds(client, organizationId);
   let reminded = 0;
   for (const row of appts.data ?? []) {
     const a = mapAppointment(row as Record<string, unknown>);

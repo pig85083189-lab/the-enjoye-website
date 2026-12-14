@@ -5,7 +5,11 @@ import {
   CONSUME_LINE_OWNER_BIND_PUBLIC_RPC,
   READ_LINE_WEBHOOK_CHANNEL_SECRET_CIPHER_RPC,
 } from "@/lib/line/line-command";
-import { createLineCustomerBindServerProof, hashLineBindCode } from "@/lib/line/line-bind";
+import {
+  createLineCustomerBindServerProof, hashLineBindCode, verifyLineWebhookSignature,
+} from "@/lib/line/line-bind";
+import { extractLinePostbackEvents } from "@/lib/booking-approval/domain";
+import { handleManagerLinePostback } from "@/lib/booking-approval/server";
 import { decryptLineCredential, encryptLineCredential } from "@/lib/line/line-crypto";
 import { evaluateLineWebhookAdmission } from "@/lib/line/line-webhook-host";
 import { processLineWebhookBind } from "@/lib/line/line-webhook";
@@ -67,6 +71,38 @@ export async function POST(
       ? String((payload as { channel_secret_cipher?: unknown }).channel_secret_cipher ?? "")
       : "";
   const opened = cipher.startsWith("v1.") ? decryptLineCredential(cipher) : null;
+  // Manager approval postback buttons: verify Channel Secret signature on
+  // the raw body, claim each webhook event once (redelivery = duplicate),
+  // then shared decide logic re-verifies bound manager identity/role.
+  let payloadJson: unknown = null;
+  try { payloadJson = JSON.parse(rawBody) as unknown; } catch { payloadJson = null; }
+  const postbacks = extractLinePostbackEvents(payloadJson)
+    .filter((e) => e.sourceType === "user" && e.userId && e.data);
+  if (postbacks.length) {
+    if (!opened?.ok || !verifyLineWebhookSignature({
+      rawBody, channelSecret: opened.plaintext, signature,
+    })) {
+      return json(403, { ok: false });
+    }
+    for (const event of postbacks) {
+      if (event.eventId) {
+        const claimed = await supabase.rpc(CLAIM_LINE_WEBHOOK_EVENT_RPC, {
+          p_organization_id: organizationId,
+          p_public_token: token,
+          p_event_id: event.eventId,
+        });
+        const row = claimed.data && typeof claimed.data === "object" ? claimed.data : {};
+        if ((row as { duplicate?: unknown }).duplicate === true) continue;
+      } else if (event.isRedelivery) {
+        continue;
+      }
+      await handleManagerLinePostback({
+        organizationId, lineUserId: event.userId!, data: event.data,
+        replyToken: event.replyToken,
+      });
+    }
+    return json(200, { ok: true, bound: false });
+  }
   const result = await processLineWebhookBind({
     organizationId,
     rawBody,
