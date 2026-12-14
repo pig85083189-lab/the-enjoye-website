@@ -20,9 +20,8 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
   const [dailySaving,setDailySaving]=useState(false);
   const [dailyEffective,setDailyEffective]=useState("");
   const [overtimeDate,setOvertimeDate]=useState("");
-  const [overtimeStart,setOvertimeStart]=useState("18:00");
-  const [overtimeEnd,setOvertimeEnd]=useState("20:00");
-  const [overtimeRows,setOvertimeRows]=useState<Array<{id:string;date:string;start:string;end:string;staffId?:string;staffDisplayName?:string;sticker?:OvertimeStickerId}>>([]);
+  const [overtimeDay,setOvertimeDay]=useState<{isWorkingDay:boolean;onLeave:boolean;cutoffTime:string|null;workingEnd:string|null;markerId:string|null}|null>(null);
+  const [overtimeRows,setOvertimeRows]=useState<Array<{id:string;date:string;cutoffTime:string|null;staffId?:string;staffDisplayName?:string;sticker?:OvertimeStickerId}>>([]);
   const [overtimeSticker,setOvertimeSticker]=useState<OvertimeStickerId>(DEFAULT_OVERTIME_STICKER);
   const [overtimeReady,setOvertimeReady]=useState<boolean|null>(null);
   const [viewerStaffId,setViewerStaffId]=useState("");
@@ -129,85 +128,93 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
     const last = String(new Date(y, mo, 0).getDate()).padStart(2, "0");
     const params = new URLSearchParams({locationId,from:month+"-01",to:month+"-"+last});
     try {
-      const response = await fetch("/api/staff/my-overtime?"+params,{cache:"no-store"});
+      const response = await fetch("/api/staff/no-overtime?"+params,{cache:"no-store"});
       const result = await response.json().catch(()=>null);
       if (!response.ok) {
         setOvertimeReady(false); setOvertimeRows([]);
-        if (result?.error==="OVERTIME_NOT_READY") setOvertimeHint("加班開放功能尚未啟用（資料庫還沒建立加班時段表）。請管理員先在 Booking 資料庫執行加班 SQL，執行前無法儲存加班，也不會開放任何時段。");
+        setOvertimeHint("不加班標記功能尚未啟用（資料庫還沒建立不加班標記表）。請管理員先在 Booking 資料庫執行不加班 SQL；執行前無法標記，晚間仍依預設開放。");
         return;
       }
-      setOvertimeReady(true); setOvertimeRows(result.overtime ?? []); setViewerStaffId(result.viewer?.staffId ?? "");
+      setOvertimeReady(result.ready!==false); setOvertimeRows(result.noOvertime ?? []);
+      if (result.ready===false) setOvertimeHint("不加班標記功能尚未啟用（資料庫還沒建立不加班標記表）。請管理員先在 Booking 資料庫執行不加班 SQL；執行前無法標記，晚間仍依預設開放。");
+      setViewerStaffId(result.viewer?.staffId ?? "");
     } catch { setOvertimeReady(false); setOvertimeRows([]); }
   };
   useEffect(() => { void loadOvertimeMonth(); },[locationId,month,refresh]);
   const overtimeByDate = useMemo(() => {
-    const map = new Map<string,Array<{id:string;date:string;start:string;end:string;staffId?:string;staffDisplayName?:string;sticker?:OvertimeStickerId}>>();
+    const map = new Map<string,Array<{id:string;date:string;cutoffTime:string|null;staffId?:string;staffDisplayName?:string;sticker?:OvertimeStickerId}>>();
     for (const row of overtimeRows) map.set(row.date,[...(map.get(row.date) ?? []),row]);
     return map;
   },[overtimeRows]);
   const pickOvertimeDate = async (date: string) => {
-    setOvertimeDate(date); setError(""); setNotice("");
+    setOvertimeDate(date); setOvertimeDay(null); setError(""); setNotice("");
     const params = new URLSearchParams({locationId,from:date,to:date});
     try {
-      const response = await fetch("/api/staff/my-overtime?"+params,{cache:"no-store"});
+      const response = await fetch("/api/staff/no-overtime?"+params,{cache:"no-store"});
       const result = await response.json().catch(()=>null);
-      if (!response.ok) {
+      if (!response.ok || !result?.day) {
         setOvertimeReady(false);
-        if (result?.error==="OVERTIME_NOT_READY") setOvertimeHint("加班開放功能尚未啟用（資料庫還沒建立加班時段表）。請管理員先在 Booking 資料庫執行加班 SQL，執行前無法儲存加班，也不會開放任何時段。");
+        setOvertimeHint("無法確認這天的班表，請重新整理後再試。");
         return;
       }
-      setOvertimeReady(true);
-      if (result.defaultWindow) { setOvertimeStart(result.defaultWindow.start); setOvertimeEnd(result.defaultWindow.end); }
-      setOvertimeHint(result.onLeave
-        ? "這一天是排休日。開放加班後，只有你選的這段時間可以預約，其餘時間仍是休假。"
-        : result.working?.isWorking
-          ? "你這天的下班時間是 "+result.working.endTime+"，加班從下班後開始開放。沒開放的下班後時段，客人還是約不到。"
-          : "這一天沒有固定班表，開放你選的這段時間給客人預約。");
+      setOvertimeReady(result.ready!==false);
+      if (result.ready===false) setOvertimeHint("不加班標記功能尚未啟用，請管理員先在 Booking 資料庫執行不加班 SQL；執行前無法標記，晚間仍依預設開放。");
+      const day = result.day;
+      setOvertimeDay({
+        isWorkingDay: Boolean(day.isWorkingDay),
+        onLeave: Boolean(day.onLeave),
+        cutoffTime: day.cutoffTime ?? null,
+        workingEnd: day.working?.endTime ?? null,
+        markerId: day.marker?.id ?? null,
+      });
+      if (day.marker?.sticker) setOvertimeSticker(day.marker.sticker);
+      setOvertimeHint(!day.isWorkingDay
+        ? "這一天是休假日，整天不可預約，也不能加班，不用標記不加班。"
+        : day.marker
+          ? "這一天已標記不加班"+(day.marker.cutoffTime ? "，課程加緩衝至 "+day.marker.cutoffTime+"，晚間不可預約。" : "。")
+          : day.cutoffTime
+            ? "上班日 10:00–20:30 預設開放預約（含下班後加班）。標記不加班後，課程加 30 分鐘緩衝要在 "+day.cutoffTime+"（正常下班）前結束，晚間關閉。"
+            : "你的班表已到 20:30 之後，標記不加班不會縮短正常班；最後接客仍是 19:00，課程加緩衝 20:30 前結束。");
     } catch { setOvertimeReady(false); }
   };
   const saveOvertime = async () => {
-    if (!overtimeDate || submitting || overtimeReady!==true) return;
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(overtimeStart) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(overtimeEnd) || overtimeStart>=overtimeEnd) {
-      setError("加班結束時間必須晚於開始時間。"); return;
-    }
+    if (!overtimeDate || submitting || overtimeReady!==true || !overtimeDay?.isWorkingDay || overtimeDay.markerId) return;
     setSubmitting(true); setError(""); setNotice("");
     try {
-      const response = await fetch("/api/staff/my-overtime",{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({locationId,action:"create",date:overtimeDate,start:overtimeStart,end:overtimeEnd,sticker:overtimeSticker})});
+      const response = await fetch("/api/staff/no-overtime",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({locationId,action:"mark",date:overtimeDate,sticker:overtimeSticker})});
       const result = await response.json().catch(()=>null);
       if (!response.ok) {
         const messages: Record<string,string> = {
-          OVERTIME_NOT_READY:"加班開放功能尚未啟用，請管理員先執行加班 SQL。",
-          START_BEFORE_SHIFT_END:"加班時段要從下班時間之後開始；上班時間內本來就可以預約。",
-          OVERLAP_EXISTING:"這段時間已經開放加班了，請調整時間。",
-          OVERTIME_OVERLAP:"這段時間已經開放加班了，請調整時間。",
-          OVERTIME_BREAK_CONFLICT:"這段時間跟你的休息時段重疊，請先調整休息或加班時間。",
-          OVERTIME_IN_PAST:"這段加班時間已經結束了，請選未來的時間。",
-          TOO_LONG:"一次加班開放最多 8 小時，請縮短時段。",
+          NO_OVERTIME_NOT_READY:"不加班標記功能尚未啟用，請管理員先在 Booking 資料庫執行不加班 SQL。",
+          NO_OVERTIME_HAS_APPOINTMENT:"這天晚間已經有客人預約（或緩衝會進入晚間），不能標記不加班。請先聯絡客人改時間或取消預約，再回來標記。",
+          NO_OVERTIME_DAY_OFF:"這一天是休假日，整天不可預約，也不能加班，不用標記不加班。",
+          NO_OVERTIME_ALREADY_MARKED:"這一天已經標記不加班了。",
         };
-        throw new Error(messages[result?.error] ?? "儲存加班失敗，請稍後再試。");
+        throw new Error(messages[result?.error] ?? "標記不加班失敗，請稍後再試。");
       }
-      setNotice("已開放 "+overtimeDate+" "+overtimeStart+"–"+overtimeEnd+" 加班，這段時間可以預約。"+(result?.stickerSaved===false?(" 貼紙沒有存下來（"+(result?.stickerError||"STICKER_UPDATE_FAILED")+"），先顯示預設鬧鐘，請把這個代碼告訴管理員。"):""));
+      setNotice("已標記 "+overtimeDate+" 不加班"+(result?.cutoffTime ? "，課程加緩衝至 "+result.cutoffTime+"，晚間不可預約。" : "。"));
+      setOvertimeDay(day=>day?{...day,markerId:result?.marked ?? "marked"}:day);
       setRefresh(n=>n+1);
-    } catch(e){ setError(e instanceof Error?e.message:"儲存加班失敗"); }
+    } catch(e){ setError(e instanceof Error?e.message:"標記不加班失敗"); }
     finally{ setSubmitting(false); }
   };
-  const cancelOvertime = async (row:{id:string;date:string;start:string;end:string}) => {
-    if (submitting || !window.confirm("確定取消 "+row.date+" "+row.start+"–"+row.end+" 的加班開放嗎？取消後這段時間就不能預約了。")) return;
+  const cancelOvertime = async (row:{id:string;date:string}) => {
+    if (submitting || !window.confirm("確定取消 "+row.date+" 的不加班標記嗎？取消後晚間恢復預設開放預約（至 20:30）。")) return;
     setSubmitting(true); setError(""); setNotice("");
     try {
-      const response = await fetch("/api/staff/my-overtime",{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({locationId,action:"cancel",id:row.id})});
+      const response = await fetch("/api/staff/no-overtime",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({locationId,action:"unmark",id:row.id})});
       const result = await response.json().catch(()=>null);
       if (!response.ok) {
-        throw new Error(result?.error==="OVERTIME_HAS_APPOINTMENT"
-          ? "這段加班時間已經有客人預約，不能直接取消加班。請先聯絡客人改時間或取消預約，再回來取消加班。"
-          : result?.error==="OVERTIME_NOT_READY" ? "加班開放功能尚未啟用，請管理員先執行加班 SQL。"
-          : "取消加班失敗，請重新整理後再試。");
+        throw new Error(result?.error==="NO_OVERTIME_NOT_READY"
+          ? "不加班標記功能尚未啟用，請管理員先在 Booking 資料庫執行不加班 SQL。"
+          : "取消不加班失敗，請重新整理後再試。");
       }
-      setNotice("已取消 "+row.date+" "+row.start+"–"+row.end+" 的加班開放。");
+      setNotice("已取消 "+row.date+" 的不加班標記，晚間恢復預設開放。");
+      if (overtimeDate===row.date) setOvertimeDay(day=>day?{...day,markerId:null}:day);
       setRefresh(n=>n+1);
-    } catch(e){ setError(e instanceof Error?e.message:"取消加班失敗"); }
+    } catch(e){ setError(e instanceof Error?e.message:"取消不加班失敗"); }
     finally{ setSubmitting(false); }
   };
   const submit = async () => {
@@ -253,12 +260,12 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
   return (
     <section className="leave-page">
       <div className="leave-heading"><span className="leave-heading-icon">▦</span><div><h1>我的休假</h1>
-      <p>管理整天排休、特殊休息時間、每日固定休息時間與加班開放時段。</p></div></div><div className="leave-intro"><strong>休假與休息設定</strong><span>選擇日期後，在下方設定休假或休息時段</span></div>
+      <p>管理整天排休、特殊休息時間、每日固定休息時間與不加班標記。</p></div></div><div className="leave-intro"><strong>休假與休息設定</strong><span>選擇日期後，在下方設定休假或休息時段</span></div>
       <div className="leave-steps">
         <button type="button" className={phase==="leave"?"current":""} onClick={()=>setPhase("leave")}>① 整月複選排休</button>
         <button type="button" className={phase==="special"?"current":""} disabled={selected.length>0} onClick={()=>setPhase("special")}>② 特殊休息時段</button>
         <button type="button" className={phase==="daily"?"current":""} disabled={selected.length>0} onClick={()=>setPhase("daily")}>③ 統一休息時間</button>
-        <button type="button" className={phase==="overtime"?"current":""} disabled={selected.length>0} onClick={()=>setPhase("overtime")}>④ 加班開放</button>
+        <button type="button" className={phase==="overtime"?"current":""} disabled={selected.length>0} onClick={()=>setPhase("overtime")}>④ 不加班標記</button>
       </div>
       <div className="leave-calendar-wrap"><div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
         <button type="button" disabled={currentMonth <= minMonth} onClick={() => shift(-1)} aria-label="上個月">‹</button>
@@ -287,11 +294,11 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
               background: (picked||activeDate===date) ? "#f5e5e9" : request?.status === "rejected" ? "#fff0e8" : already ? "#e8f1e8" : "transparent",
               opacity: valid ? 1 : 0.4, fontWeight: (picked||activeDate===date) ? 700 : 400 }}>
             {Number(date.slice(-2))}{request && <span style={{display:"block",fontSize:10}}>{request.status==="rejected"?"退回":request.status==="approved"?"已排休":request.status==="pending"?"舊制待審":"取消"}</span>}
-            {(overtimeByDate.get(date) ?? []).slice(0,1).map(row=><span key={row.id} style={{display:"flex",height:30,alignItems:"center",justifyContent:"center"}} aria-label={"加班貼紙"}><img src={overtimeStickerImage(row.sticker).src} alt="" draggable={false} style={{display:"block",maxWidth:"100%",maxHeight:"100%",objectFit:"contain"}} /></span>)}{(overtimeByDate.get(date) ?? []).map(row=><span key={row.id+"-t"} style={{display:"block",fontSize:10,color:"#fff",background:"#a63d40",borderRadius:3,padding:"1px 2px",fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.start}–{row.end} 加班</span>)}
+            {(overtimeByDate.get(date) ?? []).slice(0,1).map(row=><span key={row.id} style={{display:"flex",height:30,alignItems:"center",justifyContent:"center"}} aria-label={"不加班貼紙"}><img src={overtimeStickerImage(row.sticker).src} alt="" draggable={false} style={{display:"block",maxWidth:"100%",maxHeight:"100%",objectFit:"contain"}} /></span>)}{(overtimeByDate.get(date) ?? []).map(row=><span key={row.id+"-t"} style={{display:"block",fontSize:10,color:"#fff",background:"#a63d40",borderRadius:3,padding:"1px 2px",fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>不加班{row.cutoffTime ? " 至"+row.cutoffTime : ""}</span>)}
           </button>;
         })}
       </div>
-      <div className="leave-legend"><span>● 已排休</span><span style={{color:"#8a6a4a",fontWeight:700}}>加班＝已開放預約</span><span>▢ {phase==="leave"?"點日期複選／取消":"點日期設定特殊時段"}</span></div></div><div className="leave-cards"><div className="leave-card" hidden={phase!=="leave"}>
+      <div className="leave-legend"><span>● 已排休</span><span style={{color:"#8a6a4a",fontWeight:700}}>不加班＝晚間關閉</span><span>▢ {phase==="leave"?"點日期複選／取消":"點日期設定特殊時段"}</span></div></div><div className="leave-cards"><div className="leave-card" hidden={phase!=="leave"}>
       {loading && <p role="status">正在載入已申請的休假…</p>}
       {readFailed && <button type="button" onClick={()=>setRefresh(n=>n+1)} style={{marginTop:12,padding:10,border:"1px solid #ddd",borderRadius:8}}>重新讀取月曆</button>}
       <h2 style={{fontSize:19,marginTop:4}}>▦　排休日期</h2>
@@ -350,25 +357,26 @@ export function MyLeaveCalendar({ locationId }: { locationId: string }) {
       </div></div>
 
       <div className="leave-card" hidden={phase!=="overtime"}>
-        <h2 style={{fontSize:18,marginBottom:8}}>加班開放時段</h2>
-        <p style={{fontSize:13,color:"#756d70"}}>今天可以加班做客人時，點月曆日期（排休日也可以），選加班開始與結束時間，儲存後這段時間變成可以預約。沒開放的下班後時段，客人還是約不到。</p>
-        {overtimeReady===false && <p role="alert" style={{color:"#b22b3b",fontSize:13,marginTop:10}}>{overtimeHint || "加班開放功能尚未啟用，請管理員先執行加班 SQL。"}</p>}
-        <strong style={{display:"block",marginTop:12}}>{overtimeDate?overtimeDate+" 加班時段":"請先點選月曆日期"}</strong>
-        {overtimeDate && overtimeReady===true && overtimeHint && <p style={{fontSize:13,color:"#756d70",marginTop:6}}>{overtimeHint}</p>}
-        <div style={{display:"flex",gap:8,marginTop:12}}>
-          <label style={{flex:1}}>加班開始<input type="time" value={overtimeStart} disabled={submitting||overtimeReady!==true||!overtimeDate} onChange={e=>setOvertimeStart(e.target.value)} style={{display:"block",width:"100%",padding:10,border:"1px solid #ddd",borderRadius:8,minHeight:44}} /></label>
-          <label style={{flex:1}}>加班結束<input type="time" value={overtimeEnd} disabled={submitting||overtimeReady!==true||!overtimeDate} onChange={e=>setOvertimeEnd(e.target.value)} style={{display:"block",width:"100%",padding:10,border:"1px solid #ddd",borderRadius:8,minHeight:44}} /></label>
-        </div>
-        <div style={{marginTop:14}}><span style={{fontSize:13,fontWeight:700,color:"#8a6a4a"}}>加班貼紙</span>
-        <div style={{display:"flex",flexWrap:"wrap",gap:8,marginTop:8}} role="group" aria-label="選擇加班貼紙">
+        <h2 style={{fontSize:18,marginBottom:8}}>不加班標記</h2>
+        <p style={{fontSize:13,color:"#756d70"}}>上班日 10:00–20:30 預設開放預約（含下班後加班），不用另外開放。只有不加班那天，點月曆日期標記「不加班」，晚間就會關閉。休假日整天不可預約，也不能加班。</p>
+        {overtimeReady===false && <p role="alert" style={{color:"#b22b3b",fontSize:13,marginTop:10}}>{overtimeHint || "不加班標記功能尚未啟用，請管理員先在 Booking 資料庫執行不加班 SQL。"}</p>}
+        <strong style={{display:"block",marginTop:12}}>{overtimeDate?overtimeDate+" 不加班標記":"請先點選月曆日期"}</strong>
+        {overtimeDate && overtimeHint && <p style={{fontSize:13,color:"#756d70",marginTop:6}}>{overtimeHint}</p>}
+        {overtimeDate && overtimeDay?.isWorkingDay && !overtimeDay.markerId && <>
+        <div style={{marginTop:14}}><span style={{fontSize:13,fontWeight:700,color:"#8a6a4a"}}>不加班貼紙</span>
+        <div style={{display:"flex",flexWrap:"wrap",gap:8,marginTop:8}} role="group" aria-label="選擇不加班貼紙">
           {OVERTIME_STICKERS.map(item=><button key={item.id} type="button" aria-pressed={overtimeSticker===item.id} aria-label={item.label} title={item.label} disabled={submitting||overtimeReady!==true} onClick={()=>setOvertimeSticker(item.id)} style={{width:76,minHeight:64,padding:6,borderRadius:12,border:overtimeSticker===item.id?"2px solid #b08968":"1px solid #e8dcc8",background:overtimeSticker===item.id?"#f3e5d3":"#faf3e7"}}><img src={item.src} alt="" draggable={false} style={{display:"block",width:"100%",height:42,objectFit:"contain"}} /><span style={{display:"block",fontSize:11,fontWeight:700,color:"#8a6a4a",marginTop:2}}>{item.label}</span></button>)}
         </div></div>
-        <button type="button" disabled={submitting||overtimeReady!==true||!overtimeDate} onClick={saveOvertime} style={{width:"100%",padding:14,marginTop:14,background:"#9b6575",color:"white",borderRadius:10,opacity:submitting||overtimeReady!==true||!overtimeDate?.5:1}}>{submitting?"儲存中…":"開放這段加班時間"}</button>
-        <h3 style={{fontSize:15,marginTop:20,marginBottom:8}}>本月已開放加班（{overtimeRows.length} 段）</h3>
-        {overtimeReady===true && overtimeRows.length===0 && <p style={{fontSize:13,color:"#756d70"}}>本月還沒有開放加班。</p>}
+        <button type="button" disabled={submitting||overtimeReady!==true} onClick={saveOvertime} style={{width:"100%",padding:14,marginTop:14,background:"#b08968",color:"white",borderRadius:10,opacity:submitting||overtimeReady!==true?.5:1}}>{submitting?"儲存中…":"標記這天不加班"}</button>
+        </>}
+        {overtimeDate && overtimeDay?.markerId && overtimeDay.markerId!=="marked" && (
+          <button type="button" disabled={submitting} onClick={()=>cancelOvertime({id:overtimeDay.markerId!,date:overtimeDate})} style={{width:"100%",padding:14,marginTop:14,background:"#faf3e7",color:"#8a6a4a",border:"1px solid #e8dcc8",borderRadius:10}}>取消不加班（晚間恢復預設開放）</button>
+        )}
+        <h3 style={{fontSize:15,marginTop:20,marginBottom:8}}>本月不加班標記（{overtimeRows.length} 天）</h3>
+        {overtimeReady===true && overtimeRows.length===0 && <p style={{fontSize:13,color:"#756d70"}}>本月還沒有不加班標記，晚間依預設開放。</p>}
         {overtimeRows.map(row=><div key={row.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginTop:10}}>
-          <span style={{display:"flex",alignItems:"center",gap:8,minWidth:0}}><img src={overtimeStickerImage(row.sticker).src} alt={overtimeStickerImage(row.sticker).label} draggable={false} style={{width:52,height:36,objectFit:"contain",flexShrink:0}} /><span>{row.staffDisplayName ? row.staffDisplayName+"　" : ""}{row.date}　加班 {row.start}–{row.end}</span></span>
-          {(!viewerStaffId || row.staffId===viewerStaffId) && <button type="button" disabled={submitting} onClick={()=>cancelOvertime(row)} style={{minHeight:44}}>取消加班</button>}
+          <span style={{display:"flex",alignItems:"center",gap:8,minWidth:0}}><img src={overtimeStickerImage(row.sticker).src} alt={overtimeStickerImage(row.sticker).label} draggable={false} style={{width:52,height:36,objectFit:"contain",flexShrink:0}} /><span>{row.staffDisplayName ? row.staffDisplayName+"　" : ""}{row.date}　不加班{row.cutoffTime ? "（至 "+row.cutoffTime+"）" : ""}</span></span>
+          {(!viewerStaffId || row.staffId===viewerStaffId) && <button type="button" disabled={submitting} onClick={()=>cancelOvertime(row)} style={{minHeight:44}}>取消不加班</button>}
         </div>)}
       </div>
       {phase==="special" && <button className="leave-next" type="button" onClick={()=>setPhase("daily")}>查看統一休息時間 →</button>}

@@ -24,6 +24,12 @@ const messages = {
   IDEMPOTENCY_ADDONS_MISMATCH: "原預約的加購已變更，請先查看行事曆確認。",
   IDEMPOTENCY_SERVICES_MISMATCH: "原預約的課程已變更，請先查看行事曆確認。",
   BOOKING_UNAVAILABLE: "尚無法確認預約結果，請保留原內容再試一次。",
+  BOOKING_BEFORE_OPEN: "上班日 10:00 開始接客，請選 10:00 之後的時間。",
+  BOOKING_AFTER_LAST_START: "最後接客 19:00，預約最晚 19:00 開始，請改選較早的時間。",
+  BOOKING_END_AFTER_CLOSE: "課程加 30 分鐘緩衝要在 20:30 前結束，請改選較早的時間或較短的課程。",
+  BOOKING_NO_OVERTIME: "這位美容師這天已標記不加班，晚間時段不可預約，請改選較早的時間或其他美容師。",
+  BOOKING_BUFFER_CONFLICT: "與其他預約太接近：每筆預約後要留 30 分鐘緩衝，請改選時間。",
+  STAFF_DAY_OFF_OR_LEAVE: "這天是休假日，整天不可預約，也不能加班。請改選其他日期或美容師。",
 } as const;
 
 export type StaffMultiServiceBookingErrorCode = keyof typeof messages;

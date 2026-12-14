@@ -1,19 +1,15 @@
-import {
-  hasAppointmentConflict,
-  rangesOverlap,
-  type ScheduleAppointment,
-} from "@/lib/appointments/domain";
+import type { ScheduleAppointment } from "@/lib/appointments/domain";
 import { listMemberships } from "@/lib/tenant/organization-store";
 import {
   AVAILABILITY_REASON_LABEL,
   dayOfWeekLocal,
-  parseHmToMinutes,
   type AvailabilityReasonCode,
   type AvailabilityResult,
 } from "./domain";
+import { evaluateBookingRules, taipeiClock, taipeiDate } from "./booking-rules";
 import { canReceiveAppointments, staffCanPerformService } from "./capability";
 import { blocksMemberBookingForLeave } from "./leave-booking-policy";
-import { isWithinOvertime, type OvertimeWindow } from "./overtime";
+import type { OvertimeWindow } from "./overtime";
 import {
   getWorkingHoursForDay,
   listBookableStaff,
@@ -36,11 +32,14 @@ export interface AvailabilityQuery {
    */
   appointments: ScheduleAppointment[];
   /**
-   * Extra windows the staff member opened for this date （加班開放）.
-   * An appointment fully inside one is not blocked by shift end or
-   * full-day leave; breaks and appointment conflicts still apply.
+   * @deprecated Opened overtime windows no longer exist; ignored so stale
+   * callers cannot open a leave day. Working days are open 10:00–20:30 by
+   * default (see booking-rules.ts).
    */
   overtimeWindows?: Array<Pick<OvertimeWindow, "startsAt" | "endsAt">>;
+  /** Staff marked no-overtime （不加班） for this date. */
+  noOvertime?: boolean;
+  noOvertimeCutoffTime?: string | null;
 }
 
 /**
@@ -95,83 +94,72 @@ export function getStaffAvailability(query: AvailabilityQuery): AvailabilityResu
     details.push("美容師尚未具備此服務能力");
   }
 
-  const inOvertime = isWithinOvertime(query.overtimeWindows, startAt, endAt);
+  // Booking rules (2026-12-14): working day 10:00–20:30 by default,
+  // last start 19:00, course + 30-minute buffer by 20:30 / no-overtime
+  // cutoff, day off / leave fully unbookable, buffer protected both ways.
   const dow = dayOfWeekLocal(startAt);
   const hours = getWorkingHoursForDay(organizationId, locationId, staffId, dow);
-  if (!inOvertime && (!hours || !hours.isWorking)) {
-    reasons.push("OUTSIDE_WORKING_HOURS");
-    details.push(`${membership.displayName}：${AVAILABILITY_REASON_LABEL.OUTSIDE_WORKING_HOURS}`);
-  } else if (hours) {
-    const start = new Date(startAt);
-    const end = new Date(endAt);
-    const startMin = start.getHours() * 60 + start.getMinutes();
-    const endMin = end.getHours() * 60 + end.getMinutes();
-    const workStart = parseHmToMinutes(hours.startTime);
-    const workEnd = parseHmToMinutes(hours.endTime);
-    if (!inOvertime && (startMin < workStart || endMin > workEnd)) {
-      reasons.push("OUTSIDE_WORKING_HOURS");
-      details.push(
-        `${membership.displayName}工作時間 ${hours.startTime}–${hours.endTime}`,
-      );
-    }
-  }
-
   const dayStart = new Date(startAt);
   dayStart.setHours(0, 0, 0, 0);
   const dayEnd = new Date(startAt);
   dayEnd.setHours(23, 59, 59, 999);
-
   const breaks = listBreaks(organizationId, {
     locationId,
     staffId,
     from: dayStart,
     to: dayEnd,
   });
-  for (const br of breaks) {
-    if (rangesOverlap(startAt, endAt, br.startAt, br.endAt)) {
-      reasons.push("BREAK");
-      details.push(
-        `${membership.displayName}休息 ${br.label ?? ""}`.trim() +
-          `（${new Date(br.startAt).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })}–${new Date(br.endAt).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })}）`,
-      );
-    }
-  }
-
   const offs = listTimeOff(organizationId, {
     locationId,
     staffId,
     from: dayStart,
     to: dayEnd,
   }).filter((item) => blocksMemberBookingForLeave(item.status));
-  for (const off of offs) {
-    if (!inOvertime && rangesOverlap(startAt, endAt, off.startAt, off.endAt)) {
-      reasons.push("TIME_OFF");
-      details.push(
-        `${membership.displayName}休假${off.reason ? `：${off.reason}` : ""}`,
-      );
-    }
-  }
-
   const appointments = allAppointments.filter(
     (item) =>
       item.organizationId === organizationId &&
       item.staffId === staffId &&
       BLOCKING_STATUSES.has(item.status),
   );
-  const candidate: Pick<ScheduleAppointment, "id" | "staffId" | "startAt" | "endAt" | "status"> = {
-    id: ignoreAppointmentId ?? "new",
-    staffId,
+  const result = evaluateBookingRules(
+    {
+      date: taipeiDate(startAt),
+      working: hours
+        ? { isWorking: hours.isWorking, startTime: hours.startTime, endTime: hours.endTime }
+        : null,
+      onLeave: offs.length > 0,
+      noOvertime: Boolean(query.noOvertime),
+      noOvertimeCutoffTime: query.noOvertimeCutoffTime ?? null,
+      breaks: breaks.map((br) => ({
+        start: taipeiClock(br.startAt),
+        end: taipeiClock(br.endAt),
+      })),
+      existing: appointments.map((item) => ({
+        id: item.id,
+        startsAt: item.startAt,
+        endsAt: item.endAt,
+        status: item.status,
+      })),
+      ignoreAppointmentId,
+    },
     startAt,
     endAt,
-    status: "BOOKED",
-  };
-  const hit = hasAppointmentConflict(candidate, appointments);
-  if (hit) {
-    reasons.push("APPOINTMENT_CONFLICT");
-    details.push(
-      `${membership.displayName} ${formatRange(hit.startAt, hit.endAt)} 已有其他預約（${hit.customerName}）`,
+  );
+  for (const code of result.codes) {
+    reasons.push(
+      code === "DAY_OFF_OR_LEAVE"
+        ? "TIME_OFF"
+        : code === "BREAK_CONFLICT"
+          ? "BREAK"
+          : code === "BUFFER_CONFLICT"
+            ? "APPOINTMENT_CONFLICT"
+            : "OUTSIDE_WORKING_HOURS",
     );
-    conflictingAppointmentId = hit.id;
+  }
+  details.push(...result.messages.map((message) => `${membership.displayName}：${message}`));
+  if (result.codes.includes("BUFFER_CONFLICT")) {
+    const hit = appointments.find((item) => item.id !== ignoreAppointmentId);
+    if (hit) conflictingAppointmentId = hit.id;
   }
 
   const uniqueReasons = Array.from(new Set(reasons));
@@ -183,14 +171,6 @@ export function getStaffAvailability(query: AvailabilityQuery): AvailabilityResu
   };
 }
 
-function formatRange(startAt: string, endAt: string): string {
-  const opts: Intl.DateTimeFormatOptions = {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  };
-  return `${new Date(startAt).toLocaleTimeString("zh-TW", opts)}–${new Date(endAt).toLocaleTimeString("zh-TW", opts)}`;
-}
 
 export function findAvailableStaff(input: {
   organizationId: string;
@@ -200,8 +180,10 @@ export function findAvailableStaff(input: {
   serviceId?: string;
   ignoreAppointmentId?: string;
   appointments: ScheduleAppointment[];
-  /** Opened overtime windows keyed by staffId （加班開放）. */
+  /** @deprecated Ignored; opened overtime windows no longer exist. */
   overtimeWindowsByStaff?: Record<string, Array<Pick<OvertimeWindow, "startsAt" | "endsAt">>>;
+  /** No-overtime markers keyed by staffId. */
+  noOvertimeByStaff?: Record<string, boolean>;
 }): Array<{ staffId: string; displayName: string; role: string }> {
   const staff = listBookableStaff(input.organizationId, input.locationId);
   return staff
@@ -215,7 +197,7 @@ export function findAvailableStaff(input: {
         serviceId: input.serviceId,
         ignoreAppointmentId: input.ignoreAppointmentId,
         appointments: input.appointments,
-        overtimeWindows: input.overtimeWindowsByStaff?.[m.userId],
+        noOvertime: Boolean(input.noOvertimeByStaff?.[m.userId]),
       });
       return result.available;
     })

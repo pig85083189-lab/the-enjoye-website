@@ -10,7 +10,7 @@ export type ApprovedStaffLeaveRow = {
 };
 
 export const APPOINTMENT_STAFF_LEAVE_CONFLICT_MESSAGE =
-  "美容師該時段休假中，無法預約";
+  "這天是休假日，整天不可預約，也不能加班。請改選其他日期或美容師。";
 
 export function staffLeaveOverlapsRange(
   leave: Pick<ApprovedStaffLeaveRow, "starts_at" | "ends_at">,
@@ -38,9 +38,9 @@ export type StaffOvertimeRow = {
 };
 
 /**
- * A window the staff member explicitly opened （加班開放） wins over full-day
- * leave for appointments that fit completely inside it. Partial overlap
- * with the window is still blocked by leave.
+ * @deprecated Opened overtime windows no longer exist (2026-12-14
+ * inversion): a leave day is fully unbookable and cannot be opened.
+ * Always false so stale callers fail closed.
  */
 export function isInsideStaffOvertime(input: {
   staffId: string;
@@ -48,15 +48,8 @@ export function isInsideStaffOvertime(input: {
   endAt: string;
   overtimeRows?: StaffOvertimeRow[];
 }): boolean {
-  const start = Date.parse(input.startAt);
-  const end = Date.parse(input.endAt);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return false;
-  return (input.overtimeRows ?? []).some(
-    (row) =>
-      row.staff_id === input.staffId &&
-      Date.parse(row.starts_at) <= start &&
-      end <= Date.parse(row.ends_at),
-  );
+  void input;
+  return false;
 }
 
 export function assertNoApprovedStaffLeaveConflict(input: {
@@ -66,7 +59,6 @@ export function assertNoApprovedStaffLeaveConflict(input: {
   leaveRows: ApprovedStaffLeaveRow[];
   overtimeRows?: StaffOvertimeRow[];
 }): void {
-  if (isInsideStaffOvertime(input)) return;
   const hit = input.leaveRows.some(
     (row) =>
       row.staff_id === input.staffId &&
@@ -107,10 +99,9 @@ export async function loadApprovedStaffLeaveRows(
 }
 
 /**
- * Best-effort overtime read for the staff create path. The table is
- * service-role only until the overtime SQL grants are reviewed, so a
- * missing table / denied read returns [] and leave keeps blocking —
- * never the other way round.
+ * @deprecated Legacy overtime windows are inert; always returns [] so no
+ * stale row can open a leave day. No-overtime markers are read through
+ * /api/staff/no-overtime instead.
  */
 export async function loadStaffOvertimeRows(
   client: {
@@ -122,20 +113,6 @@ export async function loadStaffOvertimeRows(
     };
   },
 ): Promise<StaffOvertimeRow[]> {
-  try {
-    const result = await client
-      .from("booking_staff_overtime_slots")
-      .select("staff_id, starts_at, ends_at, status");
-    if (result.error) return [];
-    return (result.data ?? []).flatMap((row) => {
-      if (row.status !== undefined && row.status !== "active") return [];
-      const staff_id = typeof row.staff_id === "string" ? row.staff_id : null;
-      const starts_at = typeof row.starts_at === "string" ? row.starts_at : "";
-      const ends_at = typeof row.ends_at === "string" ? row.ends_at : "";
-      if (!starts_at || !ends_at) return [];
-      return [{ staff_id, starts_at, ends_at }];
-    });
-  } catch {
-    return [];
-  }
+  void client;
+  return [];
 }

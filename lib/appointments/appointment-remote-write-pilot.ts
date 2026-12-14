@@ -43,10 +43,10 @@ import { BOOKING_ORIGIN_WALK_IN_ONCE } from "./one-time-booking";
 import { isOneTimeWalkinBookingEnabled } from "./one-time-walkin-flag";
 import { isAppointmentRemoteWritePilotEnabled } from "./appointment-remote-write-flag";
 import {
-  assertNoApprovedStaffLeaveConflict,
-  loadApprovedStaffLeaveRows,
-  loadStaffOvertimeRows,
-} from "./appointment-write-leave-guard";
+  evaluateBookingRules,
+  taipeiDate,
+  type BookingDayContext,
+} from "@/lib/staff-schedule/booking-rules";
 
 export {
   APPOINTMENT_REMOTE_WRITE_PILOT_ENV,
@@ -184,10 +184,46 @@ export async function createAuthenticatedAppointmentWritePersistence(
   };
 }
 
+export type BookingDayLoader = (input: {
+  locationId: string;
+  staffId: string;
+  date: string;
+}) => Promise<BookingDayContext>;
+
+/**
+ * Default loader: same-origin /api/staff/no-overtime single-day read
+ * (service-role backed). Fail-closed — if the day state cannot be read,
+ * the appointment is not created.
+ */
+export const fetchBookingDayContext: BookingDayLoader = async ({ locationId, staffId, date }) => {
+  const params = new URLSearchParams({ locationId, from: date, to: date, staffId });
+  let response: Response;
+  try {
+    response = await fetch(`/api/staff/no-overtime?${params}`, { cache: "no-store" });
+  } catch {
+    throw new Error("BOOKING_RULE:無法確認當天班表與不加班標記，未建立預約，請重新整理後再試。");
+  }
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.day) {
+    throw new Error("BOOKING_RULE:無法確認當天班表與不加班標記，未建立預約，請重新整理後再試。");
+  }
+  const day = result.day;
+  return {
+    date,
+    working: day.working ?? null,
+    onLeave: Boolean(day.onLeave),
+    noOvertime: Boolean(day.marker),
+    noOvertimeCutoffTime: day.marker?.cutoffTime ?? day.cutoffTime ?? null,
+    breaks: Array.isArray(day.breaks) ? day.breaks : [],
+    existing: Array.isArray(day.existing) ? day.existing : [],
+  };
+};
+
 export async function runAuthenticatedAppointmentWriteCreate(
   client: AppointmentWriteClient,
   input: AppointmentWriteDraftInput,
   env: NodeJS.Dict<string> = typeof process !== "undefined" ? process.env : {},
+  options: { bookingDayLoader?: BookingDayLoader } = {},
 ) {
   if (!isAppointmentRemoteWritePilotEnabled(env)) {
     throw new Error("Appointment remote write pilot is off");
@@ -205,15 +241,18 @@ export async function runAuthenticatedAppointmentWriteCreate(
   );
   assertAppointmentWriteOperationalRole(staff?.role);
   const command = persistence.prepare(input);
-  const leaveRows = await loadApprovedStaffLeaveRows(client);
-  const overtimeRows = await loadStaffOvertimeRows(client);
-  assertNoApprovedStaffLeaveConflict({
+  // Booking rules submit validation (10:00–20:30 default open, last start
+  // 19:00, course + 30-minute buffer, day off/leave unbookable,
+  // no-overtime evening closed). Same evaluation as the form display.
+  const dayContext = await (options.bookingDayLoader ?? fetchBookingDayContext)({
+    locationId: command.locationId,
     staffId: command.staffId,
-    startAt: command.startAt,
-    endAt: command.endAt,
-    leaveRows,
-    overtimeRows,
+    date: taipeiDate(command.startAt),
   });
+  const ruleResult = evaluateBookingRules(dayContext, command.startAt, command.endAt);
+  if (!ruleResult.ok) {
+    throw new Error(`BOOKING_RULE:${ruleResult.messages.join("；")}`);
+  }
   const created = await persistence.create(command);
   emitAppointmentRemoteWriteRefresh({
     organizationId: command.organizationId,

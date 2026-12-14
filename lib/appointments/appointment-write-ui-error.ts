@@ -61,6 +61,9 @@ export function appointmentWriteUserMessage(error: unknown): string {
     return APPOINTMENT_WRITE_UI.mapping;
   }
   const message = error instanceof Error ? error.message : String(error);
+  if (message.startsWith("BOOKING_RULE:")) {
+    return message.slice("BOOKING_RULE:".length);
+  }
   if (message.includes(APPOINTMENT_WRITE_SNAPSHOT_UNMAPPED_MESSAGE)) {
     return APPOINTMENT_WRITE_UI.snapshot;
   }

@@ -1,12 +1,11 @@
 /**
- * Staff overtime open slots （加班開放時段） — pure helpers.
+ * Staff overtime stickers + legacy overtime-window helpers.
  *
- * A staff member normally finishes at a fixed time. When they can stay late
- * (or come in on a day off), they open one extra window for that date; only
- * that window becomes bookable after hours. Windows are stored in the Booking
- * database table `booking_staff_overtime_slots` (see
- * supabase/booking_staff_overtime_slots.review.sql) and read through
- * /api/staff/my-overtime. Nothing here touches the database.
+ * Rules inverted 2026-12-14 (see booking-rules.ts): working days are open
+ * 10:00–20:30 by default and staff mark no-overtime （不加班） to close the
+ * evening. Opened overtime windows no longer exist — day-off/leave days
+ * cannot be opened — so the window helpers below are deprecated and fail
+ * closed. Stickers are reused for the no-overtime marker.
  */
 
 export interface OvertimeWindow {
@@ -59,7 +58,6 @@ export function overtimeStickerImage(value: unknown) {
 }
 
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function isClock(value: string): boolean {
   return CLOCK.test(value);
@@ -78,9 +76,8 @@ export function minutesToClock(total: number): string {
 }
 
 /**
- * Default overtime window for a date: starts when the normal shift ends and
- * runs two hours. On a day off / leave day (no working window) it defaults
- * to 18:00–20:00 so the staff member only adjusts, never starts blank.
+ * @deprecated Overtime windows are no longer opened. Kept only so stale
+ * imports fail closed instead of crashing; do not use for new UI.
  */
 export function defaultOvertimeWindow(workingEndTime: string | null | undefined): {
   start: string;
@@ -94,6 +91,7 @@ export function defaultOvertimeWindow(workingEndTime: string | null | undefined)
 }
 
 export type OvertimeValidationError =
+  | "OVERTIME_DEPRECATED"
   | "INVALID_DATE"
   | "INVALID_TIME"
   | "END_NOT_AFTER_START"
@@ -102,23 +100,21 @@ export type OvertimeValidationError =
   | "OVERLAP_EXISTING";
 
 export const OVERTIME_ERROR_LABEL: Record<OvertimeValidationError, string> = {
+  OVERTIME_DEPRECATED:
+    "加班不用另外開放：上班日 10:00–20:30 預設可預約；不加班時請標記「不加班」。休假日整天不可預約，也不能加班。",
   INVALID_DATE: "日期格式不正確，請重新選擇日期。",
   INVALID_TIME: "時間格式不正確，請重新選擇開始與結束時間。",
-  END_NOT_AFTER_START: "加班結束時間必須晚於開始時間。",
-  TOO_LONG: "一次加班開放最多 8 小時，請縮短時段。",
-  START_BEFORE_SHIFT_END:
-    "加班時段要從下班時間之後開始；上班時間內本來就可以預約，不用另外開放。",
-  OVERLAP_EXISTING: "這段時間已經開放加班了，請調整時間或先取消原來的加班。",
+  END_NOT_AFTER_START: "結束時間必須晚於開始時間。",
+  TOO_LONG: "時段太長，請縮短。",
+  START_BEFORE_SHIFT_END: "上班時間內本來就可以預約，不用另外開放。",
+  OVERLAP_EXISTING: "這段時間已經有設定了，請調整時間。",
 };
 
 export const MAX_OVERTIME_MINUTES = 8 * 60;
 
 /**
- * Validate one proposed window.
- * - `workingEndTime`: that weekday's shift end when the staff member is
- *   working that day and is not on full-day leave; otherwise null (day off /
- *   leave day may open any time).
- * - `existing`: the same staff member's other active windows that date.
+ * @deprecated Opening overtime windows no longer exists (2026-12-14
+ * inversion); always rejects so stale callers fail closed.
  */
 export function validateOvertimeWindow(input: {
   date: string;
@@ -127,55 +123,25 @@ export function validateOvertimeWindow(input: {
   workingEndTime?: string | null;
   existing?: Array<Pick<OvertimeWindow, "start" | "end">>;
 }): OvertimeValidationError | null {
-  if (!DATE.test(input.date)) return "INVALID_DATE";
-  if (!isClock(input.start) || !isClock(input.end)) return "INVALID_TIME";
-  const start = clockToMinutes(input.start);
-  const end = clockToMinutes(input.end);
-  if (end <= start) return "END_NOT_AFTER_START";
-  if (end - start > MAX_OVERTIME_MINUTES) return "TOO_LONG";
-  if (
-    input.workingEndTime &&
-    isClock(input.workingEndTime) &&
-    start < clockToMinutes(input.workingEndTime)
-  ) {
-    return "START_BEFORE_SHIFT_END";
-  }
-  for (const other of input.existing ?? []) {
-    if (!isClock(other.start) || !isClock(other.end)) continue;
-    if (start < clockToMinutes(other.end) && clockToMinutes(other.start) < end) {
-      return "OVERLAP_EXISTING";
-    }
-  }
-  return null;
+  void input;
+  return "OVERTIME_DEPRECATED";
 }
 
-/** True when [startAt, endAt) fits completely inside one overtime window. */
+/** @deprecated Opened windows no longer make anything bookable. */
 export function isWithinOvertime(
   windows: Array<Pick<OvertimeWindow, "startsAt" | "endsAt">> | undefined,
   startAt: string,
   endAt: string,
 ): boolean {
-  if (!windows?.length) return false;
-  const start = Date.parse(startAt);
-  const end = Date.parse(endAt);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return false;
-  return windows.some((window) => {
-    if (!window.startsAt || !window.endsAt) return false;
-    const windowStart = Date.parse(window.startsAt);
-    const windowEnd = Date.parse(window.endsAt);
-    return (
-      Number.isFinite(windowStart) &&
-      Number.isFinite(windowEnd) &&
-      windowStart <= start &&
-      end <= windowEnd
-    );
-  });
+  void windows;
+  void startAt;
+  void endAt;
+  return false;
 }
 
 /**
- * Cancelling overtime is blocked while a live appointment overlaps the
- * window — the appointment must be moved or cancelled first. Cancelled /
- * no-show appointments never block.
+ * Legacy helper: a live appointment overlapping a window blocks cancelling
+ * that legacy window. Cancelled / no-show appointments never block.
  */
 export function overtimeCancelBlockedByAppointment(
   window: Pick<OvertimeWindow, "startsAt" | "endsAt">,
@@ -199,7 +165,7 @@ export function overtimeCancelBlockedByAppointment(
 }
 
 export const OVERTIME_CANCEL_BLOCKED_MESSAGE =
-  "這段加班時間已經有客人預約，不能直接取消加班。請先聯絡客人改時間或取消預約，再回來取消加班。";
+  "這天晚間已經有客人預約，不能標記不加班。請先聯絡客人改時間或取消預約，再回來標記。";
 
 export const OVERTIME_NOT_READY_MESSAGE =
-  "加班開放功能尚未啟用（資料庫還沒建立加班時段表）。請管理員先在 Booking 資料庫執行加班 SQL，執行前無法儲存加班，也不會開放任何時段。";
+  "不加班標記功能尚未啟用（資料庫還沒建立不加班標記表）。請管理員先在 Booking 資料庫執行不加班 SQL；執行前無法標記，晚間仍依預設開放。";
