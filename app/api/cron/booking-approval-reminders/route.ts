@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { runOverdueReminders } from "@/lib/booking-approval/server";
+import { notifyManagersNewPending, runOverdueReminders } from "@/lib/booking-approval/server";
 import { BOOKING_APPROVAL_PUSH_ORG_ENV } from "@/lib/booking-approval/domain";
 
 export const runtime = "nodejs";
@@ -18,6 +18,11 @@ export async function GET(req: NextRequest) {
   if (!organizationId) {
     return NextResponse.json({ ok: true, status: "disabled", reminded: 0 }, { headers });
   }
+  // Every minute: push managers buttons for new pending bookings, then
+  // overdue reminders. Both are outbox-idempotent and fail-closed.
+  const fresh = await notifyManagersNewPending(organizationId);
   const result = await runOverdueReminders(organizationId);
-  return NextResponse.json(result, { status: result.ok ? 200 : 503, headers });
+  return NextResponse.json(
+    { ok: fresh.ok && result.ok, fresh, overdue: result },
+    { status: fresh.ok && result.ok ? 200 : 503, headers });
 }

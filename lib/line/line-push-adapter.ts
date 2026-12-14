@@ -4,7 +4,7 @@
  * Keep only status and LINE request id. Never consume the response body.
  */
 
-import { LINE_API_ORIGIN, LINE_PUSH_PATH } from "@/lib/line/line-command";
+import { LINE_API_ORIGIN, LINE_PUSH_PATH, LINE_REPLY_PATH } from "@/lib/line/line-command";
 import { LINE_BROADCAST_TEXT_MAX, LINE_TEST_PUSH_OPEN } from "@/lib/line/line-flag";
 import { isLineUserId } from "@/lib/line/line-bind";
 import {
@@ -113,6 +113,108 @@ export async function executeLineTestPushHttp(input: {
         to: input.lineUserId,
         messages: [{ type: "text", text }],
       }),
+    });
+    return {
+      timedOut: false,
+      httpOk: response.ok,
+      lineRequestId: response.headers.get("x-line-request-id"),
+      httpStatus: response.status,
+    };
+  } catch (error) {
+    const timedOut =
+      (error instanceof Error && error.name === "AbortError") ||
+      /timeout|aborted/i.test(error instanceof Error ? error.message : "");
+    return { timedOut, httpOk: false, lineRequestId: null, httpStatus: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+
+/**
+ * Generic LINE push with pre-built message objects (text / template buttons).
+ * Same fail-closed gate, retry-key derivation and no-body-consumption rules
+ * as the text test push above. Callers must apply their own gate first.
+ */
+export async function executeLinePushMessagesHttp(input: {
+  accessToken: string;
+  lineUserId: string;
+  messages: Record<string, unknown>[];
+  requestId: string;
+  pushOpen: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<LineBroadcastHttpResult> {
+  if (typeof window !== "undefined") {
+    throw new Error("LINE push adapter cannot run in the browser");
+  }
+  if (!input.pushOpen) return closedResult();
+  if (!input.messages.length || input.messages.length > 5) {
+    return localRefuse("invalid_message");
+  }
+  if (!isLineUserId(input.lineUserId)) return localRefuse("invalid_recipient");
+  const retryKey = lineRetryKeyFromRequestId(input.requestId);
+  if (!isLineRetryKey(retryKey) || /^(ltsq-|lbrq-)/.test(retryKey)) {
+    return localRefuse("invalid_retry_key");
+  }
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetchImpl(`${LINE_API_ORIGIN}${LINE_PUSH_PATH}`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${input.accessToken}`,
+        "Content-Type": "application/json",
+        "X-Line-Retry-Key": retryKey,
+      },
+      body: JSON.stringify({ to: input.lineUserId, messages: input.messages }),
+    });
+    return {
+      timedOut: false,
+      httpOk: response.ok,
+      lineRequestId: response.headers.get("x-line-request-id"),
+      httpStatus: response.status,
+    };
+  } catch (error) {
+    const timedOut =
+      (error instanceof Error && error.name === "AbortError") ||
+      /timeout|aborted/i.test(error instanceof Error ? error.message : "");
+    return { timedOut, httpOk: false, lineRequestId: null, httpStatus: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * LINE reply with a webhook replyToken (single use, short-lived).
+ * Used to answer a manager's postback tap; not a push, so no retry key
+ * and no push gate. Never consumes the response body.
+ */
+export async function executeLineReplyHttp(input: {
+  accessToken: string;
+  replyToken: string;
+  messages: Record<string, unknown>[];
+  fetchImpl?: typeof fetch;
+}): Promise<LineBroadcastHttpResult> {
+  if (typeof window !== "undefined") {
+    throw new Error("LINE reply adapter cannot run in the browser");
+  }
+  if (!input.replyToken.trim() || !input.messages.length || input.messages.length > 5) {
+    return localRefuse("invalid_message");
+  }
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetchImpl(`${LINE_API_ORIGIN}${LINE_REPLY_PATH}`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${input.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ replyToken: input.replyToken, messages: input.messages }),
     });
     return {
       timedOut: false,
