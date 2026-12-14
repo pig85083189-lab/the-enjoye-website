@@ -4,6 +4,7 @@
  */
 
 export type CanonicalAppointmentStatus =
+  | "PENDING_APPROVAL"
   | "DRAFT"
   | "BOOKED"
   | "CONFIRMED"
@@ -53,6 +54,7 @@ export interface ScheduleAppointment {
 }
 
 export const STATUS_LABEL: Record<CanonicalAppointmentStatus, string> = {
+  PENDING_APPROVAL: "待審核",
   DRAFT: "草稿",
   BOOKED: "已預約",
   CONFIRMED: "已確認",
@@ -64,6 +66,8 @@ export const STATUS_LABEL: Record<CanonicalAppointmentStatus, string> = {
 };
 
 const TRANSITIONS: Record<CanonicalAppointmentStatus, CanonicalAppointmentStatus[]> = {
+  // Supervisor approval: approve -> CONFIRMED, reject -> CANCELLED (slot released).
+  PENDING_APPROVAL: ["CONFIRMED", "CANCELLED"],
   DRAFT: ["BOOKED", "CANCELLED"],
   BOOKED: ["CONFIRMED", "CANCELLED", "NO_SHOW", "ARRIVED"],
   CONFIRMED: ["ARRIVED", "CANCELLED", "NO_SHOW"],
@@ -78,6 +82,8 @@ export function normalizeAppointmentStatus(
   status: string | undefined | null,
 ): CanonicalAppointmentStatus {
   switch (status) {
+    case "PENDING_APPROVAL":
+      return "PENDING_APPROVAL";
     case "pending":
     case "BOOKED":
       return "BOOKED";
