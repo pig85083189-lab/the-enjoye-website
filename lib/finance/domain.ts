@@ -9,9 +9,9 @@ export const FINANCE_STORED_VALUE_WRITE_OPEN = false;
 export const EXPENSE_REMOTE_WRITE_OPEN = false;
 
 /** Expense table / SELECT not available yet. Do not present NT$0 as a real total. */
-export const EXPENSE_LEDGER_UNAVAILABLE_MESSAGE = "支出記帳尚未啟用";
-export const EXPENSE_WRITE_CLOSED_MESSAGE = "支出記帳尚未開放";
-export const EXPENSE_DELTA_PENDING_MESSAGE = "尚待支出資料";
+export const EXPENSE_LEDGER_UNAVAILABLE_MESSAGE = "支出記帳尚未啟用（資料庫還沒建好支出表），所以不顯示支出金額";
+export const EXPENSE_WRITE_CLOSED_MESSAGE = "目前只能看支出，還不能新增（新增功能尚未開放）";
+export const EXPENSE_DELTA_PENDING_MESSAGE = "支出資料尚未啟用，暫時算不出差額";
 
 export type ExpenseRemoteAvailability = "ready" | "unavailable";
 

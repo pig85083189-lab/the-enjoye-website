@@ -22,6 +22,13 @@ import {
 } from "@/lib/persistence/authenticated-identity-catalog";
 import { AuthenticatedExpenseReadStore, isExpenseSchemaUnavailableError } from "./authenticated-expense-store";
 import type { Expense, ExpenseRemoteAvailability, FinanceCustomerHint } from "./domain";
+import {
+  FINANCE_REFUND_UNAVAILABLE_MESSAGE,
+  isFinanceRefundUnavailableError,
+  parseFinanceRefundEvents,
+  type FinanceRefundAvailability,
+  type FinanceRefundEvent,
+} from "./refund";
 import { isFinanceRemoteReadPilotEnabled } from "./finance-remote-read-flag";
 
 export {
@@ -32,12 +39,26 @@ export {
 export const FINANCE_REMOTE_READ_PILOT_OFF_MESSAGE =
   "Finance remote read pilot is off";
 
+export type FinanceLoadTruncation = {
+  expenses: boolean;
+  refunds: boolean;
+  /** commerce_list_transactions has no server cap; warn on very large loads. */
+  transactionCount: number;
+};
+
 export type FinanceRemoteSnapshot = {
   transactions: Transaction[];
   expenses: Expense[];
   expenseAvailability: ExpenseRemoteAvailability;
+  refunds: FinanceRefundEvent[];
+  refundAvailability: FinanceRefundAvailability;
+  refundMessage: string;
+  truncation: FinanceLoadTruncation;
   customers: FinanceCustomerHint[];
 };
+
+export const FINANCE_REFUND_PAGE_SIZE = 1000;
+export const FINANCE_REFUND_LOAD_LIMIT = 20000;
 
 export async function readExpenseLedger(input: {
   store: Pick<AuthenticatedExpenseReadStore, "listExpenses">;
@@ -45,20 +66,100 @@ export async function readExpenseLedger(input: {
   locationDbId: string;
   organizationAppId: string;
   locationAppId: string;
-}): Promise<{ expenses: Expense[]; availability: ExpenseRemoteAvailability }> {
+}): Promise<{
+  expenses: Expense[];
+  availability: ExpenseRemoteAvailability;
+  truncated: boolean;
+}> {
   try {
+    const store = input.store as typeof input.store & {
+      listExpensesWithMeta?: (arg: {
+        organizationDbId: string;
+        locationDbId: string;
+        organizationAppId: string;
+        locationAppId: string;
+      }) => Promise<{ expenses: Expense[]; truncated: boolean }>;
+    };
+    if (typeof store.listExpensesWithMeta === "function") {
+      const meta = await store.listExpensesWithMeta({
+        organizationDbId: input.organizationDbId,
+        locationDbId: input.locationDbId,
+        organizationAppId: input.organizationAppId,
+        locationAppId: input.locationAppId,
+      });
+      return { expenses: meta.expenses, availability: "ready", truncated: meta.truncated };
+    }
     const expenses = await input.store.listExpenses({
       organizationDbId: input.organizationDbId,
       locationDbId: input.locationDbId,
       organizationAppId: input.organizationAppId,
       locationAppId: input.locationAppId,
     });
-    return { expenses, availability: "ready" };
+    return { expenses, availability: "ready", truncated: false };
   } catch (error) {
     if (isExpenseSchemaUnavailableError(error)) {
-      return { expenses: [], availability: "unavailable" };
+      return { expenses: [], availability: "unavailable", truncated: false };
     }
     throw error;
+  }
+}
+
+/**
+ * Refunds are a separate segment: if the refund SQL has not been applied,
+ * income still loads but net collected must be labelled unavailable rather
+ * than silently treating refunds as NT$0.
+ */
+export async function readRefundLedger(input: {
+  client: Partial<CommerceSupabaseClient>;
+  organizationDbId: string;
+  locationDbId: string;
+}): Promise<{
+  refunds: FinanceRefundEvent[];
+  availability: FinanceRefundAvailability;
+  message: string;
+  truncated: boolean;
+}> {
+  if (typeof input.client.rpc !== "function") {
+    return {
+      refunds: [],
+      availability: "unavailable",
+      message: FINANCE_REFUND_UNAVAILABLE_MESSAGE,
+      truncated: false,
+    };
+  }
+  try {
+    const refunds: FinanceRefundEvent[] = [];
+    let truncated = false;
+    for (let offset = 0; offset < FINANCE_REFUND_LOAD_LIMIT; offset += FINANCE_REFUND_PAGE_SIZE) {
+      const result = await input.client.rpc("finance_refund_events", {
+        p_organization_id: input.organizationDbId,
+        p_location_id: input.locationDbId,
+        p_limit: FINANCE_REFUND_PAGE_SIZE,
+        p_offset: offset,
+      });
+      if (result.error) {
+        throw Object.assign(new Error(result.error.message), {
+          code: (result.error as { code?: string }).code,
+        });
+      }
+      const page = parseFinanceRefundEvents(result.data);
+      refunds.push(...page.events);
+      if (refunds.length >= page.total) break;
+      if (page.events.length === 0) break;
+      if (offset + FINANCE_REFUND_PAGE_SIZE >= FINANCE_REFUND_LOAD_LIMIT) truncated = true;
+    }
+    return { refunds, availability: "ready", message: "", truncated };
+  } catch (error) {
+    return {
+      refunds: [],
+      availability: "unavailable",
+      message: isFinanceRefundUnavailableError(error)
+        ? FINANCE_REFUND_UNAVAILABLE_MESSAGE
+        : `退款資料讀取失敗，目前金額未扣退款：${
+            error instanceof Error ? error.message : "未知錯誤"
+          }`,
+      truncated: false,
+    };
   }
 }
 
@@ -81,7 +182,7 @@ export async function listRemoteFinanceSnapshot(
 
   const expenseStore = new AuthenticatedExpenseReadStore(client);
   const customerStore = new AuthenticatedCustomerReadStore(client);
-  const [expenseLedger, dbCustomers] = await Promise.all([
+  const [expenseLedger, refundLedger, dbCustomers] = await Promise.all([
     readExpenseLedger({
       store: expenseStore,
       organizationDbId,
@@ -89,6 +190,7 @@ export async function listRemoteFinanceSnapshot(
       organizationAppId: organizationId,
       locationAppId: locationId,
     }),
+    readRefundLedger({ client, organizationDbId, locationDbId }),
     customerStore.listCustomers(organizationDbId),
   ]);
   const expenses = expenseLedger.expenses;
@@ -99,13 +201,40 @@ export async function listRemoteFinanceSnapshot(
     phone: row.phone ?? "",
   }));
 
+  const refundFields = {
+    refunds: refundLedger.refunds,
+    refundAvailability: refundLedger.availability,
+    refundMessage: refundLedger.message,
+  };
   if (typeof client.rpc !== "function") {
-    return { transactions: [], expenses, expenseAvailability, customers };
+    return {
+      transactions: [],
+      expenses,
+      expenseAvailability,
+      ...refundFields,
+      truncation: {
+        expenses: expenseLedger.truncated,
+        refunds: refundLedger.truncated,
+        transactionCount: 0,
+      },
+      customers,
+    };
   }
   const commerce = new AuthenticatedCommerceStore(client as CommerceSupabaseClient);
   const listed = await commerce.listTransactions();
   const transactions = listed.filter(
     (row) => row.organizationId === organizationId && row.locationId === locationId,
   );
-  return { transactions, expenses, expenseAvailability, customers };
+  return {
+    transactions,
+    expenses,
+    expenseAvailability,
+    ...refundFields,
+    truncation: {
+      expenses: expenseLedger.truncated,
+      refunds: refundLedger.truncated,
+      transactionCount: transactions.length,
+    },
+    customers,
+  };
 }

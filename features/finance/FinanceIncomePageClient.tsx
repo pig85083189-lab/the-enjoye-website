@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { formatTwd } from "@/lib/commerce/money";
 import { buildFinanceIncomeRows } from "@/lib/finance/income";
+import { FINANCE_REFUND_SOURCE_LABEL } from "@/lib/finance/refund";
+import { taipeiYmdFromInstant } from "@/lib/finance/period";
 import { Card } from "@/components/ui/Card";
 import { FinanceWorkspace, type FinanceWorkspaceContext } from "./FinanceWorkspace";
 
@@ -19,15 +21,31 @@ function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
     })),
   });
   const collectedTotal = rows.reduce((sum, row) => sum + row.collectedMinor, 0);
+  const refundUnavailable = ctx.refundAvailability === "unavailable";
+  const refunds = ctx.scopedRefunds;
 
   return (
     <>
       <p className="text-sm text-secondary-text">
-        本期 {rows.length} 筆已完成交易 · 實際收款合計{" "}
+        本期 {rows.length} 筆已完成交易 · 收款合計{" "}
         <span className="font-semibold tabular-nums text-text">
           {formatTwd(collectedTotal)}
         </span>
-        （應與營運總覽、月報表的實收收入一致；作廢交易不計入）
+        {refundUnavailable ? (
+          <>（退款資料尚未啟用，尚未扣退款，不是淨實收）</>
+        ) : (
+          <>
+            {" "}− 本期退款{" "}
+            <span className="font-semibold tabular-nums text-text">
+              {formatTwd(ctx.totals.refundMinor)}
+            </span>
+            {" "}= 淨實收{" "}
+            <span className="font-semibold tabular-nums text-text">
+              {formatTwd(ctx.totals.netCollectedMinor)}
+            </span>
+            （應與營運總覽、月報表一致；已作廢交易不計入收款、退款不重複扣）
+          </>
+        )}
       </p>
       <Card padding="none">
       <div className="hidden min-w-0 overflow-x-auto min-[1024px]:block">
@@ -120,6 +138,52 @@ function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
         )}
       </ul>
       </Card>
+      {!refundUnavailable ? (
+        <Card padding="md">
+          <h2 className="text-base font-semibold text-text">本期退款 / 作廢</h2>
+          <p className="mt-1 text-[12px] text-secondary-text">
+            退款在退款發生的期間扣減，並標示原交易日期；原交易已作廢者已排除在收款外，不重複扣；退回儲值餘額不計現金退款。
+          </p>
+          {refunds.length === 0 ? (
+            <p className="py-6 text-center text-sm text-secondary-text">此期間尚無退款或作廢紀錄</p>
+          ) : (
+            <ul className="mt-2 divide-y divide-border">
+              {refunds.map((row) => (
+                <li key={row.id} className="flex items-start justify-between gap-3 py-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-text">
+                      {FINANCE_REFUND_SOURCE_LABEL[row.source]}
+                      {row.originalTransactionNumber
+                        ? ` · ${row.originalTransactionNumber}`
+                        : ""}
+                    </p>
+                    <p className="text-[12px] text-secondary-text">
+                      退款日 {row.refundYmd}
+                      {row.originalCompletedAt
+                        ? ` · 原交易 ${taipeiYmdFromInstant(row.originalCompletedAt)}`
+                        : ""}
+                      {row.originalStatus === "VOIDED"
+                        ? " · 原交易已作廢，不重複扣"
+                        : ""}
+                      {row.storedValueReturnedMinor > 0
+                        ? ` · 退回儲值 ${formatTwd(row.storedValueReturnedMinor)}（不計現金）`
+                        : ""}
+                    </p>
+                  </div>
+                  <p className="shrink-0 text-right text-sm tabular-nums text-[#B15B5B]">
+                    {row.deductedMinor > 0 ? `−${formatTwd(row.deductedMinor)}` : "不扣減"}
+                    {row.amountMinor !== row.deductedMinor ? (
+                      <span className="block text-[12px] text-secondary-text">
+                        退款金額 {formatTwd(row.amountMinor)}
+                      </span>
+                    ) : null}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      ) : null}
     </>
   );
 }
@@ -136,7 +200,7 @@ export function FinanceIncomePageClient({
       financeRemoteReadPilot={financeRemoteReadPilot}
       expenseRemoteWritePilot={expenseRemoteWritePilot}
       title="收入紀錄"
-      description="來源為已完成交易，不是第二套收入帳本"
+      description="已完成交易的收款紀錄，退款在下方另外列出"
     >
       {(ctx) => <IncomeBody ctx={ctx} />}
     </FinanceWorkspace>

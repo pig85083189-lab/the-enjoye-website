@@ -9,6 +9,11 @@ import {
 } from "@/lib/finance/derived";
 import { FINANCE_STORED_VALUE_WRITE_OPEN } from "@/lib/finance/domain";
 import { monthRangeContaining } from "@/lib/finance/period";
+import {
+  filterRefundsInRange,
+  financeRefundEventFromRow,
+  type FinanceRefundEvent,
+} from "@/lib/finance/refund";
 import { LOC_ENJOYE_PRIMARY_ID, LOC_ENJOYE_SECONDARY_ID, ORG_ENJOYE_ID } from "@/lib/tenant/constants";
 import type { Expense } from "@/lib/finance/domain";
 
@@ -254,5 +259,109 @@ describe("finance derived metrics", () => {
       range: monthRangeContaining("2026-10-06"),
     });
     expect(scoped.metrics.map((row) => row.transactionId)).toEqual(["tx-topup"]);
+  });
+
+  function refund(partial: Partial<FinanceRefundEvent>): FinanceRefundEvent {
+    return {
+      id: "rf-1",
+      source: "oil",
+      refundedAt: "2026-11-02T02:00:00.000Z",
+      refundYmd: "2026-11-02",
+      originalTransactionId: "tx-orig",
+      originalTransactionNumber: "TX-ORIG",
+      originalCompletedAt: "2026-10-06T09:00:00.000Z",
+      originalStatus: "COMPLETED",
+      amountMinor: 500,
+      deductedMinor: 500,
+      storedValueReturnedMinor: 0,
+      ...partial,
+    };
+  }
+
+  it("deducts a cross-period refund in the refund period only", () => {
+    const october = monthRangeContaining("2026-10-06");
+    const november = monthRangeContaining("2026-11-02");
+    const events = [refund({})];
+    expect(filterRefundsInRange(events, october)).toHaveLength(0);
+    expect(filterRefundsInRange(events, november)).toHaveLength(1);
+    const totals = sumFinanceTotals([], [], filterRefundsInRange(events, november));
+    expect(totals.refundMinor).toBe(500);
+    expect(totals.netCollectedMinor).toBe(-500);
+  });
+
+  it("never deducts a refund whose original is already VOIDED", () => {
+    const event = financeRefundEventFromRow({
+      id: "rf-void",
+      source: "package",
+      refundedAt: "2026-11-02T02:00:00.000Z",
+      originalTransactionId: "tx-voided",
+      originalTransactionNumber: "TX-V",
+      originalCompletedAt: "2026-10-06T09:00:00.000Z",
+      originalStatus: "VOIDED",
+      amountMinor: 12000,
+      deductedMinor: 12000,
+      storedValueReturnedMinor: 2000,
+    });
+    expect(event?.deductedMinor).toBe(0);
+    expect(event?.storedValueReturnedMinor).toBe(2000);
+    const totals = sumFinanceTotals([], [], event ? [event] : []);
+    expect(totals.refundMinor).toBe(0);
+    expect(totals.netCollectedMinor).toBe(0);
+  });
+
+  it("sums partial refunds and keeps stored-value return out of cash", () => {
+    const totals = sumFinanceTotals(
+      [],
+      [],
+      [
+        refund({ id: "rf-a", amountMinor: 300, deductedMinor: 300 }),
+        refund({
+          id: "rf-b",
+          amountMinor: 200,
+          deductedMinor: 0,
+          storedValueReturnedMinor: 200,
+        }),
+      ],
+    );
+    expect(totals.refundMinor).toBe(300);
+  });
+
+  it("gross minus refund equals net, and card/ticket are memo subsets", () => {
+    const bag = tx({
+      id: "tx-bag",
+      items: [
+        {
+          id: "i1",
+          type: "PRODUCT",
+          nameSnapshot: "課程自由福袋",
+          unitPrice: 500,
+          quantity: 1,
+          lineSubtotal: 500,
+          discountAmount: 0,
+          lineTotal: 500,
+        },
+      ],
+      payments: [
+        { id: "p1", method: "CARD", amount: 500, paidAt: "2026-10-06T09:00:00.000Z" },
+      ],
+    });
+    const totals = sumFinanceTotals(
+      [presentFinanceTransaction(bag)],
+      [expense({ id: "exp-1", amountMinor: 100 })],
+      [refund({ refundYmd: "2026-10-20", amountMinor: 500, deductedMinor: 500 })],
+    );
+    expect(totals.collectedRevenueMinor).toBe(500);
+    expect(totals.netCollectedMinor).toBe(0);
+    expect(totals.operatingCashDeltaMinor).toBe(-100);
+    expect(totals.cardCollectedMinor).toBe(500);
+    expect(totals.ticketCollectedMinor).toBe(500);
+    // Memo subsets must not inflate the source buckets.
+    expect(
+      totals.serviceCollectedMinor +
+        totals.packageSalesMinor +
+        totals.productSalesMinor +
+        totals.storedValueTopUpMinor +
+        totals.otherCollectedMinor,
+    ).toBe(totals.collectedRevenueMinor);
   });
 });

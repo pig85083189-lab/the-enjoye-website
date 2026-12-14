@@ -177,8 +177,8 @@ export function FinanceExpensesPageClient({
       title="支出記帳"
       description={
         expenseRemoteWritePilot
-          ? "記錄店舖支出。寫入僅限店主與店長。"
-          : "記錄店舖支出。支出記帳尚未開放。"
+          ? "記錄店舖支出。只有店主與店長可以新增。"
+          : "記錄店舖支出。目前只能查看，還不能新增。"
       }
     >
       {(ctx) => <ExpensesBody ctx={ctx} />}
