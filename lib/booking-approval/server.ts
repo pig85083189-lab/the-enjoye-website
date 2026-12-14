@@ -14,7 +14,8 @@ import { executeLineTestPushHttp } from "@/lib/line/line-push-adapter";
 import {
   BOOKING_APPROVAL_APP_URL_ENV, approvalRemindMinutes, bookingLineRequestId,
   buildManagerOverdueMessage, buildStaffApprovedMessage, canRetryNotification,
-  isApprovalOverdue, isBookingApprovalLinePushOpen, isPendingApproval,
+  BOOKING_APPROVAL_LIST_OR_FILTER, isApprovalOverdue,
+  isBookingApprovalLinePushOpen, isPendingApproval,
   type BookingLineNotificationKind,
 } from "./domain";
 
@@ -81,7 +82,10 @@ export async function listBookingApprovals(actor: ApprovalActor) {
   if (!uuid) return { ok: false as const, status: 503, message: BOOKING_APPROVAL_SQL_HINT };
   const appts = await client.from("appointments").select(APPT_COLUMNS)
     .eq("organization_id", uuid)
-    .or("status.eq.PENDING_APPROVAL,and(status.eq.BOOKED,app_id.like.apt-member-*),approval_status.in.(APPROVED,REJECTED)")
+    // BOOKED+PENDING = awaiting approval. Before the approval SQL runs the
+    // approval_* columns do not exist, this errors, and we fail closed with
+    // the SQL hint below instead of pretending there is nothing to review.
+    .or(BOOKING_APPROVAL_LIST_OR_FILTER)
     .order("starts_at", { ascending: true }).limit(200);
   if (appts.error) return { ok: false as const, status: 503, message: BOOKING_APPROVAL_SQL_HINT };
   const rows: ApprovalAppointment[] = ((appts.data ?? []) as Record<string, unknown>[]).map(mapAppointment);
@@ -273,7 +277,8 @@ export async function runOverdueReminders(organizationId: string) {
   if (!uuid) return { ok: false as const, message: "org mapping missing", reminded: 0 };
   const cutoff = new Date(Date.now() - approvalRemindMinutes() * 60_000).toISOString();
   const appts = await client.from("appointments").select(APPT_COLUMNS)
-    .eq("organization_id", uuid).eq("status", "PENDING_APPROVAL")
+    .eq("organization_id", uuid).eq("status", "BOOKED")
+    .eq("approval_status", "PENDING").like("app_id", "apt-member-%")
     .is("approval_reminded_at", null).lte("approval_requested_at", cutoff).limit(50);
   if (appts.error) return { ok: false as const, message: BOOKING_APPROVAL_SQL_HINT, reminded: 0 };
   const managers = await client.from("staff_auth_memberships")

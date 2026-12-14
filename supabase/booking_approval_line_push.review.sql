@@ -1,8 +1,9 @@
 -- =====================================================================
 -- 【Booking】預約主管審核 + 官方 LINE 推播員工（一次只跑這一支）
 -- 專案：Booking（knccefcxncglgpmvgqlp）SQL Editor。不要跑到 Finance。
--- 語意（與會員站共用）：客人預約 PENDING_APPROVAL（保留時段）
---   主管通過 -> CONFIRMED + approval_status=APPROVED -> LINE 推播被預約員工
+-- 語意（與會員站共用，不新增 appointment_status enum）：
+--   待審核 -> status=BOOKED（保留時段）+ approval_status=PENDING
+--   主管通過 -> status=BOOKED + approval_status=APPROVED -> LINE 推播被預約員工
 --   主管拒絕 -> CANCELLED + approval_status=REJECTED（釋放時段）
 --   員工確認獨立欄位 staff_ack_status（PENDING / ACKNOWLEDGED）
 -- 本檔不含任何 token/secret；LINE 憑證沿用 line_official_account_secrets。
@@ -23,43 +24,23 @@ alter table public.appointments
   add column if not exists staff_ack_at timestamptz,
   add column if not exists staff_ack_by_staff_id text;
 
--- status check constraint（若存在）補 PENDING_APPROVAL；找不到就略過並提示。
-do $$
-declare c record;
-begin
-  for c in
-    select conname, pg_get_constraintdef(oid) as def
-    from pg_constraint
-    where conrelid = 'public.appointments'::regclass and contype = 'c'
-      and pg_get_constraintdef(oid) ilike '%status%'
-      and pg_get_constraintdef(oid) ilike '%BOOKED%'
-  loop
-    if c.def not ilike '%PENDING_APPROVAL%' then
-      execute format('alter table public.appointments drop constraint %I', c.conname);
-      execute format(
-        'alter table public.appointments add constraint %I check (status in '
-        || '(''PENDING_APPROVAL'',''DRAFT'',''BOOKED'',''CONFIRMED'',''ARRIVED'','
-        || '''IN_SERVICE'',''COMPLETED'',''CANCELLED'',''NO_SHOW''))', c.conname);
-      raise notice 'status check % updated with PENDING_APPROVAL', c.conname;
-    end if;
-  end loop;
-end $$;
+-- status 是既有 enum，不新增 PENDING_APPROVAL，也不改 status check。
 
 -- 既有會員 BOOKED 預約轉待審核（只動 apt-member-*，員工建立的不動）
 update public.appointments
-set status = 'PENDING_APPROVAL', approval_status = 'PENDING',
+set approval_status = 'PENDING',
     approval_requested_at = coalesce(approval_requested_at, created_at, now()),
     staff_ack_status = coalesce(staff_ack_status, 'PENDING')
-where status = 'BOOKED' and app_id like 'apt-member-%';
+where status = 'BOOKED' and app_id like 'apt-member-%'
+  and approval_status is null;
 
 -- 新會員預約自動待審核：member_booking_submit_services_v1 仍寫 BOOKED，
--- trigger 改 PENDING_APPROVAL，時段由既有 overlap/EXCLUDE 規則保留
--- （PENDING_APPROVAL 不在 CANCELLED/NO_SHOW 排除清單內）。
+-- trigger 只標 approval_status=PENDING，status 保留 BOOKED，
+-- 時段由既有 overlap/EXCLUDE 規則保留。
 create or replace function public.booking_approval_mark_pending()
 returns trigger language plpgsql set search_path to '' as $$
 begin
   if new.status = 'BOOKED' and new.app_id like 'apt-member-%' then
-    new.status := 'PENDING_APPROVAL';
     new.approval_status := 'PENDING';
     new.approval_requested_at := coalesce(new.approval_requested_at, now());
     new.staff_ack_status := coalesce(new.staff_ack_status, 'PENDING');
@@ -146,12 +127,12 @@ begin
   if v.approval_status in ('APPROVED','REJECTED') then
     return jsonb_build_object('outcome','ALREADY_DECIDED','approval_status',v.approval_status);
   end if;
-  if not (v.status = 'PENDING_APPROVAL'
-          or (v.status = 'BOOKED' and v.app_id like 'apt-member-%')) then
+  if not (v.status = 'BOOKED' and v.app_id like 'apt-member-%'
+          and v.approval_status = 'PENDING') then
     return jsonb_build_object('outcome','NOT_FOUND');
   end if;
   if p_decision = 'APPROVED' then
-    update public.appointments set status = 'CONFIRMED', approval_status = 'APPROVED',
+    update public.appointments set approval_status = 'APPROVED',
       approval_decided_at = now(), approval_decided_by_staff_id = p_actor_staff_id,
       staff_ack_status = coalesce(staff_ack_status, 'PENDING'), updated_at = now()
      where id = v.id;
@@ -251,8 +232,12 @@ commit;
 -- =====================================================================
 -- 驗證查詢（跑完上面後，另外跑這段看結果）
 -- =====================================================================
--- select status, approval_status, count(*) from public.appointments
---  where app_id like 'apt-member-%' group by 1,2 order by 1,2;
+-- select status, approval_status, staff_ack_status, count(*) as appointment_count
+--  from public.appointments where app_id like 'apt-member-%'
+--  group by 1,2,3 order by 1,2,3;
+-- 預期待審核列：status=BOOKED, approval_status=PENDING；不應出現 PENDING_APPROVAL。
+-- select count(*) as pending_approval_count from public.appointments
+--  where status='BOOKED' and approval_status='PENDING' and app_id like 'apt-member-%';
 -- select tgname from pg_trigger where tgname = 'booking_approval_mark_pending';
 -- select count(*) as staff_bound from public.line_staff_recipients where status='active';
 -- select status, count(*) from public.booking_line_notifications group by 1;

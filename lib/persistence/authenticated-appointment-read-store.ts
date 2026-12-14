@@ -8,7 +8,10 @@ import type {
   IdentityQueryBuilder,
   IdentitySupabaseClient,
 } from "./authenticated-identity-catalog";
-import { REMOTE_APPOINTMENT_COLUMNS } from "./appointment-mapping";
+import {
+  REMOTE_APPOINTMENT_APPROVAL_COLUMNS,
+  REMOTE_APPOINTMENT_COLUMNS,
+} from "./appointment-mapping";
 import type { AppointmentTableStore, DbAppointment } from "./operational-rows";
 
 export const APPOINTMENT_REMOTE_READ_ONLY_MESSAGE =
@@ -22,6 +25,10 @@ export class AppointmentRemoteReadOnlyError extends Error {
 }
 
 const APPOINTMENT_SELECT = REMOTE_APPOINTMENT_COLUMNS.join(",");
+const APPOINTMENT_SELECT_WITH_APPROVAL = [
+  ...REMOTE_APPOINTMENT_COLUMNS,
+  ...REMOTE_APPOINTMENT_APPROVAL_COLUMNS,
+].join(",");
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -97,6 +104,7 @@ export function dbAppointmentFromUnknown(row: Record<string, unknown>): DbAppoin
     updated_by: asNullableString(row.updated_by),
     created_at,
     updated_at,
+    approval_status: asNullableString(row.approval_status),
     booking_origin,
     guest_contact_phone,
   };
@@ -106,7 +114,15 @@ async function readAppointmentRows(
   client: IdentitySupabaseClient,
   apply: (builder: IdentityQueryBuilder) => IdentityQueryBuilder,
 ): Promise<DbAppointment[]> {
-  const result = await apply(client.from("appointments").select(APPOINTMENT_SELECT));
+  let result = await apply(
+    client.from("appointments").select(APPOINTMENT_SELECT_WITH_APPROVAL),
+  );
+  if (result.error && result.error.message.includes("approval_status")) {
+    // Booking-approval SQL not run yet: approval_status does not exist.
+    // Fall back to the base columns; approval display stays absent rather
+    // than failing the whole calendar or pretending approval state is known.
+    result = await apply(client.from("appointments").select(APPOINTMENT_SELECT));
+  }
   if (result.error) {
     throw new Error(result.error.message);
   }

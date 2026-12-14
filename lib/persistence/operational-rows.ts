@@ -177,6 +177,8 @@ export interface DbAppointment {
   updated_by: string | null;
   created_at: string;
   updated_at: string;
+  /** Supervisor approval; absent until the booking-approval SQL runs. */
+  approval_status?: string | null;
   booking_origin?: string | null;
   guest_contact_phone?: string | null;
 }

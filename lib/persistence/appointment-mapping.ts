@@ -103,6 +103,7 @@ export function appointmentFromRemoteRow(
     createdAt: row.created_at,
     updatedBy: row.updated_by ?? undefined,
     updatedAt: row.updated_at,
+    approvalStatus: row.approval_status ?? null,
     bookingOrigin: origin,
     guestContactPhone: row.guest_contact_phone ?? undefined,
   };
@@ -134,6 +135,13 @@ export const REMOTE_APPOINTMENT_COLUMNS = [
   "created_at",
   "updated_at",
 ] as const;
+
+/**
+ * Read-only extra column, present only after the booking-approval SQL runs.
+ * Never part of an insert/update payload; readers must fall back to
+ * REMOTE_APPOINTMENT_COLUMNS when it does not exist yet.
+ */
+export const REMOTE_APPOINTMENT_APPROVAL_COLUMNS = ["approval_status"] as const;
 
 /** Extra insert columns used only when the walk-in staging schema is present. */
 export const REMOTE_APPOINTMENT_WALKIN_COLUMNS = [

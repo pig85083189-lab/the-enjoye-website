@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/Button";
 import { scheduleAppointmentToLegacyView } from "@/lib/appointment-store";
 import {
   STATUS_LABEL,
+  appointmentDisplayLabel,
   formatHm,
   formatYmd,
   type CanonicalAppointmentStatus,
@@ -172,12 +173,14 @@ export function AppointmentQuickView({
       icon: CircleCheck,
       label: "狀態",
       value:
-        STATUS_LABEL[
-          presentAppointmentStatusFromTreatment(
-            item.status,
-            remoteTreatment?.status,
-          )
-        ],
+        item.status === "BOOKED" && item.approvalStatus === "PENDING"
+          ? appointmentDisplayLabel(item.status, item.approvalStatus)
+          : STATUS_LABEL[
+              presentAppointmentStatusFromTreatment(
+                item.status,
+                remoteTreatment?.status,
+              )
+            ],
     },
   ];
 

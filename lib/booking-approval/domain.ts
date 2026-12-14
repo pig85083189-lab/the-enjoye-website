@@ -1,7 +1,11 @@
 /**
  * Booking approval semantics shared with the member site.
- * Member-created bookings: PENDING_APPROVAL (slot held) -> CONFIRMED (approved)
- * or CANCELLED + approval_status=REJECTED (slot released).
+ * No new appointment_status enum value: the existing enum has no
+ * PENDING_APPROVAL (writing/querying it fails with 22P02), and CONFIRMED
+ * is not confirmed to exist in the DB enum, so approval keeps BOOKED.
+ * Member-created bookings: status=BOOKED + approval_status=PENDING
+ * (slot held by BOOKED) -> BOOKED + APPROVED, or
+ * CANCELLED + approval_status=REJECTED (slot released).
  * Staff acknowledgement is independent: staff_ack_status PENDING/ACKNOWLEDGED.
  */
 export const BOOKING_APPROVAL_PUSH_OPEN_ENV = "BEAUTY_OS_BOOKING_APPROVAL_LINE_PUSH_OPEN";
@@ -19,12 +23,22 @@ export function isPendingApproval(row: {
   appId?: string | null;
   approvalStatus?: string | null;
 }): boolean {
+  // Display-only compatibility for a legacy in-memory status string.
+  // Never query or write status=PENDING_APPROVAL: it is not a DB enum value.
   if (row.status === "PENDING_APPROVAL") return true;
-  // Legacy member bookings created before the SQL trigger ran.
   return row.status === "BOOKED"
     && typeof row.appId === "string" && row.appId.startsWith("apt-member-")
-    && (row.approvalStatus == null || row.approvalStatus === "PENDING");
+    && row.approvalStatus === "PENDING";
 }
+
+/**
+ * PostgREST or-filter for the approval center. Must never reference
+ * status PENDING_APPROVAL (not a DB enum value; eq on it errors 22P02).
+ * Before the approval SQL runs, approval_status does not exist and this
+ * query errors, which callers surface as not-enabled (fail-closed).
+ */
+export const BOOKING_APPROVAL_LIST_OR_FILTER =
+  "and(status.eq.BOOKED,approval_status.eq.PENDING,app_id.like.apt-member-*),approval_status.in.(APPROVED,REJECTED)";
 
 export function approvalRemindMinutes(env: NodeJS.Dict<string> = process.env): number {
   const n = Number(env[BOOKING_APPROVAL_REMIND_MINUTES_ENV]);

@@ -1,15 +1,45 @@
 import { describe, expect, it } from "vitest";
 import {
-  bookingLineRequestId, buildStaffApprovedMessage, canRetryNotification,
-  isApprovalOverdue, isBookingApprovalLinePushOpen, isPendingApproval,
+  BOOKING_APPROVAL_LIST_OR_FILTER, bookingLineRequestId,
+  buildStaffApprovedMessage, canRetryNotification, isApprovalOverdue,
+  isBookingApprovalLinePushOpen, isPendingApproval,
 } from "./domain";
+import {
+  appointmentDisplayLabel, isAwaitingApproval, normalizeAppointmentStatus,
+} from "@/lib/appointments/domain";
 
 describe("booking approval domain", () => {
-  it("pending holds slot semantics: PENDING_APPROVAL and legacy member BOOKED", () => {
+  it("pending = BOOKED + approval PENDING (no PENDING_APPROVAL enum)", () => {
+    expect(isPendingApproval({
+      status: "BOOKED", appId: "apt-member-x", approvalStatus: "PENDING",
+    })).toBe(true);
+    // Approved keeps BOOKED; rejected is CANCELLED. Neither is pending.
+    expect(isPendingApproval({
+      status: "BOOKED", appId: "apt-member-x", approvalStatus: "APPROVED",
+    })).toBe(false);
+    expect(isPendingApproval({
+      status: "CANCELLED", appId: "apt-member-x", approvalStatus: "REJECTED",
+    })).toBe(false);
+    // Pre-SQL / staff bookings carry no approval state: not pending.
+    expect(isPendingApproval({ status: "BOOKED", appId: "apt-member-x" })).toBe(false);
+    expect(isPendingApproval({
+      status: "BOOKED", appId: "apt-staff-x", approvalStatus: "PENDING",
+    })).toBe(false);
+    // Legacy in-memory string: display compatibility only, never queried.
     expect(isPendingApproval({ status: "PENDING_APPROVAL" })).toBe(true);
-    expect(isPendingApproval({ status: "BOOKED", appId: "apt-member-x" })).toBe(true);
-    expect(isPendingApproval({ status: "BOOKED", appId: "apt-staff-x" })).toBe(false);
-    expect(isPendingApproval({ status: "CONFIRMED", appId: "apt-member-x" })).toBe(false);
+    expect(normalizeAppointmentStatus("PENDING_APPROVAL")).toBe("BOOKED");
+  });
+  it("list query never filters on the nonexistent status enum value", () => {
+    expect(BOOKING_APPROVAL_LIST_OR_FILTER).not.toContain("PENDING_APPROVAL");
+    expect(BOOKING_APPROVAL_LIST_OR_FILTER).toContain("status.eq.BOOKED");
+    expect(BOOKING_APPROVAL_LIST_OR_FILTER).toContain("approval_status.eq.PENDING");
+  });
+  it("calendar display: BOOKED+PENDING reads as awaiting approval", () => {
+    expect(isAwaitingApproval("BOOKED", "PENDING")).toBe(true);
+    expect(appointmentDisplayLabel("BOOKED", "PENDING")).toBe("待審核");
+    expect(appointmentDisplayLabel("BOOKED", "APPROVED")).toBe("已預約");
+    expect(appointmentDisplayLabel("BOOKED", null)).toBe("已預約");
+    expect(appointmentDisplayLabel("CANCELLED", "REJECTED")).toBe("已取消");
   });
   it("push gate fails closed without explicit org allowlist", () => {
     expect(isBookingApprovalLinePushOpen("org-the-enjoye", {})).toBe(false);
