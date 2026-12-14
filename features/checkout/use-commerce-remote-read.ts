@@ -46,6 +46,7 @@ export function useCommerceRemoteCheckoutCandidates(input: {
   locationId?: string;
   actor: CapabilityActor;
   enabled: boolean;
+  refreshKey?: number;
 }): CommerceRemoteReadState<CommerceCheckoutCandidate[]> {
   const requestKey = [
     "commerce-candidates",
@@ -53,6 +54,7 @@ export function useCommerceRemoteCheckoutCandidates(input: {
     input.locationId ?? "",
     input.actor?.role ?? "",
     String(input.actor?.isActive ?? false),
+    String(input.refreshKey ?? 0),
   ].join(":");
   const [result, setResult] = useState<{
     key: string;

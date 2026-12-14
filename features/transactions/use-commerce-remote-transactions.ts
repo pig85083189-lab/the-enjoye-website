@@ -41,6 +41,7 @@ export function useCommerceRemoteTransactions(input: {
   organizationId: string;
   enabled: boolean;
   customerId?: string;
+  refreshKey?: number;
 }): CommerceRemoteTransactionState {
   const [result, setResult] = useState<{
     key: string;
@@ -61,7 +62,7 @@ export function useCommerceRemoteTransactions(input: {
         }
         if (controller.signal.aborted) return;
         setResult({
-          key: input.organizationId + ':' + (input.customerId ?? ''),
+          key: input.organizationId + ':' + (input.customerId ?? '') + ':' + (input.refreshKey ?? 0),
           state: rows.transactions.length === 0 ? {status:"empty"} : {
             status:"data",transactions:rows.transactions,customers:rows.customers,locations:rows.locations,
           },
@@ -69,15 +70,15 @@ export function useCommerceRemoteTransactions(input: {
       } catch (error: unknown) {
         if (controller.signal.aborted) return;
         setResult({
-          key:input.organizationId + ':' + (input.customerId ?? ''),
+          key:input.organizationId + ':' + (input.customerId ?? '') + ':' + (input.refreshKey ?? 0),
           state:{status:"error",message:error instanceof Error ? error.message : "目前無法讀取交易紀錄"},
         });
       }
     })();
     return () => controller.abort();
-  }, [input.enabled, input.organizationId, input.customerId]);
+  }, [input.enabled, input.organizationId, input.customerId, input.refreshKey]);
 
   if (!input.enabled) return { status: "off" };
-  if (!result || result.key !== input.organizationId + ':' + (input.customerId ?? '')) return { status: "loading" };
+  if (!result || result.key !== input.organizationId + ':' + (input.customerId ?? '') + ':' + (input.refreshKey ?? 0)) return { status: "loading" };
   return result.state;
 }

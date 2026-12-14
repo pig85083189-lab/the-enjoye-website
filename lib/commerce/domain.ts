@@ -163,6 +163,12 @@ export interface Transaction {
   locationId: string;
   customerId: string;
   appointmentId?: string;
+  /**
+   * Booking appointment app_id for the same appointment. History rows carry
+   * the database uuid in appointmentId, while checkout candidates are keyed
+   * by app_id; settled matching must compare against this value too.
+   */
+  appointmentAppId?: string;
   treatmentId?: string;
   /** Links settle resume / idempotency for walk-in drafts */
   checkoutDraftId?: string;

@@ -212,6 +212,7 @@ export function buildCheckoutWorkspaceItems(input: {
     if (tx.status !== "COMPLETED") continue;
     if (!locationOk(tx.locationId)) continue;
     if (tx.appointmentId) paidByAppointment.set(tx.appointmentId, tx);
+    if (tx.appointmentAppId) paidByAppointment.set(tx.appointmentAppId, tx);
     txRows.push(toTransactionItem(tx, customersById, input.catalog));
   }
 
@@ -293,20 +294,38 @@ export function buildRemoteCommerceWorkspaceItems(input: {
   transactions?: Transaction[];
   customers?: Array<{ id: string; name: string; phone?: string }>;
   locationId?: string;
+  /**
+   * Appointment app_ids already settled by a COMPLETED transaction, resolved
+   * server-side. This is the authority when the full transaction history is
+   * not readable by the actor (e.g. STAFF) or a receipt lives in Finance
+   * (package redemption link) instead of Booking.
+   */
+  settledAppointmentIds?: ReadonlySet<string>;
 }): CheckoutWorkspaceItem[] {
   const paidByAppointment = new Map<string, Transaction>();
   const customersById = new Map((input.customers ?? []).map((row) => [row.id, row]));
-  const candidateByAppointment = new Map(
-    input.candidates.map((row) => [row.identity.appointmentId, row]),
-  );
+  const candidateByAppointment = new Map<string, CommerceCheckoutCandidate>();
+  for (const row of input.candidates) {
+    // One appointment can carry several completed treatments; it is still a
+    // single checkout row. First candidate wins, duplicates never render.
+    if (!candidateByAppointment.has(row.identity.appointmentId)) {
+      candidateByAppointment.set(row.identity.appointmentId, row);
+    }
+  }
   const txRows: CheckoutWorkspaceItem[] = [];
   for (const tx of input.transactions ?? []) {
     if (tx.status !== "COMPLETED") continue;
     if (input.locationId && tx.locationId && tx.locationId !== input.locationId) continue;
     if (tx.appointmentId) paidByAppointment.set(tx.appointmentId, tx);
-    const candidate = tx.appointmentId
-      ? candidateByAppointment.get(tx.appointmentId)
-      : undefined;
+    // History rows key appointmentId by database uuid; candidates use app_id.
+    if (tx.appointmentAppId) paidByAppointment.set(tx.appointmentAppId, tx);
+    const candidate =
+      (tx.appointmentAppId
+        ? candidateByAppointment.get(tx.appointmentAppId)
+        : undefined) ??
+      (tx.appointmentId
+        ? candidateByAppointment.get(tx.appointmentId)
+        : undefined);
     const customer = customersById.get(tx.customerId);
     txRows.push(
       toRemoteTransactionItem(tx, {
@@ -317,9 +336,10 @@ export function buildRemoteCommerceWorkspaceItems(input: {
     );
   }
 
-  const pending = input.candidates
+  const pending = [...candidateByAppointment.values()]
     .filter((item) => !input.locationId || item.locationId === input.locationId)
     .filter((item) => !paidByAppointment.has(item.identity.appointmentId))
+    .filter((item) => !input.settledAppointmentIds?.has(item.identity.appointmentId))
     .map((item) => {
       const row = toRemoteCommerceCheckoutItem(item);
       return row;
@@ -377,7 +397,7 @@ function toRemoteTransactionItem(
   return {
     id: checkoutRowId("transaction", tx.id),
     kind: "transaction",
-    appointmentId: tx.appointmentId ?? "",
+    appointmentId: tx.appointmentAppId ?? tx.appointmentId ?? "",
     treatmentId: tx.treatmentId,
     draftId: tx.checkoutDraftId ?? "",
     transactionId: tx.id,
@@ -598,8 +618,11 @@ export function remapCheckoutSelection(
   if (!parsed) return selectedId;
   if (parsed.kind === "appointment") {
     return (
-      items.find((item) => item.appointmentId === parsed.entityId)?.id ??
-      selectedId
+      items.find(
+        (item) =>
+          item.appointmentId === parsed.entityId ||
+          item.transaction?.appointmentAppId === parsed.entityId,
+      )?.id ?? selectedId
     );
   }
   if (parsed.kind === "draft") {

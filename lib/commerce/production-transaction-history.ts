@@ -97,6 +97,24 @@ const topUpMethods: Partial<Record<string,PaymentMethod>> = {
   "MANUAL_RECEIPT:BANK_TRANSFER":"TRANSFER", "MANUAL_RECEIPT:OTHER":"OTHER",
 };
 
+/** Booking receipts store the appointment database uuid; checkout candidates
+ * are keyed by appointment app_id. Resolve uuid -> app_id (Booking only:
+ * Finance appointment ids belong to a different database and must never
+ * settle a Booking candidate by coincidence). */
+async function bookingAppointmentAppIds(scope: Scope, receipts: readonly Receipt[]) {
+  const ids = [...new Set(receipts.map(row => row.appointment_id).filter((id): id is string => Boolean(id)))];
+  const appIdByDbId = new Map<string, string>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const result = await scope.db.from("appointments").select("id,app_id")
+      .eq("organization_id", scope.organizationId).in("id", ids.slice(i, i + 200));
+    if (result.error || !Array.isArray(result.data)) throw result.error ?? new Error("transaction_history_appointments");
+    for (const row of result.data as { id: string; app_id: string | null }[]) {
+      if (row.app_id) appIdByDbId.set(row.id, row.app_id);
+    }
+  }
+  return appIdByDbId;
+}
+
 export async function getProductionTransactionHistory(organizationId: string, booking: Scope, finance: Scope) {
   const [bookingReceipts, financeReceipts, walletEntries, walletLinks, components] = await Promise.all([
     receipts(booking), receipts(finance,true),
@@ -111,6 +129,7 @@ export async function getProductionTransactionHistory(organizationId: string, bo
       .select("receipt,booking_draft,lines,uses:package_component_uses(units)").eq("organization_id",finance.organizationId)
       .not("receipt","is",null).in("state",["completed","review"]).order("id").range(from,to)) : [],
   ]);
+  const appointmentAppIdByDbId = await bookingAppointmentAppIds(booking, bookingReceipts);
   const excluded = financeWalletMirrors(bookingReceipts, financeReceipts, walletLinks);
   const componentByReceipt = new Map(components.map(c=>[c.receipt,c]));
   const customers = new Map<string, {id:string; name:string; phone:string}>();
@@ -132,6 +151,7 @@ export async function getProductionTransactionHistory(organizationId: string, bo
     return {
       id:source==="finance" ? `finance:${row.id}` : row.app_id ?? row.id, organizationId, locationId:locationKey(source,scope,row.location_id),
       customerId:customerKey(source,row.customer_id,row.customer), appointmentId:row.appointment_id ?? undefined,
+      appointmentAppId:source==="booking" && row.appointment_id ? appointmentAppIdByDbId.get(row.appointment_id) : undefined,
       bookingCustomerAppId:source==="booking" ? row.customer?.app_id ?? undefined : undefined,
       financeCustomerAppId:source==="finance" ? row.customer?.app_id ?? undefined : undefined,
       transactionNumber:row.transaction_number,status:row.status,currency:row.currency,
