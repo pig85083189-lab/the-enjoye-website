@@ -212,4 +212,47 @@ describe("finance derived metrics", () => {
     expect(scoped.metrics[0].transactionId).toBe("tx-local");
     expect(scoped.expenses.map((row) => row.id)).toEqual(["e1"]);
   });
+
+  it("buckets stored-value top-up as prepaid, not other income; voided excluded", () => {
+    const topUp = tx({
+      id: "tx-topup",
+      items: [
+        {
+          id: "i1",
+          type: "STORED_VALUE_TOP_UP",
+          nameSnapshot: "儲值加值",
+          unitPrice: 6600,
+          quantity: 1,
+          lineSubtotal: 6600,
+          discountAmount: 0,
+          lineTotal: 6600,
+        },
+      ],
+      payments: [
+        { id: "p1", method: "CASH", amount: 6600, paidAt: "2026-10-06T09:00:00.000Z" },
+      ],
+    });
+    const metrics = presentFinanceTransaction(topUp);
+    expect(metrics.collectedMinor).toBe(6600);
+    expect(metrics.storedValueTopUpMinor).toBe(6600);
+    expect(metrics.otherCollectedMinor).toBe(0);
+    expect(metrics.serviceCollectedMinor).toBe(0);
+    const totals = sumFinanceTotals([metrics], []);
+    expect(
+      totals.serviceCollectedMinor +
+        totals.packageSalesMinor +
+        totals.productSalesMinor +
+        totals.storedValueTopUpMinor +
+        totals.otherCollectedMinor,
+    ).toBe(totals.collectedRevenueMinor);
+    const voided = tx({ ...topUp, id: "tx-voided", status: "VOIDED" });
+    const scoped = filterCompletedInScope({
+      transactions: [topUp, voided],
+      expenses: [],
+      organizationId: ORG,
+      locationId: LOC,
+      range: monthRangeContaining("2026-10-06"),
+    });
+    expect(scoped.metrics.map((row) => row.transactionId)).toEqual(["tx-topup"]);
+  });
 });

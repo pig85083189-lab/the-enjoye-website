@@ -13,10 +13,23 @@ function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
     locationId: ctx.locationId,
     range: ctx.range,
     customers: ctx.customers,
+    staff: Object.entries(ctx.staffNameById).map(([id, displayName]) => ({
+      id,
+      displayName,
+    })),
   });
+  const collectedTotal = rows.reduce((sum, row) => sum + row.collectedMinor, 0);
 
   return (
-    <Card padding="none">
+    <>
+      <p className="text-sm text-secondary-text">
+        本期 {rows.length} 筆已完成交易 · 實際收款合計{" "}
+        <span className="font-semibold tabular-nums text-text">
+          {formatTwd(collectedTotal)}
+        </span>
+        （應與營運總覽、月報表的實收收入一致；作廢交易不計入）
+      </p>
+      <Card padding="none">
       <div className="hidden min-w-0 overflow-x-auto min-[1024px]:block">
         <table className="w-full min-w-0 text-left text-sm">
           <thead>
@@ -27,7 +40,7 @@ function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
               <th className="px-4 py-3 font-medium">內容</th>
               <th className="px-4 py-3 font-medium">收入類型</th>
               <th className="px-4 py-3 font-medium">服務價值</th>
-              <th className="px-4 py-3 font-medium">套票/權益抵用</th>
+              <th className="px-4 py-3 font-medium">套票/儲值抵用</th>
               <th className="px-4 py-3 font-medium">實際收款</th>
               <th className="px-4 py-3 font-medium">付款方式</th>
               <th className="px-4 py-3 font-medium">經手人</th>
@@ -60,7 +73,9 @@ function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
                   <td className="px-4 py-3">{row.incomeKindLabel}</td>
                   <td className="px-4 py-3 tabular-nums">{formatTwd(row.serviceValueMinor)}</td>
                   <td className="px-4 py-3 tabular-nums text-secondary-text">
-                    {row.packageOffsetMinor > 0 ? `−${formatTwd(row.packageOffsetMinor)}` : "—"}
+                    {row.packageOffsetMinor + row.storedValueOffsetMinor > 0
+                      ? `−${formatTwd(row.packageOffsetMinor + row.storedValueOffsetMinor)}`
+                      : "—"}
                   </td>
                   <td className="px-4 py-3 tabular-nums font-medium">{formatTwd(row.collectedMinor)}</td>
                   <td className="px-4 py-3">{row.paymentLabel}</td>
@@ -89,10 +104,14 @@ function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
                     </p>
                   </div>
                   <div className="shrink-0 text-right">
-                    <p className="text-sm tabular-nums text-text">{formatTwd(row.serviceValueMinor)}</p>
-                    <p className="text-[12px] text-secondary-text">
+                    <p className="text-sm font-medium tabular-nums text-text">
                       實收 {formatTwd(row.collectedMinor)}
                     </p>
+                    {row.serviceValueMinor > 0 ? (
+                      <p className="text-[12px] text-secondary-text">
+                        服務價值 {formatTwd(row.serviceValueMinor)}
+                      </p>
+                    ) : null}
                   </div>
                 </div>
               </Link>
@@ -100,7 +119,8 @@ function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
           ))
         )}
       </ul>
-    </Card>
+      </Card>
+    </>
   );
 }
 

@@ -9,30 +9,18 @@ import {
   EXPENSE_WRITE_CLOSED_MESSAGE,
 } from "@/lib/finance/domain";
 import { buildFinanceExpenseRows } from "@/lib/finance/expense";
-import { addDaysYmd, formatShortYmd, resolveFinancePeriod, taipeiYmdFromInstant } from "@/lib/finance/period";
+import { formatShortYmd, taipeiYmdFromInstant } from "@/lib/finance/period";
 import { listMemberships } from "@/lib/tenant/organization-store";
-import { cn } from "@/lib/utils";
 import { ExpenseFormDialog } from "./ExpenseFormDialog";
 import { FinanceWorkspace, type FinanceWorkspaceContext } from "./FinanceWorkspace";
 
-const FILTERS: Array<{ id: "today" | "7d" | "month" | "custom"; label: string }> = [
-  { id: "today", label: "今天" },
-  { id: "7d", label: "最近7天" },
-  { id: "month", label: "本月" },
-  { id: "custom", label: "自訂" },
-];
-
 function ExpensesBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
   const nowYmd = taipeiYmdFromInstant(new Date());
-  const [filter, setFilter] = useState<"today" | "7d" | "month" | "custom">("month");
   const [query, setQuery] = useState("");
   const [sheetOpen, setSheetOpen] = useState(false);
-  const listRange = useMemo(() => {
-    if (filter === "today") return resolveFinancePeriod("day", nowYmd);
-    if (filter === "7d") return { startYmd: addDaysYmd(nowYmd, -6), endYmd: nowYmd };
-    if (filter === "custom") return ctx.range;
-    return resolveFinancePeriod("month", nowYmd);
-  }, [filter, nowYmd, ctx.range]);
+  // Single period source: the workspace 日/週/月/自訂 selector above, so this
+  // list always matches 營運總覽 / 月報表 expense totals for the same period.
+  const listRange = ctx.range;
   const staffNameById = useMemo(() => {
     const names: Record<string, string> = {};
     for (const row of listMemberships(ctx.organizationId)) {
@@ -82,24 +70,13 @@ function ExpensesBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
         </Card>
       ) : null}
       <div className="space-y-3">
-        <div className="flex flex-wrap gap-2">
-          {FILTERS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              aria-pressed={filter === item.id}
-              onClick={() => setFilter(item.id)}
-              className={cn(
-                "min-h-11 rounded-2xl px-4 text-sm font-medium",
-                filter === item.id
-                  ? "bg-primary text-white"
-                  : "border border-border bg-surface text-secondary-text",
-              )}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <p className="text-sm text-secondary-text">
+          本期 {rows.length} 筆支出 · 合計{" "}
+          <span className="font-semibold tabular-nums text-text">
+            {formatTwd(rows.reduce((sum, row) => sum + row.amountMinor, 0))}
+          </span>
+          （期間跟隨上方日/週/月/自訂，與總覽、月報表一致；搜尋時為搜尋結果合計）
+        </p>
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}

@@ -27,6 +27,8 @@ export type FinanceTransactionMetrics = {
   packageSalesMinor: number;
   productSalesMinor: number;
   otherCollectedMinor: number;
+  /** STORED_VALUE_TOP_UP collected cash: prepaid liability, not earned revenue. */
+  storedValueTopUpMinor: number;
   packageRedemptionValueMinor: number;
   storedValueRedemptionMinor: number;
   tender: TransactionTenderPresentation;
@@ -39,6 +41,7 @@ export type FinanceTotals = {
   packageSalesMinor: number;
   productSalesMinor: number;
   otherCollectedMinor: number;
+  storedValueTopUpMinor: number;
   packageRedemptionValueMinor: number;
   storedValueRedemptionMinor: number;
   expenseMinor: number;
@@ -94,10 +97,14 @@ export function presentFinanceTransaction(
   const tender = presentTransactionTender(transaction, catalog);
   const collected = transaction.status === "COMPLETED" ? tender.collectedMinor : 0;
   const types = transaction.items.map((item) => item.type);
-  const weights: Record<"SERVICE" | "PACKAGE_PURCHASE" | "PRODUCT" | "OTHER", number> = {
+  const weights: Record<
+    "SERVICE" | "PACKAGE_PURCHASE" | "PRODUCT" | "STORED_VALUE_TOP_UP" | "OTHER",
+    number
+  > = {
     SERVICE: 0,
     PACKAGE_PURCHASE: 0,
     PRODUCT: 0,
+    STORED_VALUE_TOP_UP: 0,
     OTHER: 0,
   };
   for (const item of transaction.items) {
@@ -105,19 +112,33 @@ export function presentFinanceTransaction(
     if (item.type === "SERVICE") weights.SERVICE += weight;
     else if (item.type === "PACKAGE_PURCHASE") weights.PACKAGE_PURCHASE += weight;
     else if (item.type === "PRODUCT") weights.PRODUCT += weight;
+    else if (item.type === "STORED_VALUE_TOP_UP") weights.STORED_VALUE_TOP_UP += weight;
     else weights.OTHER += weight;
   }
   const weightTotal =
-    weights.SERVICE + weights.PACKAGE_PURCHASE + weights.PRODUCT + weights.OTHER;
+    weights.SERVICE +
+    weights.PACKAGE_PURCHASE +
+    weights.PRODUCT +
+    weights.STORED_VALUE_TOP_UP +
+    weights.OTHER;
   let serviceCollectedMinor = 0;
   let packageSalesMinor = 0;
   let productSalesMinor = 0;
   let otherCollectedMinor = 0;
+  let storedValueTopUpMinor = 0;
   if (collected > 0 && weightTotal > 0) {
     serviceCollectedMinor = Math.round((collected * weights.SERVICE) / weightTotal);
     packageSalesMinor = Math.round((collected * weights.PACKAGE_PURCHASE) / weightTotal);
     productSalesMinor = Math.round((collected * weights.PRODUCT) / weightTotal);
-    otherCollectedMinor = collected - serviceCollectedMinor - packageSalesMinor - productSalesMinor;
+    storedValueTopUpMinor = Math.round(
+      (collected * weights.STORED_VALUE_TOP_UP) / weightTotal,
+    );
+    otherCollectedMinor =
+      collected -
+      serviceCollectedMinor -
+      packageSalesMinor -
+      productSalesMinor -
+      storedValueTopUpMinor;
   } else if (collected > 0) {
     otherCollectedMinor = collected;
   }
@@ -134,6 +155,7 @@ export function presentFinanceTransaction(
     packageSalesMinor,
     productSalesMinor,
     otherCollectedMinor,
+    storedValueTopUpMinor,
     packageRedemptionValueMinor:
       transaction.status === "COMPLETED" ? tender.packageRedemption?.redeemedValueMinor ?? 0 : 0,
     storedValueRedemptionMinor:
@@ -150,6 +172,7 @@ export function emptyFinanceTotals(): FinanceTotals {
     packageSalesMinor: 0,
     productSalesMinor: 0,
     otherCollectedMinor: 0,
+    storedValueTopUpMinor: 0,
     packageRedemptionValueMinor: 0,
     storedValueRedemptionMinor: 0,
     expenseMinor: 0,
@@ -170,6 +193,7 @@ export function sumFinanceTotals(
     totals.packageSalesMinor += row.packageSalesMinor;
     totals.productSalesMinor += row.productSalesMinor;
     totals.otherCollectedMinor += row.otherCollectedMinor;
+    totals.storedValueTopUpMinor += row.storedValueTopUpMinor;
     totals.packageRedemptionValueMinor += row.packageRedemptionValueMinor;
     totals.storedValueRedemptionMinor += row.storedValueRedemptionMinor;
   }

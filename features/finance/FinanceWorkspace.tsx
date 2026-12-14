@@ -262,18 +262,29 @@ export function FinanceWorkspace({
       {!financeRemoteReadPilot ? (
         <Card padding="md">
           <p className="text-sm text-secondary-text">
-            財務遠端讀取尚未開放。畫面不使用本機快取，也不會寫入支出。
+            財務資料尚未綁定開放（遠端讀取未啟用），因此不顯示金額，避免把未讀取誤看成 NT$0。
+            啟用後收入會來自已完成交易、支出來自支出記帳。
           </p>
         </Card>
-      ) : null}
-      {remote.status === "loading" ? (
-        <p className="text-sm text-secondary-text">讀取財務資料中…</p>
-      ) : null}
-      {remote.status === "error" ? (
-        <p className="text-sm text-[#B15B5B]">{remote.message}</p>
-      ) : null}
-
-      {children({
+      ) : remote.status === "loading" ? (
+        <Card padding="md">
+          <p className="text-sm text-secondary-text">讀取財務資料中…</p>
+        </Card>
+      ) : remote.status === "error" ? (
+        <Card padding="md">
+          <p className="text-sm text-[#B15B5B]">
+            財務資料讀取失敗，未顯示金額（不是 NT$0）：{remote.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => setRefreshEpoch((value) => value + 1)}
+            className="mt-3 min-h-11 rounded-2xl border border-border bg-surface px-4 text-sm font-medium text-text"
+          >
+            重新讀取
+          </button>
+        </Card>
+      ) : (
+        children({
         financeRemoteReadPilot,
         expenseRemoteWritePilot,
         organizationId: organization.id,
@@ -291,8 +302,9 @@ export function FinanceWorkspace({
         remoteStatus: remote.status,
         canCreateExpense: canCreate,
         staffNameById,
-        refreshFinance: () => setRefreshEpoch((value) => value + 1),
-      })}
+          refreshFinance: () => setRefreshEpoch((value) => value + 1),
+        })
+      )}
     </div>
   );
 }
@@ -378,6 +390,7 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
         <FinanceKpiCard
           primary
           label="實收收入"
+          hint="現金/刷卡/轉帳/其他實收；不含儲值、套票抵用"
           value={formatTwd(ctx.totals.collectedRevenueMinor)}
           comparison={compareMinor(
             ctx.totals.collectedRevenueMinor,
@@ -390,7 +403,7 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
           hint={`佔比 ${formatSharePercent(collectedShare(ctx.totals.serviceCollectedMinor))}`}
         />
         <FinanceKpiCard
-          label="套票銷售"
+          label="套票銷售（預收）"
           value={formatTwd(ctx.totals.packageSalesMinor)}
           hint={`佔比 ${formatSharePercent(collectedShare(ctx.totals.packageSalesMinor))}`}
         />
@@ -415,6 +428,7 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
         <FinanceKpiCard
           tone="delta"
           label="營運收支差額"
+          hint="實收 − 支出；非淨利，未扣退款/手續費與預收遞延"
           value={formatTwd(ctx.totals.operatingCashDeltaMinor)}
           pendingLabel={expenseUnavailable ? EXPENSE_DELTA_PENDING_MESSAGE : undefined}
           comparison={

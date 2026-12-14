@@ -21,6 +21,7 @@ function incomeSourceSlices(ctx: FinanceWorkspaceContext): DonutSlice[] {
     { key: "SERVICE", label: FINANCE_INCOME_KIND_LABEL.SERVICE, amountMinor: ctx.totals.serviceCollectedMinor },
     { key: "PACKAGE_SALE", label: FINANCE_INCOME_KIND_LABEL.PACKAGE_SALE, amountMinor: ctx.totals.packageSalesMinor },
     { key: "PRODUCT", label: FINANCE_INCOME_KIND_LABEL.PRODUCT, amountMinor: ctx.totals.productSalesMinor },
+    { key: "STORED_VALUE_TOP_UP", label: "儲值加值（預收）", amountMinor: ctx.totals.storedValueTopUpMinor },
     { key: "OTHER", label: FINANCE_INCOME_KIND_LABEL.OTHER, amountMinor: ctx.totals.otherCollectedMinor },
   ];
   const whole = ctx.totals.collectedRevenueMinor;
@@ -48,6 +49,7 @@ function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
         <FinanceKpiCard
           tone="delta"
           label="營運收支差額"
+          hint="實收 − 支出；非淨利，未扣退款/手續費與預收遞延"
           value={formatTwd(ctx.totals.operatingCashDeltaMinor)}
           pendingLabel={expenseUnavailable ? EXPENSE_DELTA_PENDING_MESSAGE : undefined}
         />
@@ -62,7 +64,8 @@ function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
           />
           <ul className="mt-4 space-y-1 text-sm text-secondary-text">
             <li>服務收入 {formatTwd(ctx.totals.serviceCollectedMinor)}</li>
-            <li>套票銷售 {formatTwd(ctx.totals.packageSalesMinor)}</li>
+            <li>套票銷售（預收，尚未服務） {formatTwd(ctx.totals.packageSalesMinor)}</li>
+            <li>儲值加值（預收負債） {formatTwd(ctx.totals.storedValueTopUpMinor)}</li>
             <li>產品銷售 {formatTwd(ctx.totals.productSalesMinor)}</li>
             <li>其他 {formatTwd(ctx.totals.otherCollectedMinor)}</li>
           </ul>
@@ -87,11 +90,16 @@ function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
           )}
         </Card>
       </div>
-      <section className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-2">
+      <section className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-3">
         <FinanceKpiCard
-          label="本月服務價值"
+          label="本期服務價值"
           value={formatTwd(ctx.totals.serviceValueMinor)}
           hint="完成服務的價值，不含套票購買"
+        />
+        <FinanceKpiCard
+          label="儲值抵用"
+          value={formatTwd(ctx.totals.storedValueRedemptionMinor)}
+          hint="客人用儲值餘額付款，不計入本期實收"
         />
         <FinanceKpiCard
           label="套票抵用價值"
@@ -115,7 +123,7 @@ export function FinanceReportsPageClient({
       financeRemoteReadPilot={financeRemoteReadPilot}
       expenseRemoteWritePilot={expenseRemoteWritePilot}
       title="月報表"
-      description="查看每月的收入、支出與營運報表"
+      description="預設本月，可切換日/週/自訂；與營運總覽、收入紀錄同一口徑"
     >
       {(ctx) => <ReportsBody ctx={ctx} />}
     </FinanceWorkspace>
