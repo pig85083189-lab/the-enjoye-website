@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-type OvertimeRow = { id: string; date: string; start: string; end: string; staffDisplayName: string };
+type OvertimeRow = { id: string; date: string; cutoffTime: string | null; staffDisplayName: string };
 type LeaveRow = {
   id: string; staff_membership_id: string; staff_display_name: string;
   starts_at: string; status: string; leave_type: string;
@@ -39,11 +39,11 @@ export function LeaveManagementCalendar({ locationId }: { locationId: string }) 
       })
       .catch(e => { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "讀取失敗"); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    fetch("/api/staff/my-overtime?" + params, {cache:"no-store",signal:controller.signal})
+    fetch("/api/staff/no-overtime?" + params, {cache:"no-store",signal:controller.signal})
       .then(async response => {
         const body = await response.json().catch(() => null);
         if (!response.ok) { setOvertimeReady(false); setOvertime([]); return; }
-        setOvertimeReady(true); setOvertime(body.overtime || []);
+        setOvertimeReady(body.ready !== false); setOvertime(body.noOvertime || []);
       })
       .catch(() => { if (!controller.signal.aborted) { setOvertimeReady(false); setOvertime([]); } });
     return () => controller.abort();
@@ -69,7 +69,7 @@ export function LeaveManagementCalendar({ locationId }: { locationId: string }) 
   };
   return <main style={{maxWidth:1000,margin:"0 auto",padding:"28px 20px",color:"#463c40"}}>
     <h1 style={{fontSize:28,fontWeight:650}}>休假管理</h1>
-    <p style={{color:"#796d71",marginTop:8}}>美容師自行排休，儲存後立即生效，不需要店長審核。這裡查看已生效的休假與員工開放的加班時段。</p>
+    <p style={{color:"#796d71",marginTop:8}}>美容師自行排休，儲存後立即生效，不需要店長審核。這裡查看已生效的休假與員工的不加班標記（上班日 10:00–20:30 預設開放）。</p>
     <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",margin:"24px 0 16px"}}>
       <button type="button" onClick={()=>changeMonth(-1)} aria-label="上個月">‹ 上個月</button>
       <strong>{year} 年 {m} 月</strong>
@@ -86,7 +86,7 @@ export function LeaveManagementCalendar({ locationId }: { locationId: string }) 
           <strong>{i+1}</strong>
           {off.length>0&&<div style={{fontSize:12,marginTop:5,color:"#965f6e"}}>{off.length} 位休假</div>}
           {off.map(r=><div key={r.id} style={{fontSize:12,overflowWrap:"anywhere",marginTop:4}}>{r.staff_display_name}</div>)}
-          {(overtimeByDay.get(day)||[]).map(r=><div key={r.id} style={{fontSize:12,overflowWrap:"anywhere",marginTop:4,color:"#8a6a4a",fontWeight:700}}>加班 {r.staffDisplayName} {r.start}–{r.end}</div>)}
+          {(overtimeByDay.get(day)||[]).map(r=><div key={r.id} style={{fontSize:12,overflowWrap:"anywhere",marginTop:4,color:"#8a6a4a",fontWeight:700}}>不加班 {r.staffDisplayName}{r.cutoffTime ? " 至 " + r.cutoffTime : ""}</div>)}
         </div>;
       })}
     </div>
@@ -97,10 +97,10 @@ export function LeaveManagementCalendar({ locationId }: { locationId: string }) 
       {approved.map(r=><p key={r.id} style={{marginTop:9}}>{dateInTaipei(r.starts_at)}　{r.staff_display_name}　已排休</p>)}
     </section>
     <section style={{marginTop:18,padding:18,border:"1px solid #e4dadd",borderRadius:12}}>
-      <h2 style={{fontSize:19,fontWeight:600}}>本月員工加班開放：{overtime.length} 段</h2>
-      {overtimeReady===false&&<p role="alert" style={{marginTop:10,color:"#a32836"}}>加班開放功能尚未啟用（資料庫還沒建立加班時段表），請管理員先在 Booking 資料庫執行加班 SQL。</p>}
-      {overtimeReady&&overtime.length===0&&<p style={{marginTop:10}}>目前沒有員工開放加班。</p>}
-      {overtime.map(r=><p key={r.id} style={{marginTop:9}}>{r.date}　{r.staffDisplayName}　加班 {r.start}–{r.end}（已開放預約）</p>)}
+      <h2 style={{fontSize:19,fontWeight:600}}>本月員工不加班標記：{overtime.length} 天</h2>
+      {overtimeReady===false&&<p role="alert" style={{marginTop:10,color:"#a32836"}}>不加班標記功能尚未啟用（資料庫還沒建立不加班標記表），請管理員先在 Booking 資料庫執行不加班 SQL；執行前晚間仍依預設開放。</p>}
+      {overtimeReady&&overtime.length===0&&<p style={{marginTop:10}}>目前沒有不加班標記，晚間依預設開放。</p>}
+      {overtime.map(r=><p key={r.id} style={{marginTop:9}}>{r.date}　{r.staffDisplayName}　不加班{r.cutoffTime ? "（課程加緩衝至 " + r.cutoffTime + "）" : ""}，晚間不可預約</p>)}
     </section>
     <section style={{marginTop:18,padding:18,border:"1px solid #e4dadd",borderRadius:12}}>
       <h2 style={{fontSize:17,fontWeight:600}}>舊制歷史申請（{legacy.length} 筆）</h2>

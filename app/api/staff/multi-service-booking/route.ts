@@ -8,6 +8,8 @@ import {
 import { canCreateAppointment } from "@/lib/staff-auth/operational-capabilities";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createServiceRoleClient } from "@/lib/supabase/admin";
+import { evaluateBookingRules, taipeiDate } from "@/lib/staff-schedule/booking-rules";
+import { loadBookingDayState } from "@/lib/staff-schedule/booking-day-context";
 
 export const dynamic = "force-dynamic";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -75,7 +77,7 @@ export async function POST(request: Request) {
     db.from("locations").select("id").eq("organization_id", organizationId)
       .eq("app_id", locationId).eq("is_active", true).maybeSingle(),
     customerLookup.limit(3),
-    db.from("services").select("id,app_id").eq("organization_id", organizationId)
+    db.from("services").select("id,app_id,duration_minutes").eq("organization_id", organizationId)
       .in("app_id", serviceIds),
   ]);
   if (location.error || customers.error || services.error)
@@ -91,6 +93,50 @@ export async function POST(request: Request) {
   const canonicalServices = serviceIds.map(id => services.data!.find(row => row.app_id === id)?.id);
   if (canonicalServices.some(id => !id)) return reject("SERVICE_UNAVAILABLE", 409);
   const addons = [...addonIds].map(id => id.toLowerCase()).sort();
+  // Booking rules submit validation (same evaluation as form display and
+  // the Booking SQL helper): 10:00–20:30 default open, last start 19:00,
+  // course + 30-minute buffer, day off/leave unbookable, no-overtime
+  // evening closed, buffer protected in both directions.
+  {
+    let totalMinutes = services.data.reduce(
+      (sum, row) => sum + (Number(row.duration_minutes) || 0), 0);
+    if (addons.length) {
+      const addonRows = await db.from("booking_addons")
+        .select("id,duration_minutes").in("id", addons);
+      if (addonRows.error || addonRows.data?.length !== addons.length)
+        return reject("ADDON_UNAVAILABLE", 409);
+      totalMinutes += addonRows.data.reduce(
+        (sum, row) => sum + (Number(row.duration_minutes) || 0), 0);
+    }
+    if (!Number.isInteger(totalMinutes) || totalMinutes <= 0)
+      return reject("SERVICE_UNAVAILABLE", 409);
+    const endIso = new Date(Date.parse(start) + totalMinutes * 60000).toISOString();
+    let dayState;
+    try {
+      dayState = await loadBookingDayState(db, {
+        organizationId: actor.organizationId,
+        locationId,
+        staffId,
+        date: taipeiDate(start),
+      });
+    } catch {
+      return reject("BOOKING_UNAVAILABLE", 503);
+    }
+    const ruleResult = evaluateBookingRules(dayState.context, start, endIso);
+    if (!ruleResult.ok) {
+      const code = ruleResult.codes[0];
+      return reject(
+        code === "DAY_OFF_OR_LEAVE" ? "STAFF_DAY_OFF_OR_LEAVE"
+        : code === "BEFORE_OPEN" ? "BOOKING_BEFORE_OPEN"
+        : code === "AFTER_LAST_START" ? "BOOKING_AFTER_LAST_START"
+        : code === "END_AFTER_CLOSE" ? "BOOKING_END_AFTER_CLOSE"
+        : code === "NO_OVERTIME_EVENING" ? "BOOKING_NO_OVERTIME"
+        : code === "BREAK_CONFLICT" ? "STAFF_BREAK_OR_LEAVE"
+        : "BOOKING_BUFFER_CONFLICT",
+        409,
+      );
+    }
+  }
   const fingerprint = createHash("sha256").update(JSON.stringify([
     "staff", organizationId, actor.userId, customer.id, location.data.id,
     canonicalServices, staffId, start, addons, customerNote, internalNote,

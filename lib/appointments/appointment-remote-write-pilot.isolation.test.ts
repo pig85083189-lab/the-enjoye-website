@@ -27,6 +27,17 @@ import type {
 import type { AppointmentQueryBuilder, AppointmentQueryResult } from "@/lib/persistence/authenticated-appointment-store";
 import { getPersistenceDriver } from "@/lib/persistence/driver";
 
+const BOOKING_DAY_OK = {
+  bookingDayLoader: async ({ date }: { date: string }) => ({
+    date,
+    working: { isWorking: true, startTime: "10:00", endTime: "18:00" },
+    onLeave: false,
+    noOvertime: false,
+    breaks: [],
+    existing: [],
+  }),
+};
+
 const AUTH_UUID = "cd037b07-d6fe-49a3-91eb-9735ec65665c";
 
 type Row = Record<string, unknown>;
@@ -303,6 +314,7 @@ describe("Phase 1C-6B.1 appointment remote write foundation", () => {
           durationMinutes: 60,
         },
         WRITE_ON,
+        BOOKING_DAY_OK,
       );
       expect(created.appointment.staffId).toBe(FUTURE_QA_APPOINTMENT.staffAppId);
       expect(created.appointment.createdBy).toBe(FUTURE_QA_APPOINTMENT.staffAppId);
@@ -339,6 +351,7 @@ describe("Phase 1C-6B.1 appointment remote write foundation", () => {
         durationMinutes: 60,
       },
       WRITE_ON,
+      BOOKING_DAY_OK,
     );
     expect(created.appointment.staffId).toBe(FUTURE_QA_APPOINTMENT.staffAppId);
     expect(created.appointment.createdBy).toBe("staff-020");

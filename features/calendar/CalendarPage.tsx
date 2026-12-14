@@ -109,7 +109,8 @@ import {
   listBookableStaff,
   subscribeStaffSchedule,
 } from "@/lib/staff-schedule/store";
-import { isWithinOvertime, overtimeStickerImage, type OvertimeStickerId } from "@/lib/staff-schedule/overtime";
+import { overtimeStickerImage, type OvertimeStickerId } from "@/lib/staff-schedule/overtime";
+import { evaluateBookingRules, type BookingDayContext } from "@/lib/staff-schedule/booking-rules";
 import {
   writeCalendarViewPrefs,
   type CalendarViewMode,
@@ -482,9 +483,9 @@ export function CalendarPage({
 
   const myStaffId = membership?.userId ?? "";
   const canManageLeave = ["OWNER", "MANAGER", "ADMIN"].includes(membership?.role ?? "");
-  // 加班開放標記：讀本月已開放的加班窗（主管看全店、員工看自己）。
-  // SQL 未執行時 API 回 OVERTIME_NOT_READY，這裡不顯示標記、不假裝已開放。
-  const [monthOvertime, setMonthOvertime] = useState<Array<{ id: string; date: string; start: string; end: string; staffId: string; staffDisplayName: string; sticker?: OvertimeStickerId }>>([]);
+  // 不加班標記：上班日 10:00–20:30 預設開放，只顯示員工標記不加班的日子。
+  // SQL 未執行時 API 回 ready:false，這裡不顯示標記、不假裝已標記。
+  const [monthOvertime, setMonthOvertime] = useState<Array<{ id: string; date: string; cutoffTime: string | null; staffId: string; staffDisplayName: string; sticker?: OvertimeStickerId }>>([]);
   const overtimeMonthKey = `${mobileDay.getFullYear()}-${String(mobileDay.getMonth() + 1).padStart(2, "0")}`;
   useEffect(() => {
     if (!locationId) return;
@@ -492,10 +493,10 @@ export function CalendarPage({
     const [y, mo] = overtimeMonthKey.split("-").map(Number);
     const last = String(new Date(y, mo, 0).getDate()).padStart(2, "0");
     const params = new URLSearchParams({ locationId, from: `${overtimeMonthKey}-01`, to: `${overtimeMonthKey}-${last}` });
-    void fetch(`/api/staff/my-overtime?${params}`, { signal: controller.signal, cache: "no-store" })
+    void fetch(`/api/staff/no-overtime?${params}`, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         const result = await response.json().catch(() => null);
-        if (!controller.signal.aborted) setMonthOvertime(response.ok ? (result?.overtime ?? []) : []);
+        if (!controller.signal.aborted) setMonthOvertime(response.ok ? (result?.noOvertime ?? []) : []);
       })
       .catch(() => { if (!controller.signal.aborted) setMonthOvertime([]); });
     return () => controller.abort();
@@ -699,7 +700,7 @@ export function CalendarPage({
               type="button"
               disabled={!inMonth}
               onClick={() => { goToDay(date); setDayCardOpen(true); }}
-              aria-label={`${dateKey}，${rows.length} 位客人${overtimeRows.length ? `，加班開放 ${overtimeRows.map((r) => `${r.staffDisplayName} ${r.start}–${r.end}`).join("、")}` : ""}${hasWarning ? "，有衝突或待確認" : ""}`}
+              aria-label={`${dateKey}，${rows.length} 位客人${overtimeRows.length ? `，不加班 ${overtimeRows.map((r) => `${r.staffDisplayName}${r.cutoffTime ? ` 至 ${r.cutoffTime}` : ""}`).join("、")}` : ""}${hasWarning ? "，有衝突或待確認" : ""}`}
               className={cn(
                 "flex h-full min-h-0 min-w-0 flex-col items-stretch overflow-hidden rounded-none border border-[#e8dcc8] p-1 text-left transition [&:not(:nth-child(7n+1))]:border-l-0 [&:nth-child(n+8)]:border-t-0 sm:min-h-[118px] sm:p-1.5",
                 inMonth ? "bg-white/80" : "bg-[#faf3e7] opacity-35",
@@ -721,7 +722,7 @@ export function CalendarPage({
                 <span key={row.id} className="mt-0.5 block min-w-0">
                   <span className="flex h-8 items-center justify-center sm:h-10" aria-hidden="true"><img src={overtimeStickerImage(row.sticker).src} alt="" className="max-h-full max-w-full object-contain" draggable={false} /></span>
                   <span className="block max-w-full truncate rounded-[3px] bg-[#a63d40] px-1 py-0.5 text-center text-[10px] font-bold leading-4 text-white sm:text-[11px]">
-                    {row.staffDisplayName ? `${row.staffDisplayName} ` : ""}{row.start}–{row.end} 加班
+                    {row.staffDisplayName ? `${row.staffDisplayName} ` : ""}不加班{row.cutoffTime ? ` 至${row.cutoffTime}` : ""}
                   </span>
                 </span>
               ))}
@@ -756,11 +757,11 @@ export function CalendarPage({
       </div>
       {(overtimeByDate.get(formatYmd(mobileDay)) ?? []).map((row) => (
         <p key={row.id} className="mt-2 rounded-xl bg-[#faf3e7] px-3 py-2 text-sm font-bold text-[#8a6a4a]">
-          <img src={overtimeStickerImage(row.sticker).src} alt={overtimeStickerImage(row.sticker).label} className="mr-2 inline-block h-9 max-w-16 object-contain align-middle" draggable={false} />{row.staffDisplayName || "夥伴"} 加班開放 {row.start}–{row.end}（這段時間可以預約）
+          <img src={overtimeStickerImage(row.sticker).src} alt={overtimeStickerImage(row.sticker).label} className="mr-2 inline-block h-9 max-w-16 object-contain align-middle" draggable={false} />{row.staffDisplayName || "夥伴"} 不加班{row.cutoffTime ? `（課程加緩衝至 ${row.cutoffTime}）` : ""}，晚間不可預約
         </p>
       ))}
       <p className="mt-2 text-sm">
-        <Link href="/staff/my-leave" className="font-bold text-[#8a6a4a] underline">設定我的加班開放 →</Link>
+        <Link href="/staff/my-leave" className="font-bold text-[#8a6a4a] underline">標記我的不加班 →</Link>
       </p>
       {selectedDayRows.length === 0 ? (
         <p className="py-8 text-center text-sm text-[#a08b74]">這天還沒有預約</p>
@@ -1474,7 +1475,6 @@ function AppointmentEditor({
   const [internalNote, setInternalNote] = useState(initial?.internalNote ?? "");
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
-  const [allowOverride, setAllowOverride] = useState(false);
 
   const [extraServices, setExtraServices] = useState<string[]>([]);
   const [selectedAddons, setSelectedAddons] = useState<string[]>([]);
@@ -1518,18 +1518,32 @@ function AppointmentEditor({
     : end;
 
   const filteredCustomers = filterAppointmentWriteCustomers(customers, query);
-  // 加班開放窗：選了美容師與日期後讀該員工當天已開放的加班時段。
-  const [formOvertime, setFormOvertime] = useState<Array<{ startsAt: string; endsAt: string; start: string; end: string }>>([]);
+  // 當天班表/休假/休息/不加班/既有預約：選了美容師與日期後讀取，
+  // 顯示與送出驗證用同一套 booking-rules（10:00–20:30 預設開放、
+  // 最後接客 19:00、課程+30 分緩衝、休假整天不可約）。
+  const [formDay, setFormDay] = useState<BookingDayContext | null>(null);
+  const [formDayFailed, setFormDayFailed] = useState(false);
   useEffect(() => {
-    if (!staffId || !loc || !date) { setFormOvertime([]); return; }
+    if (!staffId || !loc || !date) { setFormDay(null); setFormDayFailed(false); return; }
     const controller = new AbortController();
     const params = new URLSearchParams({ locationId: loc, from: date, to: date, staffId });
-    void fetch(`/api/staff/my-overtime?${params}`, { signal: controller.signal, cache: "no-store" })
+    void fetch(`/api/staff/no-overtime?${params}`, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         const result = await response.json().catch(() => null);
-        if (!controller.signal.aborted) setFormOvertime(response.ok ? (result?.overtime ?? []) : []);
+        if (controller.signal.aborted) return;
+        if (!response.ok || !result?.day) { setFormDay(null); setFormDayFailed(true); return; }
+        setFormDayFailed(false);
+        setFormDay({
+          date,
+          working: result.day.working ?? null,
+          onLeave: Boolean(result.day.onLeave),
+          noOvertime: Boolean(result.day.marker),
+          noOvertimeCutoffTime: result.day.marker?.cutoffTime ?? result.day.cutoffTime ?? null,
+          breaks: Array.isArray(result.day.breaks) ? result.day.breaks : [],
+          existing: Array.isArray(result.day.existing) ? result.day.existing : [],
+        });
       })
-      .catch(() => { if (!controller.signal.aborted) setFormOvertime([]); });
+      .catch(() => { if (!controller.signal.aborted) { setFormDay(null); setFormDayFailed(true); } });
     return () => controller.abort();
   }, [staffId, loc, date]);
 
@@ -1555,7 +1569,8 @@ function AppointmentEditor({
       ignoreAppointmentId: initial?.id,
       serviceId,
       appointments: listAppointments({ organizationId }),
-      overtimeWindows: formOvertime,
+      noOvertime: Boolean(formDay?.noOvertime),
+      noOvertimeCutoffTime: formDay?.noOvertimeCutoffTime ?? null,
     });
   }, [
     organizationId,
@@ -1569,8 +1584,17 @@ function AppointmentEditor({
     start,
     end,
     remoteCreate,
-    formOvertime,
+    formDay,
   ]);
+
+  const bookingRule = useMemo(() => {
+    if (!formDay || !date || !start) return null;
+    const duration = hasMultipleItems ? totalMinutes : (service?.durationMinutes ?? DEFAULT_SERVICE_DURATION_MINUTES);
+    if (!duration || duration <= 0) return null;
+    const startIso = `${date}T${start}:00+08:00`;
+    const endIso = new Date(Date.parse(startIso) + duration * 60000).toISOString();
+    return evaluateBookingRules(formDay, startIso, endIso);
+  }, [formDay, date, start, hasMultipleItems, totalMinutes, service]);
 
   const suggested = useMemo(() => {
     if (remoteCreate) return [];
@@ -1618,7 +1642,7 @@ function AppointmentEditor({
     );
   }
 
-  async function save(force = false) {
+  async function save() {
     setError("");
     if (!serviceId || !staffId || !loc || !date || !start || !end) {
       setError(
@@ -1634,6 +1658,16 @@ function AppointmentEditor({
     }
     if (walkInMode && (!guestName.trim() || !guestPhone.trim())) {
       setError("請填寫一次性預約的客人姓名與電話");
+      return;
+    }
+    // Booking rules gate for every create path (remote single, multi,
+    // local): display and submit use the same evaluation, no override.
+    if (remoteCreate && formDayFailed) {
+      setError("無法確認當天班表與不加班標記，未建立預約，請重新整理後再試。");
+      return;
+    }
+    if (bookingRule && !bookingRule.ok) {
+      setError(bookingRule.messages.join("；"));
       return;
     }
     if (remoteCreate) {
@@ -1726,7 +1760,7 @@ function AppointmentEditor({
       setError("結束時間必須晚於開始時間");
       return;
     }
-    if (availability && !availability.available && !force && !allowOverride) {
+    if (availability && !availability.available) {
       setError(describeAvailability(availability));
       return;
     }
@@ -1742,7 +1776,7 @@ function AppointmentEditor({
         internalNote,
         createdBy: actorId,
         updatedBy: actorId,
-        allowConflict: force || allowOverride,
+        allowConflict: false,
       };
       if (initial) updateAppointment(organizationId, initial.id, payload);
       else createAppointment(organizationId, payload);
@@ -2002,6 +2036,8 @@ function AppointmentEditor({
               <input
                 type="time"
                 step={1800}
+                min="10:00"
+                max="19:00"
                 className="staff-datetime-input mt-2 block h-14 min-h-14 w-full max-w-full min-w-0 appearance-none rounded-2xl border-2 border-[#d8c3a5] bg-[#fffaf2] px-3 py-0 text-center text-base leading-[3.5rem] text-[#5b4636] outline-none [box-sizing:border-box] [-webkit-appearance:none] focus:border-[#b08968] focus:ring-4 focus:ring-[#b08968]/15 disabled:opacity-70"
                 value={start}
                 onChange={(e) => {
@@ -2035,11 +2071,15 @@ function AppointmentEditor({
               {describeAvailability(availability)}
             </p>
           ) : null}
-          {formOvertime.length > 0 ? (
-            <p className="box-border w-full max-w-full min-w-0 break-words rounded-2xl border-2 border-[#e8dcc8] bg-[#faf3e7] px-4 py-3 text-[15px] font-bold leading-relaxed text-[#8a6a4a]">
-              {isWithinOvertime(formOvertime, startAtIso, endAtIso)
-                ? "這是員工開放的加班時段，可以預約。"
-                : `員工這天開放加班 ${formOvertime.map((r) => `${r.start}–${r.end}`).join("、")}，選這段時間內才可以約下班後時段。`}
+          {formDayFailed ? (
+            <p className="box-border w-full max-w-full min-w-0 break-words rounded-2xl border-2 border-[#d8c3a5] bg-[#fffaf2] px-4 py-3 text-[15px] font-bold leading-relaxed text-[#B07A4A]" role="alert">
+              無法確認當天班表與不加班標記，暫時不能建立預約，請重新整理後再試。
+            </p>
+          ) : bookingRule ? (
+            <p className={cn("box-border w-full max-w-full min-w-0 break-words rounded-2xl border-2 px-4 py-3 text-[15px] font-bold leading-relaxed", bookingRule.ok ? "border-[#e8dcc8] bg-[#faf3e7] text-[#8a6a4a]" : "border-[#d8c3a5] bg-[#fffaf2] text-[#B07A4A]")} role={bookingRule.ok ? undefined : "alert"}>
+              {bookingRule.ok
+                ? `可預約：上班日 ${bookingRule.window?.start ?? "10:00"}–${bookingRule.window?.close ?? "20:30"}（最後接客 19:00，課程後留 30 分鐘緩衝）${formDay?.noOvertime ? "；這天已標記不加班，晚間已關閉" : ""}。`
+                : bookingRule.messages.join("；")}
             </p>
           ) : null}
           <label className="block w-full max-w-full min-w-0 text-[15px] font-semibold leading-snug text-[#6b5540]">
@@ -2070,25 +2110,13 @@ function AppointmentEditor({
           <Button variant="outline" className="box-border min-h-14 min-w-0 flex-1 rounded-2xl border-2 border-[#d8c3a5] bg-[#fffaf2] text-base font-bold text-[#6b5540]" onClick={onClose}>
             取消
           </Button>
-          {availability && !availability.available && !remoteCreate ? (
-            <Button
-              className="box-border min-h-14 min-w-0 flex-1 rounded-2xl text-base font-bold"
-              onClick={() => {
-                setAllowOverride(true);
-                void save(true);
-              }}
-            >
-              仍要建立預約
-            </Button>
-          ) : (
-            <Button
-              className="box-border min-h-14 min-w-0 flex-1 rounded-2xl text-base font-bold"
-              disabled={remoteSaveDisabled}
-              onClick={() => void save(false)}
-            >
-              儲存
-            </Button>
-          )}
+          <Button
+            className="box-border min-h-14 min-w-0 flex-1 rounded-2xl text-base font-bold"
+            disabled={remoteSaveDisabled}
+            onClick={() => void save()}
+          >
+            儲存
+          </Button>
         </div>
       </Card>
     </div>
