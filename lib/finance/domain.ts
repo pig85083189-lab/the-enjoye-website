@@ -18,12 +18,18 @@ export type ExpenseRemoteAvailability = "ready" | "unavailable";
 
 export type FinancePeriodKind = "day" | "week" | "month" | "custom";
 
-export type FinanceIncomeKind = "SERVICE" | "PACKAGE_SALE" | "PRODUCT" | "OTHER";
+export type FinanceIncomeKind =
+  | "SERVICE"
+  | "PACKAGE_SALE"
+  | "PRODUCT"
+  | "STORED_VALUE"
+  | "OTHER";
 
 export const FINANCE_INCOME_KIND_LABEL: Record<FinanceIncomeKind, string> = {
   SERVICE: "服務",
   PACKAGE_SALE: "套票銷售",
   PRODUCT: "產品",
+  STORED_VALUE: "儲值入帳",
   OTHER: "其他",
 };
 

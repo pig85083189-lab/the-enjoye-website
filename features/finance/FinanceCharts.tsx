@@ -27,6 +27,7 @@ function colorFor(key: string, index: number): string {
     SERVICE: "#C9797D",
     PACKAGE_SALE: "#C4A06A",
     PRODUCT: "#8A7E76",
+    STORED_VALUE_TOP_UP: "#7A8B9A",
     OTHER: "#C9C0B8",
     MAINTENANCE: "#8A7E76",
     FEES: "#A98B8E",

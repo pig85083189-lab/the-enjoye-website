@@ -29,10 +29,15 @@ import {
 import {
   formatPeriodHeading,
   resolveFinancePeriod,
+  isYmdInRange,
   shiftPeriod,
   taipeiYmdFromInstant,
 } from "@/lib/finance/period";
 import { filterRefundsInRange, type FinanceRefundEvent } from "@/lib/finance/refund";
+import {
+  FINANCE_STORED_VALUE_UNASSIGNED_LABEL,
+  type FinanceStoredValueUnassigned,
+} from "@/lib/finance/stored-value";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { listMemberships } from "@/lib/tenant/organization-store";
 import { canCreateExpense } from "@/lib/staff-auth/operational-capabilities";
@@ -120,6 +125,9 @@ export function FinanceWorkspace({
     range: previousRange,
   });
   const scopedRefunds = filterRefundsInRange(rows.refunds, range);
+  const scopedStoredValueUnassigned = rows.storedValueUnassigned.filter((row) =>
+    isYmdInRange(taipeiYmdFromInstant(row.completedAt), range),
+  );
   const previousRefunds = filterRefundsInRange(rows.refunds, previousRange);
   const totals = sumFinanceTotals(scoped.metrics, scoped.expenses, scopedRefunds);
   const previousTotals = sumFinanceTotals(previous.metrics, previous.expenses, previousRefunds);
@@ -299,7 +307,34 @@ export function FinanceWorkspace({
               <p className="text-sm text-[#B15B5B]">{rows.refundMessage}</p>
             </Card>
           ) : null}
-          {rows.truncation.expenses || rows.truncation.refunds ? (
+          {rows.storedValueAvailability === "unavailable" && rows.storedValueMessage ? (
+            <Card padding="md">
+              <p className="text-sm text-[#B15B5B]">{rows.storedValueMessage}</p>
+            </Card>
+          ) : null}
+          {scopedStoredValueUnassigned.length > 0 ? (
+            <Card padding="md">
+              <p className="text-sm text-[#B15B5B]">
+                本期有 {scopedStoredValueUnassigned.length} 筆儲值收款共{" "}
+                {formatTwd(
+                  scopedStoredValueUnassigned.reduce(
+                    (sum, row) => sum + row.amountMinor,
+                    0,
+                  ),
+                )}
+                未計入本門市實收（
+                {[
+                  ...new Set(
+                    scopedStoredValueUnassigned.map(
+                      (row) => FINANCE_STORED_VALUE_UNASSIGNED_LABEL[row.reason],
+                    ),
+                  ),
+                ].join("；")}
+                ）。請確認門市歸屬後再對帳，不要直接把金額加進本門市。
+              </p>
+            </Card>
+          ) : null}
+          {rows.truncation.expenses || rows.truncation.refunds || rows.truncation.storedValue ? (
             <Card padding="md">
               <p className="text-sm text-[#B15B5B]">
                 資料筆數超過一次載入上限（20,000 筆），目前合計可能不完整，請縮小期間或聯絡管理者處理。
@@ -335,6 +370,9 @@ export function FinanceWorkspace({
         scopedRefunds,
         refundAvailability: rows.refundAvailability,
         refundMessage: rows.refundMessage,
+        storedValueAvailability: rows.storedValueAvailability,
+        storedValueMessage: rows.storedValueMessage,
+        scopedStoredValueUnassigned,
         truncation: rows.truncation,
           refreshFinance: () => setRefreshEpoch((value) => value + 1),
           })}
@@ -366,6 +404,9 @@ export type FinanceWorkspaceContext = {
   scopedRefunds: FinanceRefundEvent[];
   refundAvailability: ReturnType<typeof financeRemoteRows>["refundAvailability"];
   refundMessage: string;
+  storedValueAvailability: ReturnType<typeof financeRemoteRows>["storedValueAvailability"];
+  storedValueMessage: string;
+  scopedStoredValueUnassigned: FinanceStoredValueUnassigned[];
   truncation: ReturnType<typeof financeRemoteRows>["truncation"];
   refreshFinance: () => void;
 };
@@ -422,11 +463,12 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
     shareOf(part, ctx.totals.collectedRevenueMinor);
   const expenseUnavailable = ctx.expenseAvailability === "unavailable";
   const refundUnavailable = ctx.refundAvailability === "unavailable";
+  const storedValueUnavailable = ctx.storedValueAvailability === "unavailable";
   return (
     <>
       <section
         aria-label="財務指標"
-        className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-2 min-[1200px]:grid-cols-4"
+        className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-2 min-[1200px]:grid-cols-3"
       >
         <FinanceKpiCard
           primary
@@ -434,7 +476,7 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
           hint={
             refundUnavailable
               ? "退款資料尚未啟用，這不是淨實收"
-              : `收款 ${formatTwd(ctx.totals.collectedRevenueMinor)} − 退款 ${formatTwd(ctx.totals.refundMinor)}；不含儲值、套票抵用`
+              : `收款 ${formatTwd(ctx.totals.collectedRevenueMinor)} − 退款 ${formatTwd(ctx.totals.refundMinor)}；含儲值入帳與套票預收，不含儲值、套票抵用${storedValueUnavailable ? "；儲值入帳讀取失敗，實收可能少計" : ""}`
           }
           value={formatTwd(
             refundUnavailable
@@ -464,6 +506,19 @@ export function FinanceDashboardBody({ ctx }: { ctx: FinanceWorkspaceContext }) 
           label="產品銷售"
           value={formatTwd(ctx.totals.productSalesMinor)}
           hint={`佔比 ${formatSharePercent(collectedShare(ctx.totals.productSalesMinor))}`}
+        />
+        <FinanceKpiCard
+          label="儲值入帳（預收）"
+          value={formatTwd(ctx.totals.storedValueTopUpMinor)}
+          hint={`一般儲值與儲值票本金，佔比 ${formatSharePercent(collectedShare(ctx.totals.storedValueTopUpMinor))}`}
+          pendingLabel={
+            storedValueUnavailable ? "儲值入帳讀取失敗，未計入實收" : undefined
+          }
+        />
+        <FinanceKpiCard
+          label="其他收款"
+          value={formatTwd(ctx.totals.otherCollectedMinor)}
+          hint={`佔比 ${formatSharePercent(collectedShare(ctx.totals.otherCollectedMinor))}`}
         />
       </section>
       <section className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-3">

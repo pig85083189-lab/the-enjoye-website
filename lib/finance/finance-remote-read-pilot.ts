@@ -6,6 +6,8 @@
  *
  * Income = canonical public.transactions via commerce_list_transactions.
  * Expense = public.expenses via the server route (Finance project).
+ * Stored value collected = Finance ledger top-ups + ticket purchases
+ * via the server route, merged as synthetic transactions.
  * No localStorage fallback. No Expense WRITE. No Stored Value WRITE.
  * No service role.
  */
@@ -29,6 +31,13 @@ import {
   type FinanceRefundEvent,
 } from "./refund";
 import { isFinanceRemoteReadPilotEnabled } from "./finance-remote-read-flag";
+import {
+  buildStoredValueTransactions,
+  parseFinanceStoredValuePayload,
+  type FinanceStoredValueAvailability,
+  type FinanceStoredValueEntry,
+  type FinanceStoredValueUnassigned,
+} from "./stored-value";
 
 export {
   FINANCE_REMOTE_READ_PILOT_ENV,
@@ -41,6 +50,7 @@ export const FINANCE_REMOTE_READ_PILOT_OFF_MESSAGE =
 export type FinanceLoadTruncation = {
   expenses: boolean;
   refunds: boolean;
+  storedValue: boolean;
   /** commerce_list_transactions has no server cap; warn on very large loads. */
   transactionCount: number;
 };
@@ -53,6 +63,9 @@ export type FinanceRemoteSnapshot = {
   refunds: FinanceRefundEvent[];
   refundAvailability: FinanceRefundAvailability;
   refundMessage: string;
+  storedValueAvailability: FinanceStoredValueAvailability;
+  storedValueMessage: string;
+  storedValueUnassigned: FinanceStoredValueUnassigned[];
   truncation: FinanceLoadTruncation;
   customers: FinanceCustomerHint[];
 };
@@ -248,6 +261,78 @@ export async function readRefundLedger(input: {
   }
 }
 
+/**
+ * Stored value is a separate segment: general top-ups and stored-value
+ * ticket purchases collect money in Finance without a Booking
+ * transaction. If the read fails, checkout income still loads but
+ * collected must be labelled incomplete rather than silently treating
+ * stored-value receipts as NT$0. The server route validates role /
+ * organization / location and reads Finance with its dedicated client.
+ */
+export async function readStoredValueLedger(input: {
+  organizationId: string;
+  locationId: string;
+  fetchFn?: typeof fetch;
+}): Promise<{
+  entries: FinanceStoredValueEntry[];
+  unassigned: FinanceStoredValueUnassigned[];
+  availability: FinanceStoredValueAvailability;
+  message: string;
+  truncated: boolean;
+}> {
+  const fetchFn = input.fetchFn ?? (typeof fetch !== "undefined" ? fetch : null);
+  if (!fetchFn) {
+    return {
+      entries: [],
+      unassigned: [],
+      availability: "unavailable",
+      message:
+        "儲值入帳讀取失敗：目前環境無法呼叫儲值讀取服務。一般儲值與儲值票購買未計入目前金額，實收可能少計（不是 NT$0）。",
+      truncated: false,
+    };
+  }
+  try {
+    const response = await fetchFn("/api/staff/finance/stored-value", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        organizationId: input.organizationId,
+        locationId: input.locationId,
+      }),
+    });
+    const payload = (await response.json().catch(() => null)) as
+      | { error?: unknown; code?: unknown }
+      | null;
+    if (!response.ok) {
+      const message =
+        payload && typeof payload.error === "string" && payload.error
+          ? payload.error
+          : `儲值入帳讀取失敗（HTTP ${response.status}）。一般儲值與儲值票購買未計入目前金額，實收可能少計（不是 NT$0）。`;
+      return { entries: [], unassigned: [], availability: "unavailable", message, truncated: false };
+    }
+    const parsed = parseFinanceStoredValuePayload(payload);
+    return {
+      entries: parsed.entries,
+      unassigned: parsed.unassigned,
+      availability: "ready",
+      message: "",
+      truncated: parsed.truncated,
+    };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "";
+    return {
+      entries: [],
+      unassigned: [],
+      availability: "unavailable",
+      message:
+        `儲值入帳讀取失敗：無法連線儲值讀取服務${detail ? `（${detail}）` : ""}。` +
+        "一般儲值與儲值票購買未計入目前金額，實收可能少計（不是 NT$0）。",
+      truncated: false,
+    };
+  }
+}
+
 function requirePilot(env: NodeJS.Dict<string>): void {
   if (!isFinanceRemoteReadPilotEnabled(env)) {
     throw new Error(FINANCE_REMOTE_READ_PILOT_OFF_MESSAGE);
@@ -266,9 +351,10 @@ export async function listRemoteFinanceSnapshot(
   identity.mapper.resolveLocationDbId(organizationId, locationId);
 
   const customerStore = new AuthenticatedCustomerReadStore(client);
-  const [expenseLedger, refundLedger, dbCustomers] = await Promise.all([
+  const [expenseLedger, refundLedger, storedValueLedger, dbCustomers] = await Promise.all([
     readExpenseLedgerViaServer({ organizationId, locationId }),
     readRefundLedger({ organizationId, locationId }),
+    readStoredValueLedger({ organizationId, locationId }),
     customerStore.listCustomers(organizationDbId),
   ]);
   const expenses = expenseLedger.expenses;
@@ -279,6 +365,25 @@ export async function listRemoteFinanceSnapshot(
     name: row.full_name,
     phone: row.phone ?? "",
   }));
+  // Stored-value customers live in Finance; surface their names for the
+  // synthetic income rows without inventing phone numbers.
+  const knownCustomerIds = new Set(customers.map((row) => row.id));
+  for (const entry of storedValueLedger.entries) {
+    if (entry.customerId && entry.customerName && !knownCustomerIds.has(entry.customerId)) {
+      knownCustomerIds.add(entry.customerId);
+      customers.push({ id: entry.customerId, name: entry.customerName, phone: "" });
+    }
+  }
+  const storedValueFields = {
+    storedValueAvailability: storedValueLedger.availability,
+    storedValueMessage: storedValueLedger.message,
+    storedValueUnassigned: storedValueLedger.unassigned,
+  };
+  const storedValueTransactions = buildStoredValueTransactions(
+    storedValueLedger.entries,
+    organizationId,
+    locationId,
+  );
 
   const refundFields = {
     refunds: refundLedger.refunds,
@@ -287,33 +392,41 @@ export async function listRemoteFinanceSnapshot(
   };
   if (typeof client.rpc !== "function") {
     return {
-      transactions: [],
+      transactions: storedValueTransactions,
       expenses,
       expenseAvailability,
       expenseMessage,
       ...refundFields,
+      ...storedValueFields,
       truncation: {
         expenses: expenseLedger.truncated,
         refunds: refundLedger.truncated,
-        transactionCount: 0,
+        storedValue: storedValueLedger.truncated,
+        transactionCount: storedValueTransactions.length,
       },
       customers,
     };
   }
   const commerce = new AuthenticatedCommerceStore(client as CommerceSupabaseClient);
   const listed = await commerce.listTransactions();
-  const transactions = listed.filter(
+  const checkoutTransactions = listed.filter(
     (row) => row.organizationId === organizationId && row.locationId === locationId,
   );
+  // Synthetic stored-value receipts join the same transaction basis so
+  // overview / income / monthly report agree; ledger TOP_UP rows that
+  // carry a transaction_id were already excluded on the server.
+  const transactions = [...checkoutTransactions, ...storedValueTransactions];
   return {
     transactions,
     expenses,
     expenseAvailability,
     expenseMessage,
     ...refundFields,
+    ...storedValueFields,
     truncation: {
       expenses: expenseLedger.truncated,
       refunds: refundLedger.truncated,
+      storedValue: storedValueLedger.truncated,
       transactionCount: transactions.length,
     },
     customers,

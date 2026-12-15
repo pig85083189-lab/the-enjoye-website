@@ -56,7 +56,15 @@ function buildFixtureContext(): FinanceWorkspaceContext {
     scopedRefunds: [],
     refundAvailability: "ready",
     refundMessage: "",
-    truncation: { expenses: false, refunds: false, transactionCount: transactions.length },
+    storedValueAvailability: "ready",
+    storedValueMessage: "",
+    scopedStoredValueUnassigned: [],
+    truncation: {
+      expenses: false,
+      refunds: false,
+      storedValue: false,
+      transactionCount: transactions.length,
+    },
     refreshFinance: () => undefined,
   };
 }

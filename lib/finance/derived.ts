@@ -91,8 +91,10 @@ function lineCollectedWeight(type: CheckoutItemType, lineTotal: number): number 
 
 function incomeKindFromItems(types: CheckoutItemType[]): FinanceIncomeKind {
   if (types.includes("PACKAGE_PURCHASE")) return "PACKAGE_SALE";
-  if (types.includes("PRODUCT") && !types.includes("SERVICE")) return "PRODUCT";
   if (types.includes("SERVICE")) return "SERVICE";
+  // General top-up, or a stored-value ticket (top-up + bag product).
+  if (types.includes("STORED_VALUE_TOP_UP")) return "STORED_VALUE";
+  if (types.includes("PRODUCT")) return "PRODUCT";
   return "OTHER";
 }
 
