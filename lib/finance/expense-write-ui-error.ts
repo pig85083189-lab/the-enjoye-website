@@ -38,6 +38,10 @@ export function expenseWriteUserMessage(error: unknown): string {
     return EXPENSE_WRITE_UI.generic;
   }
   const message = error instanceof Error ? error.message : String(error);
+  // Curated server-route messages already name the true cause (missing
+  // env, wrong project, 42501, role/store) without leaking secrets;
+  // show them verbatim instead of collapsing to a generic failure.
+  if (message.startsWith("支出新增失敗")) return message;
   if (
     message.includes(EXPENSE_WRITE_UNAUTHORIZED_MESSAGE) ||
     /Unauthorized to create expenses/i.test(message) ||

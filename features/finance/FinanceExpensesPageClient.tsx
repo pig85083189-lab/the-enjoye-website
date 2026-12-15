@@ -59,7 +59,7 @@ function ExpensesBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
     <>
       {ctx.expenseAvailability === "unavailable" ? (
         <Card padding="md">
-          <p className="text-sm text-secondary-text">{EXPENSE_LEDGER_UNAVAILABLE_MESSAGE}</p>
+          <p className="text-sm text-[#B15B5B]">{ctx.expenseMessage || EXPENSE_LEDGER_UNAVAILABLE_MESSAGE}</p>
         </Card>
       ) : null}
       {!ctx.expenseRemoteWritePilot && ctx.expenseAvailability !== "unavailable" ? (
