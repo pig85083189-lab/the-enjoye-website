@@ -1,7 +1,9 @@
 import type { StaffRole } from "@/types/saas";
 import {
   CANONICAL_CALENDAR_HREF,
+  CANONICAL_FINANCE_REPORTS_HREF,
   LEGACY_APPOINTMENTS_HREF,
+  LEGACY_REPORTS_HREF,
   MOBILE_MORE_HREF,
   NAVIGATION_ITEMS,
   NAV_GROUPS,
@@ -117,7 +119,10 @@ export function resolveActiveNavId(pathname: string): string | null {
     pathname === LEGACY_APPOINTMENTS_HREF ||
     pathname.startsWith(`${LEGACY_APPOINTMENTS_HREF}/`)
       ? CANONICAL_CALENDAR_HREF
-      : pathname;
+      : pathname === LEGACY_REPORTS_HREF ||
+          pathname.startsWith(`${LEGACY_REPORTS_HREF}/`)
+        ? CANONICAL_FINANCE_REPORTS_HREF
+        : pathname;
 
   if (normalized === MOBILE_MORE_HREF || normalized.startsWith(`${MOBILE_MORE_HREF}/`)) {
     return "more";

@@ -50,8 +50,6 @@ function StaffShellChrome({ children }: { children: ReactNode }) {
     pathname === "/staff/services" || pathname === "/staff/services/";
   const isFollowUpsWorkbench =
     pathname === "/staff/follow-ups" || pathname === "/staff/follow-ups/";
-  const isReportsWorkbench =
-    pathname === "/staff/reports" || pathname === "/staff/reports/";
   const isFinanceWorkbench = pathname.startsWith("/staff/finance");
   const isStaffWorkbench =
     pathname === "/staff/staff" || pathname === "/staff/staff/";
@@ -71,7 +69,6 @@ function StaffShellChrome({ children }: { children: ReactNode }) {
     isProductsWorkbench ||
     isServicesWorkbench ||
     isFollowUpsWorkbench ||
-    isReportsWorkbench ||
     isFinanceWorkbench ||
     isStaffWorkbench ||
     isSettingsWorkbench ||
