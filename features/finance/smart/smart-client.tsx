@@ -295,17 +295,24 @@ export async function postSmartSettingsAction(input: {
   idempotencyKey?: string;
   rowVersion?: number;
 }): Promise<SmartSettingsWriteResult> {
+  // Payload goes under `data`: spreading it at the top level would let a
+  // saveSettings `settings` object be mistaken for the action payload by
+  // the route, silently dropping cardFeeBps/targetBasis/etc.
   const { status, json, error } = await postJson("/api/staff/finance/settings", {
     organizationId: input.organizationId,
     locationId: input.locationId,
     action: input.action,
-    ...(input.data ?? {}),
-    ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
-    ...(input.rowVersion !== undefined ? { rowVersion: input.rowVersion } : {}),
+    data: {
+      ...(input.data ?? {}),
+      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+      ...(input.rowVersion !== undefined ? { rowVersion: input.rowVersion } : {}),
+    },
   });
   if (error) return { ok: false, message: `寫入失敗，未變更資料：${error}` };
   if (status >= 400 || !json || json.availability === "unavailable") {
-    const message = messageOf(json, "寫入失敗，未變更資料");
+    const base = messageOf(json, "寫入失敗，未變更資料");
+    const code = typeof json?.code === "string" ? json.code : "";
+    const message = code && !base.includes(code) ? `${base}（錯誤代碼 ${code}）` : base;
     const needsSql = json?.needsSql === true || looksLikeMissingTable(status, message);
     return { ok: false, needsSql, message: needsSql ? SMART_SQL_NEEDED_MESSAGE : message };
   }
