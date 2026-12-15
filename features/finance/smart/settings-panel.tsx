@@ -1,11 +1,12 @@
 "use client";
 
 /**
- * Advanced finance settings. Every section is collapsed by default;
- * daily use does not need these forms. When settings are unavailable
- * the forms stay disabled — no fake saves.
+ * Finance settings. Advanced sections stay collapsed by default, but the
+ * card-fee rate gets a prominent entry (CardFeeSettingsEntry) on 營運總覽
+ * and 營運報表 so it is findable without hunting through tabs. When
+ * settings are unavailable the forms stay disabled — no fake saves.
  */
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { formatTwd } from "@/lib/commerce/money";
 import {
   EXPENSE_CATEGORY_LABEL,
@@ -68,6 +69,8 @@ export function SmartSettingsPanel({
   onPayload,
   onReload,
   closeSnapshot,
+  settingsDefaultOpen = false,
+  cardFeeInputId,
 }: {
   ctx: FinanceWorkspaceContext;
   settings: SmartSettingsPayload | null;
@@ -77,6 +80,10 @@ export function SmartSettingsPanel({
   onReload: () => void;
   /** Return null when the month's numbers are incomplete and must not close. */
   closeSnapshot?: (periodMonth: string) => Record<string, unknown> | null;
+  /** Entry-point mode: show the card-fee form already expanded. */
+  settingsDefaultOpen?: boolean;
+  /** DOM id for the card-fee rate input, so the entry can scroll/focus it. */
+  cardFeeInputId?: string;
 }) {
   const [message, setMessage] = useState<string | null>(null);
   const [messageAction, setMessageAction] = useState<string | null>(null);
@@ -118,8 +125,9 @@ export function SmartSettingsPanel({
     action: Exclude<SmartSettingsAction, "list">,
     children: ReactNode,
     submitLabel = "儲存",
+    defaultOpen = false,
   ) => (
-    <SmartDetails title={title} subtitle={subtitle} defaultOpen={false}>
+    <SmartDetails title={title} subtitle={subtitle} defaultOpen={defaultOpen}>
       <form
         className="grid min-w-0 grid-cols-1 gap-3 min-[640px]:grid-cols-2"
         onSubmit={(event: FormEvent<HTMLFormElement>) => {
@@ -157,8 +165,8 @@ export function SmartSettingsPanel({
 
       {sections.includes("settings")
         ? form(
-            "財務設定",
-            "刷卡手續費與目標算法",
+            "刷卡手續費設定",
+            "店家吸收的刷卡費率（例：填 2.5 就是 2.5%）；目標算法也在這裡",
             (data) => {
               const feePercent = text(data, "cardFeePercent");
               const fee = feePercent ? Number(feePercent) : null;
@@ -186,9 +194,11 @@ export function SmartSettingsPanel({
             },
             "saveSettings",
             <>
-              <Field label="刷卡手續費率 %（可空）">
+              <Field label="刷卡手續費率（%）例：2.5">
                 <input
+                  id={cardFeeInputId}
                   name="cardFeePercent"
+                  placeholder="例：2.5"
                   inputMode="decimal"
                   defaultValue={
                     settings?.settings?.cardFeeBps != null
@@ -232,6 +242,8 @@ export function SmartSettingsPanel({
                 固定費用自動入帳
               </label>
             </>,
+            "儲存刷卡手續費設定",
+            settingsDefaultOpen,
           )
         : null}
 
@@ -531,6 +543,100 @@ export function SmartSettingsPanel({
             </SmartTable>
           </div>
         </SmartDetails>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Prominent card-fee entry for 營運總覽 / 營運報表: one obvious button
+ * showing the current rate; tapping expands the settings form in place
+ * and scrolls to + focuses the rate field. Same save path, same
+ * permissions (canWrite) as SmartSettingsPanel — entry only, no new logic.
+ */
+export function CardFeeSettingsEntry({
+  ctx,
+  settings,
+  canWrite,
+  onPayload,
+  onReload,
+  anchorId,
+}: {
+  ctx: FinanceWorkspaceContext;
+  settings: SmartSettingsPayload | null;
+  canWrite: boolean;
+  onPayload: (payload: SmartSettingsPayload) => void;
+  onReload: () => void;
+  /** Unique per page, e.g. "overview-card-fee" / "ops-report-card-fee". */
+  anchorId: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const inputId = `${anchorId}-rate`;
+  const ready = settings?.availability === "ready";
+  const rateBps = settings?.settings?.cardFeeBps ?? null;
+  const status = !settings
+    ? "讀取中…點這裡查看"
+    : !ready
+      ? "財務設定尚未啟用，點這裡查看原因"
+      : rateBps != null
+        ? `目前 ${rateBps / 100}% · 店家吸收，點這裡修改`
+        : "尚未設定 · 店家吸收，例：填 2.5 就是 2.5%";
+  const hint = ready && !canWrite ? "只能查看；修改限店主／店長" : null;
+
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setTimeout(() => {
+      const input = document.getElementById(inputId) as HTMLInputElement | null;
+      if (input && !input.disabled) {
+        input.scrollIntoView({ behavior: "smooth", block: "center" });
+        input.focus({ preventScroll: true });
+      } else {
+        document
+          .getElementById(anchorId)
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [open, anchorId, inputId]);
+
+  return (
+    <div className="smart-no-print min-w-0 space-y-3">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={anchorId}
+        onClick={() => setOpen((value) => !value)}
+        className="flex min-h-14 w-full min-w-0 items-center justify-between gap-3 rounded-3xl border px-4 py-3 text-left"
+        style={{ background: SMART.soft, borderColor: SMART.primary, color: SMART.text }}
+      >
+        <span className="min-w-0">
+          <span className="block break-words text-base font-semibold">刷卡手續費設定</span>
+          <span className="mt-0.5 block break-words text-sm" style={{ color: SMART.muted }}>
+            {status}
+            {hint ? ` · ${hint}` : ""}
+          </span>
+        </span>
+        <span
+          aria-hidden
+          className="shrink-0 rounded-full border px-3 py-1.5 text-sm font-medium"
+          style={{ background: SMART.card, borderColor: SMART.border, color: SMART.primary }}
+        >
+          {open ? "收合" : "展開設定"}
+        </span>
+      </button>
+      {open ? (
+        <div id={anchorId} className="min-w-0 scroll-mt-4">
+          <SmartSettingsPanel
+            ctx={ctx}
+            settings={settings}
+            canWrite={canWrite}
+            sections={["settings"]}
+            onPayload={onPayload}
+            onReload={onReload}
+            settingsDefaultOpen
+            cardFeeInputId={inputId}
+          />
+        </div>
       ) : null}
     </div>
   );
