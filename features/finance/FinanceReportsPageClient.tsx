@@ -21,7 +21,7 @@ function incomeSourceSlices(ctx: FinanceWorkspaceContext): DonutSlice[] {
     { key: "SERVICE", label: FINANCE_INCOME_KIND_LABEL.SERVICE, amountMinor: ctx.totals.serviceCollectedMinor },
     { key: "PACKAGE_SALE", label: FINANCE_INCOME_KIND_LABEL.PACKAGE_SALE, amountMinor: ctx.totals.packageSalesMinor },
     { key: "PRODUCT", label: FINANCE_INCOME_KIND_LABEL.PRODUCT, amountMinor: ctx.totals.productSalesMinor },
-    { key: "STORED_VALUE_TOP_UP", label: "儲值加值（預收）", amountMinor: ctx.totals.storedValueTopUpMinor },
+    { key: "STORED_VALUE_TOP_UP", label: `${FINANCE_INCOME_KIND_LABEL.STORED_VALUE}（預收）`, amountMinor: ctx.totals.storedValueTopUpMinor },
     { key: "OTHER", label: FINANCE_INCOME_KIND_LABEL.OTHER, amountMinor: ctx.totals.otherCollectedMinor },
   ];
   const whole = ctx.totals.collectedRevenueMinor;
@@ -33,6 +33,7 @@ function incomeSourceSlices(ctx: FinanceWorkspaceContext): DonutSlice[] {
 function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
   const expenseUnavailable = ctx.expenseAvailability === "unavailable";
   const refundUnavailable = ctx.refundAvailability === "unavailable";
+  const storedValueUnavailable = ctx.storedValueAvailability === "unavailable";
   return (
     <>
       <section className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-2 min-[1200px]:grid-cols-4">
@@ -42,7 +43,7 @@ function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
           hint={
             refundUnavailable
               ? "退款資料尚未啟用，這不是淨實收"
-              : `收款 ${formatTwd(ctx.totals.collectedRevenueMinor)} − 退款 ${formatTwd(ctx.totals.refundMinor)}`
+              : `收款 ${formatTwd(ctx.totals.collectedRevenueMinor)} − 退款 ${formatTwd(ctx.totals.refundMinor)}；含儲值入帳與套票預收，不含抵用${storedValueUnavailable ? "；儲值入帳讀取失敗，實收可能少計" : ""}`
           }
           value={formatTwd(
             refundUnavailable
@@ -88,7 +89,7 @@ function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
           <ul className="mt-4 space-y-1 text-sm text-secondary-text">
             <li>服務收入 {formatTwd(ctx.totals.serviceCollectedMinor)}</li>
             <li>套票銷售（預收，尚未服務） {formatTwd(ctx.totals.packageSalesMinor)}</li>
-            <li>儲值加值（預收負債） {formatTwd(ctx.totals.storedValueTopUpMinor)}</li>
+            <li>儲值入帳（預收負債，含一般儲值與儲值票本金） {formatTwd(ctx.totals.storedValueTopUpMinor)}</li>
             <li>產品銷售 {formatTwd(ctx.totals.productSalesMinor)}</li>
             <li>其他 {formatTwd(ctx.totals.otherCollectedMinor)}</li>
             <li>
@@ -100,7 +101,7 @@ function ReportsBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
               （刷卡手續費尚未設定費率，未扣減）
             </li>
             <li>
-              本期預收增加（套票+儲值加值，尚未認列收入）{" "}
+              本期預收增加（套票+儲值入帳，尚未認列收入）{" "}
               {formatTwd(ctx.totals.packageSalesMinor + ctx.totals.storedValueTopUpMinor)}
             </li>
           </ul>

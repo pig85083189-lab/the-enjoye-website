@@ -5,6 +5,7 @@ import { formatTwd } from "@/lib/commerce/money";
 import { buildFinanceIncomeRows } from "@/lib/finance/income";
 import { FINANCE_REFUND_SOURCE_LABEL } from "@/lib/finance/refund";
 import { taipeiYmdFromInstant } from "@/lib/finance/period";
+import { isFinanceStoredValueSyntheticId } from "@/lib/finance/stored-value";
 import { Card } from "@/components/ui/Card";
 import { FinanceWorkspace, type FinanceWorkspaceContext } from "./FinanceWorkspace";
 
@@ -79,12 +80,16 @@ function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
                     <span className="block text-[11px]">{row.timeLabel}</span>
                   </td>
                   <td className="px-4 py-3">
-                    <Link
-                      href={`/staff/transactions?id=${encodeURIComponent(row.transactionId)}`}
-                      className="font-medium text-primary"
-                    >
-                      {row.transactionNumber}
-                    </Link>
+                    {isFinanceStoredValueSyntheticId(row.transactionId) ? (
+                      <span className="font-medium text-text">{row.transactionNumber}</span>
+                    ) : (
+                      <Link
+                        href={`/staff/transactions?id=${encodeURIComponent(row.transactionId)}`}
+                        className="font-medium text-primary"
+                      >
+                        {row.transactionNumber}
+                      </Link>
+                    )}
                   </td>
                   <td className="px-4 py-3">{row.customerName}</td>
                   <td className="px-4 py-3">{row.content}</td>
@@ -108,33 +113,45 @@ function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
         {rows.length === 0 ? (
           <li className="px-4 py-10 text-center text-sm text-secondary-text">此期間尚無收入紀錄</li>
         ) : (
-          rows.map((row) => (
-            <li key={row.transactionId} className="px-4 py-3">
-              <Link href={`/staff/transactions?id=${encodeURIComponent(row.transactionId)}`} className="block">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-text">{row.content}</p>
-                    <p className="mt-0.5 text-[12px] text-secondary-text">
-                      {row.customerName} · {row.incomeKindLabel} · {row.paymentLabel}
-                    </p>
-                    <p className="mt-0.5 text-[12px] text-secondary-text">
-                      {row.transactionNumber} · {row.dateLabel}
-                    </p>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <p className="text-sm font-medium tabular-nums text-text">
-                      實收 {formatTwd(row.collectedMinor)}
-                    </p>
-                    {row.serviceValueMinor > 0 ? (
-                      <p className="text-[12px] text-secondary-text">
-                        服務價值 {formatTwd(row.serviceValueMinor)}
-                      </p>
-                    ) : null}
-                  </div>
+          rows.map((row) => {
+            const body = (
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-text">{row.content}</p>
+                  <p className="mt-0.5 text-[12px] text-secondary-text">
+                    {row.customerName} · {row.incomeKindLabel} · {row.paymentLabel}
+                  </p>
+                  <p className="mt-0.5 text-[12px] text-secondary-text">
+                    {row.transactionNumber} · {row.dateLabel}
+                  </p>
                 </div>
-              </Link>
-            </li>
-          ))
+                <div className="shrink-0 text-right">
+                  <p className="text-sm font-medium tabular-nums text-text">
+                    實收 {formatTwd(row.collectedMinor)}
+                  </p>
+                  {row.serviceValueMinor > 0 ? (
+                    <p className="text-[12px] text-secondary-text">
+                      服務價值 {formatTwd(row.serviceValueMinor)}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            );
+            return (
+              <li key={row.transactionId} className="px-4 py-3">
+                {isFinanceStoredValueSyntheticId(row.transactionId) ? (
+                  <div className="block">{body}</div>
+                ) : (
+                  <Link
+                    href={`/staff/transactions?id=${encodeURIComponent(row.transactionId)}`}
+                    className="block"
+                  >
+                    {body}
+                  </Link>
+                )}
+              </li>
+            );
+          })
         )}
       </ul>
       </Card>
@@ -200,7 +217,7 @@ export function FinanceIncomePageClient({
       financeRemoteReadPilot={financeRemoteReadPilot}
       expenseRemoteWritePilot={expenseRemoteWritePilot}
       title="收入紀錄"
-      description="已完成交易的收款紀錄，退款在下方另外列出"
+      description="已完成交易、一般儲值入帳與儲值票購買的收款紀錄，退款在下方另外列出"
     >
       {(ctx) => <IncomeBody ctx={ctx} />}
     </FinanceWorkspace>

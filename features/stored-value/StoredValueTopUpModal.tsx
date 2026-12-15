@@ -11,6 +11,7 @@ import {
 } from "@/lib/commerce/domain";
 import { formatTwd, parseMoneyInput } from "@/lib/commerce/money";
 import { getCustomerStoredValueBalance } from "@/lib/stored-value/store";
+import { storedValueManualReceiptMethod } from "@/lib/stored-value/domain";
 import {
   canConfirmStoredValueTopUp,
   previewStoredValueTopUp,
@@ -153,7 +154,9 @@ export function StoredValueTopUpModal({
       setError("正式顧客資料尚未確認，禁止本機入帳。");
       return;
     }
+    const receiptMethod = storedValueManualReceiptMethod(method);
     if (!received || amountMinor == null || amountMinor <= 0 || !locationId ||
+        !receiptMethod ||
         !(EXTERNAL_PAYMENT_METHODS as PaymentMethod[]).includes(method)) {
       setError("請確認顧客、金額、付款方式及已實際收款");
       return;
@@ -170,7 +173,7 @@ export function StoredValueTopUpModal({
         credentials: "same-origin",
         body: JSON.stringify({
           organizationId, locationId, customerId: selected.id,
-          amountMinor, method, effectKey: key, manualPaymentConfirmed: true,
+          amountMinor, method: receiptMethod, effectKey: key, manualPaymentConfirmed: true,
         }),
       });
       const result = await response.json() as { error?: string; entryId?: string };

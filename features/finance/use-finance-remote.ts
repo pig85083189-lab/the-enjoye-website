@@ -6,6 +6,10 @@ import type { Transaction } from "@/lib/commerce/domain";
 import type { Expense, ExpenseRemoteAvailability, FinanceCustomerHint } from "@/lib/finance/domain";
 import type { FinanceLoadTruncation } from "@/lib/finance/finance-remote-read-pilot";
 import type { FinanceRefundAvailability, FinanceRefundEvent } from "@/lib/finance/refund";
+import type {
+  FinanceStoredValueAvailability,
+  FinanceStoredValueUnassigned,
+} from "@/lib/finance/stored-value";
 import {
   FINANCE_REMOTE_READ_PILOT_ENV,
   listRemoteFinanceSnapshot,
@@ -32,6 +36,9 @@ export type FinanceRemoteState =
       refunds: FinanceRefundEvent[];
       refundAvailability: FinanceRefundAvailability;
       refundMessage: string;
+      storedValueAvailability: FinanceStoredValueAvailability;
+      storedValueMessage: string;
+      storedValueUnassigned: FinanceStoredValueUnassigned[];
       truncation: FinanceLoadTruncation;
       customers: FinanceCustomerHint[];
     }
@@ -70,7 +77,9 @@ export function useFinanceRemote(input: {
           snapshot.expenseAvailability === "ready" &&
           snapshot.expenses.length === 0 &&
           snapshot.refundAvailability === "ready" &&
-          snapshot.refunds.length === 0;
+          snapshot.refunds.length === 0 &&
+          snapshot.storedValueAvailability === "ready" &&
+          snapshot.storedValueUnassigned.length === 0;
         setResult({
           key: `${input.organizationId}:${input.locationId}`,
           state: empty
@@ -84,6 +93,9 @@ export function useFinanceRemote(input: {
                 refunds: snapshot.refunds,
                 refundAvailability: snapshot.refundAvailability,
                 refundMessage: snapshot.refundMessage,
+                storedValueAvailability: snapshot.storedValueAvailability,
+                storedValueMessage: snapshot.storedValueMessage,
+                storedValueUnassigned: snapshot.storedValueUnassigned,
                 truncation: snapshot.truncation,
                 customers: snapshot.customers,
               },
@@ -119,6 +131,9 @@ export function financeRemoteRows(state: FinanceRemoteState): {
   refunds: FinanceRefundEvent[];
   refundAvailability: FinanceRefundAvailability;
   refundMessage: string;
+  storedValueAvailability: FinanceStoredValueAvailability;
+  storedValueMessage: string;
+  storedValueUnassigned: FinanceStoredValueUnassigned[];
   truncation: FinanceLoadTruncation;
   customers: FinanceCustomerHint[];
 } {
@@ -131,6 +146,9 @@ export function financeRemoteRows(state: FinanceRemoteState): {
       refunds: state.refunds,
       refundAvailability: state.refundAvailability,
       refundMessage: state.refundMessage,
+      storedValueAvailability: state.storedValueAvailability,
+      storedValueMessage: state.storedValueMessage,
+      storedValueUnassigned: state.storedValueUnassigned,
       truncation: state.truncation,
       customers: state.customers,
     };
@@ -143,7 +161,10 @@ export function financeRemoteRows(state: FinanceRemoteState): {
     refunds: [],
     refundAvailability: state.status === "empty" ? "ready" : "unavailable",
     refundMessage: "",
-    truncation: { expenses: false, refunds: false, transactionCount: 0 },
+    storedValueAvailability: state.status === "empty" ? "ready" : "unavailable",
+    storedValueMessage: "",
+    storedValueUnassigned: [],
+    truncation: { expenses: false, refunds: false, storedValue: false, transactionCount: 0 },
     customers: [],
   };
 }

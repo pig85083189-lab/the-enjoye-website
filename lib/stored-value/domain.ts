@@ -44,3 +44,32 @@ export const STORED_VALUE_LEDGER_TYPE_LABEL: Record<StoredValueLedgerType, strin
   ADJUSTMENT: "調整",
   REVERSAL: "作廢回沖",
 };
+
+/**
+ * The manual top-up API / RPC record CREDIT_CARD / BANK_TRANSFER, while
+ * checkout UI payment methods are CARD / TRANSFER. Sending the UI value
+ * verbatim is rejected, so map at the boundary.
+ */
+export type StoredValueManualReceiptMethod =
+  | "CASH"
+  | "CREDIT_CARD"
+  | "BANK_TRANSFER"
+  | "OTHER";
+
+export function storedValueManualReceiptMethod(
+  method: string,
+): StoredValueManualReceiptMethod | null {
+  switch (method) {
+    case "CASH":
+    case "OTHER":
+      return method;
+    case "CARD":
+    case "CREDIT_CARD":
+      return "CREDIT_CARD";
+    case "TRANSFER":
+    case "BANK_TRANSFER":
+      return "BANK_TRANSFER";
+    default:
+      return null;
+  }
+}
