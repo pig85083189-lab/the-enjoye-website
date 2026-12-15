@@ -13,6 +13,7 @@ import { formatShortYmd, taipeiYmdFromInstant } from "@/lib/finance/period";
 import { listMemberships } from "@/lib/tenant/organization-store";
 import { ExpenseFormDialog } from "./ExpenseFormDialog";
 import { FinanceWorkspace, type FinanceWorkspaceContext } from "./FinanceWorkspace";
+import { ExpensesSmart } from "./smart";
 
 function ExpensesBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
   const nowYmd = taipeiYmdFromInstant(new Date());
@@ -57,6 +58,7 @@ function ExpensesBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
 
   return (
     <>
+      <ExpensesSmart ctx={ctx} allRefunds={ctx.allRefunds} onAddExpense={writeOpen && ctx.canCreateExpense ? () => setSheetOpen(true) : undefined} />
       {ctx.expenseAvailability === "unavailable" ? (
         <Card padding="md">
           <p className="text-sm text-[#B15B5B]">{ctx.expenseMessage || EXPENSE_LEDGER_UNAVAILABLE_MESSAGE}</p>
