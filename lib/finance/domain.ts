@@ -10,7 +10,8 @@ export const EXPENSE_REMOTE_WRITE_OPEN = false;
 
 /** Expense table / SELECT not available yet. Do not present NT$0 as a real total. */
 export const EXPENSE_LEDGER_UNAVAILABLE_MESSAGE = "支出記帳尚未啟用（資料庫還沒建好支出表），所以不顯示支出金額";
-export const EXPENSE_WRITE_CLOSED_MESSAGE = "目前只能看支出，還不能新增（新增功能尚未開放）";
+export const EXPENSE_WRITE_CLOSED_MESSAGE =
+  "目前只能看支出，還不能新增：支出新增開關未開啟。需在 Vercel Production 設定 BEAUTY_OS_EXPENSE_REMOTE_WRITE_PILOT=1（且 BEAUTY_OS_FINANCE_REMOTE_READ_PILOT=1）並重新部署後才會開放；資料庫支出表與權限已另外控制。";
 export const EXPENSE_DELTA_PENDING_MESSAGE = "支出資料尚未啟用，暫時算不出差額";
 
 export type ExpenseRemoteAvailability = "ready" | "unavailable";

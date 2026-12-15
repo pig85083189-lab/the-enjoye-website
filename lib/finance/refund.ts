@@ -50,15 +50,79 @@ export type FinanceRefundAvailability = "ready" | "unavailable";
 export const FINANCE_REFUND_UNAVAILABLE_MESSAGE =
   "退款資料尚未啟用：需先在 Finance 資料庫執行退款串接 SQL。目前金額是未扣退款的收款，不是淨實收。";
 
+/**
+ * Why the refund read failed. These must stay distinguishable on screen:
+ * after the Finance SQL has been applied, "SQL not run yet" is the wrong
+ * diagnosis for a stale PostgREST schema cache, a missing internal
+ * table/function, or a role/organization/location mismatch.
+ */
+export type FinanceRefundErrorKind =
+  | "schema-cache"
+  | "missing-relation"
+  | "missing-function"
+  | "forbidden"
+  | "invalid-id"
+  | "other";
+
+function refundErrorField(error: unknown, field: string): string {
+  if (typeof error === "object" && error && field in error) {
+    const value = (error as Record<string, unknown>)[field];
+    return typeof value === "string" ? value : "";
+  }
+  return "";
+}
+
+export function classifyFinanceRefundError(error: unknown): {
+  kind: FinanceRefundErrorKind;
+  message: string;
+} {
+  const code = refundErrorField(error, "code");
+  const detail = error instanceof Error ? error.message : String(error ?? "");
+  const hint = refundErrorField(error, "hint") || refundErrorField(error, "details");
+  const suffix = `目前金額是未扣退款的收款，不是淨實收。${code ? `（錯誤代碼 ${code}）` : ""}${detail ? ` ${detail}` : ""}${hint ? ` ${hint}` : ""}`;
+
+  if (
+    code === "PGRST202" ||
+    (/finance_refund_events/i.test(detail) &&
+      /(schema cache|could not find)/i.test(detail))
+  ) {
+    return {
+      kind: "schema-cache",
+      message: `退款資料尚未啟用：Finance 資料庫的退款函式不在 API 快取裡。若退款串接 SQL 已執行，需在 Finance 重新載入 PostgREST schema cache（notify pgrst, 'reload schema'），或函式簽名與程式不一致；不要重複執行整支 SQL。${suffix}`,
+    };
+  }
+  if (code === "42P01") {
+    return {
+      kind: "missing-relation",
+      message: `退款資料讀取失敗：退款函式內部參照的資料表不存在，這不是退款串接 SQL 未執行，需確認 Finance 缺哪一張表。${suffix}`,
+    };
+  }
+  if (code === "42883") {
+    return {
+      kind: "missing-function",
+      message: `退款資料讀取失敗：退款函式內部呼叫的函式不存在或簽名不一致，這不是退款串接 SQL 未執行。${suffix}`,
+    };
+  }
+  if (code === "42501") {
+    return {
+      kind: "forbidden",
+      message: `退款資料讀取失敗：目前登入角色或組織/門市不符合退款讀取權限（限 OWNER / MANAGER / ACCOUNTANT，且門市須屬於目前組織）。${suffix}`,
+    };
+  }
+  if (code === "22P02") {
+    return {
+      kind: "invalid-id",
+      message: `退款資料讀取失敗：組織或門市識別碼格式不正確（預期資料庫 uuid，不是 app_id）。${suffix}`,
+    };
+  }
+  return {
+    kind: "other",
+    message: `退款資料讀取失敗。${suffix}`,
+  };
+}
+
 export function isFinanceRefundUnavailableError(error: unknown): boolean {
-  const code =
-    typeof error === "object" && error && "code" in error
-      ? String((error as { code?: string }).code ?? "")
-      : "";
-  if (code === "PGRST202" || code === "42883" || code === "42P01") return true;
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  return /finance_refund_events/i.test(message) &&
-    /(does not exist|schema cache|could not find|not found)/i.test(message);
+  return classifyFinanceRefundError(error).kind !== "other";
 }
 
 function asInt(value: unknown): number | null {

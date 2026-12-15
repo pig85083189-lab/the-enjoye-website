@@ -10,6 +10,7 @@ import {
 import { FINANCE_STORED_VALUE_WRITE_OPEN } from "@/lib/finance/domain";
 import { monthRangeContaining } from "@/lib/finance/period";
 import {
+  classifyFinanceRefundError,
   filterRefundsInRange,
   financeRefundEventFromRow,
   type FinanceRefundEvent,
@@ -363,5 +364,50 @@ describe("finance derived metrics", () => {
         totals.storedValueTopUpMinor +
         totals.otherCollectedMinor,
     ).toBe(totals.collectedRevenueMinor);
+  });
+});
+
+describe("finance refund error classification", () => {
+  function rpcError(code: string, message: string, hint?: string) {
+    return Object.assign(new Error(message), { code, hint });
+  }
+
+  it("names a stale PostgREST schema cache instead of unapplied SQL", () => {
+    const result = classifyFinanceRefundError(
+      rpcError(
+        "PGRST202",
+        "Could not find the function public.finance_refund_events(p_location_id, p_organization_id) in the schema cache",
+      ),
+    );
+    expect(result.kind).toBe("schema-cache");
+    expect(result.message).toContain("API 快取");
+    expect(result.message).toContain("PGRST202");
+    expect(result.message).not.toContain("需先在 Finance 資料庫執行退款串接 SQL");
+  });
+
+  it("distinguishes missing internal table/function from forbidden", () => {
+    expect(
+      classifyFinanceRefundError(
+        rpcError("42P01", 'relation "public.package_purchase_refunds" does not exist'),
+      ).kind,
+    ).toBe("missing-relation");
+    expect(
+      classifyFinanceRefundError(
+        rpcError("42883", "function public.user_can_access_location(uuid, uuid) does not exist"),
+      ).kind,
+    ).toBe("missing-function");
+    const forbidden = classifyFinanceRefundError(
+      rpcError("42501", "finance refund history forbidden"),
+    );
+    expect(forbidden.kind).toBe("forbidden");
+    expect(forbidden.message).toContain("OWNER / MANAGER / ACCOUNTANT");
+  });
+
+  it("keeps the original detail and hint for other failures", () => {
+    const result = classifyFinanceRefundError(
+      rpcError("22P02", 'invalid input syntax for type uuid: "org-the-enjoye"'),
+    );
+    expect(result.kind).toBe("invalid-id");
+    expect(result.message).toContain("org-the-enjoye");
   });
 });

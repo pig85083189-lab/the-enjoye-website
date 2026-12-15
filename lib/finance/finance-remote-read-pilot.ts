@@ -23,8 +23,7 @@ import {
 import { AuthenticatedExpenseReadStore, isExpenseSchemaUnavailableError } from "./authenticated-expense-store";
 import type { Expense, ExpenseRemoteAvailability, FinanceCustomerHint } from "./domain";
 import {
-  FINANCE_REFUND_UNAVAILABLE_MESSAGE,
-  isFinanceRefundUnavailableError,
+  classifyFinanceRefundError,
   parseFinanceRefundEvents,
   type FinanceRefundAvailability,
   type FinanceRefundEvent,
@@ -123,7 +122,8 @@ export async function readRefundLedger(input: {
     return {
       refunds: [],
       availability: "unavailable",
-      message: FINANCE_REFUND_UNAVAILABLE_MESSAGE,
+      message:
+        "退款資料讀取失敗：目前的登入連線不支援呼叫退款函式。目前金額是未扣退款的收款，不是淨實收。",
       truncated: false,
     };
   }
@@ -138,8 +138,18 @@ export async function readRefundLedger(input: {
         p_offset: offset,
       });
       if (result.error) {
+        // Keep code/details/hint: PostgREST puts the exact signature or
+        // missing-object reason there, and the screen must show the real
+        // cause instead of always blaming unapplied SQL.
+        const rpcError = result.error as {
+          code?: string;
+          details?: string;
+          hint?: string;
+        };
         throw Object.assign(new Error(result.error.message), {
-          code: (result.error as { code?: string }).code,
+          code: rpcError.code,
+          details: rpcError.details,
+          hint: rpcError.hint,
         });
       }
       const page = parseFinanceRefundEvents(result.data);
@@ -153,11 +163,7 @@ export async function readRefundLedger(input: {
     return {
       refunds: [],
       availability: "unavailable",
-      message: isFinanceRefundUnavailableError(error)
-        ? FINANCE_REFUND_UNAVAILABLE_MESSAGE
-        : `退款資料讀取失敗，目前金額未扣退款：${
-            error instanceof Error ? error.message : "未知錯誤"
-          }`,
+      message: classifyFinanceRefundError(error).message,
       truncated: false,
     };
   }

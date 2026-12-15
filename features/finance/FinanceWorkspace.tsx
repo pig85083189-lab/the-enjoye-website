@@ -265,8 +265,9 @@ export function FinanceWorkspace({
       {!financeRemoteReadPilot ? (
         <Card padding="md">
           <p className="text-sm text-secondary-text">
-            財務資料尚未開放讀取，因此不顯示金額，避免把「還沒讀到」誤看成 NT$0。
-            開放後，收入會來自已完成的交易、支出來自支出記帳。
+            財務資料尚未開放讀取（讀取開關未開啟），因此不顯示金額，避免把「還沒讀到」誤看成 NT$0。
+            需在 Vercel Production 設定 BEAUTY_OS_FINANCE_REMOTE_READ_PILOT=1
+            並重新部署。開放後，收入會來自已完成的交易、支出來自支出記帳。
           </p>
         </Card>
       ) : remote.status === "loading" ? (
