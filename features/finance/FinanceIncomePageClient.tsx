@@ -8,6 +8,7 @@ import { taipeiYmdFromInstant } from "@/lib/finance/period";
 import { isFinanceStoredValueSyntheticId } from "@/lib/finance/stored-value";
 import { Card } from "@/components/ui/Card";
 import { FinanceWorkspace, type FinanceWorkspaceContext } from "./FinanceWorkspace";
+import { IncomeSmart } from "./smart";
 
 function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
   const rows = buildFinanceIncomeRows({
@@ -219,7 +220,7 @@ export function FinanceIncomePageClient({
       title="收入紀錄"
       description="已完成交易、一般儲值入帳與儲值票購買的收款紀錄，退款在下方另外列出"
     >
-      {(ctx) => <IncomeBody ctx={ctx} />}
+      {(ctx) => <IncomeSmart ctx={ctx} allRefunds={ctx.allRefunds} />}
     </FinanceWorkspace>
   );
 }

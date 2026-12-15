@@ -99,7 +99,7 @@ export function FinanceWorkspace({
       startYmd: customStart,
       endYmd: customEnd,
     });
-    return shiftPeriod(kind === "custom" ? "day" : kind, current, -1);
+    if (kind === "custom") { const days = Math.max(1, Math.round((Date.parse(current.endYmd)-Date.parse(current.startYmd))/86400000)+1); const end=new Date(Date.parse(current.startYmd)-86400000); const start=new Date(end.getTime()-(days-1)*86400000); const fmt=(d:Date)=>d.toISOString().slice(0,10); return {startYmd:fmt(start),endYmd:fmt(end)}; } return shiftPeriod(kind, current, -1);
   }, [kind, anchorYmd, customStart, customEnd]);
 
   const remote = useFinanceRemote({
@@ -368,6 +368,7 @@ export function FinanceWorkspace({
         canCreateExpense: canCreate,
         staffNameById,
         scopedRefunds,
+        allRefunds: rows.refunds,
         refundAvailability: rows.refundAvailability,
         refundMessage: rows.refundMessage,
         storedValueAvailability: rows.storedValueAvailability,
@@ -402,6 +403,7 @@ export type FinanceWorkspaceContext = {
   canCreateExpense: boolean;
   staffNameById: Record<string, string>;
   scopedRefunds: FinanceRefundEvent[];
+  allRefunds: FinanceRefundEvent[];
   refundAvailability: ReturnType<typeof financeRemoteRows>["refundAvailability"];
   refundMessage: string;
   storedValueAvailability: ReturnType<typeof financeRemoteRows>["storedValueAvailability"];

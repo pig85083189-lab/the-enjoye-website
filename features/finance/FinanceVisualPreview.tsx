@@ -54,6 +54,7 @@ function buildFixtureContext(): FinanceWorkspaceContext {
     canCreateExpense: false,
     staffNameById: { "staff-001": "怡蓁" },
     scopedRefunds: [],
+    allRefunds: [],
     refundAvailability: "ready",
     refundMessage: "",
     storedValueAvailability: "ready",

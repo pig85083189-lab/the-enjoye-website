@@ -15,6 +15,7 @@ import {
   FinanceWorkspace,
   type FinanceWorkspaceContext,
 } from "./FinanceWorkspace";
+import { ReportsSmart } from "./smart";
 
 function incomeSourceSlices(ctx: FinanceWorkspaceContext): DonutSlice[] {
   const rows = [
@@ -161,7 +162,7 @@ export function FinanceReportsPageClient({
       title="月報表"
       description="預設本月，可切換日/週/自訂；與營運總覽、收入紀錄同一口徑"
     >
-      {(ctx) => <ReportsBody ctx={ctx} />}
+      {(ctx) => <ReportsSmart ctx={ctx} allRefunds={ctx.allRefunds} />}
     </FinanceWorkspace>
   );
 }
