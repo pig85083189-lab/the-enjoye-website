@@ -11,9 +11,10 @@
  *   money went out.
  * - Stored-value returned to the wallet is not cash and never deducts from
  *   collected cash; it is reported separately.
- * Events come from public.finance_refund_events (Finance Supabase). Until
- * that SQL is applied the read fails closed: callers must show the reason
- * and must not present gross collected as net.
+ * Events are read on the server from the Finance Supabase project (the
+ * browser client is connected to Booking/auth and cannot see them).
+ * If that read fails it fails closed: callers must show the reason and
+ * must not present gross collected as net.
  */
 import { isYmdInRange, taipeiYmdFromInstant, type FinanceDateRange } from "./period";
 
@@ -48,7 +49,7 @@ export type FinanceRefundEvent = {
 export type FinanceRefundAvailability = "ready" | "unavailable";
 
 export const FINANCE_REFUND_UNAVAILABLE_MESSAGE =
-  "退款資料尚未啟用：需先在 Finance 資料庫執行退款串接 SQL。目前金額是未扣退款的收款，不是淨實收。";
+  "退款資料讀取失敗。目前金額是未扣退款的收款，不是淨實收。";
 
 /**
  * Why the refund read failed. These must stay distinguishable on screen:
