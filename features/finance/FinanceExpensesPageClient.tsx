@@ -69,6 +69,13 @@ function ExpensesBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
           </p>
         </Card>
       ) : null}
+      {writeOpen && !ctx.canCreateExpense ? (
+        <Card padding="md">
+          <p className="text-sm text-secondary-text" data-expense-role-closed>
+            支出新增已開放，但你的角色不能新增支出（只有店主與店長可以新增）。
+          </p>
+        </Card>
+      ) : null}
       <div className="space-y-3">
         <p className="text-sm text-secondary-text">
           本期 {rows.length} 筆支出 · 合計{" "}
@@ -178,7 +185,7 @@ export function FinanceExpensesPageClient({
       description={
         expenseRemoteWritePilot
           ? "記錄店舖支出。只有店主與店長可以新增。"
-          : "記錄店舖支出。目前只能查看，還不能新增。"
+          : "記錄店舖支出。目前只能查看，還不能新增（新增開關未開啟）。"
       }
     >
       {(ctx) => <ExpensesBody ctx={ctx} />}
