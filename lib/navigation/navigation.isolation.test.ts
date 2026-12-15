@@ -4,7 +4,9 @@
 import { describe, expect, it } from "vitest";
 import {
   CANONICAL_CALENDAR_HREF,
+  CANONICAL_FINANCE_REPORTS_HREF,
   LEGACY_APPOINTMENTS_HREF,
+  LEGACY_REPORTS_HREF,
   MOBILE_MORE_HREF,
   NAVIGATION_ITEMS,
 } from "@/lib/navigation/config";
@@ -99,6 +101,35 @@ describe("active route resolution", () => {
     expect(getMobilePrimaryNavCount("OWNER")).toBeLessThanOrEqual(4);
   });
 
+  it("has one canonical 營運報表 entry and maps the legacy route to it", () => {
+    expect(LEGACY_REPORTS_HREF).toBe("/staff/reports");
+    expect(CANONICAL_FINANCE_REPORTS_HREF).toBe("/staff/finance/reports");
+    // No nav entry points at the legacy local-only report anymore.
+    expect(NAVIGATION_ITEMS.some((i) => i.href === LEGACY_REPORTS_HREF)).toBe(false);
+    const reportEntries = NAVIGATION_ITEMS.filter((i) => i.label === "營運報表");
+    expect(reportEntries.map((i) => i.id)).toEqual(["finance-reports"]);
+    expect(reportEntries[0].href).toBe(CANONICAL_FINANCE_REPORTS_HREF);
+    expect(reportEntries[0].cluster).toBe("finance");
+    // Finance four entries, in order.
+    expect(
+      NAVIGATION_ITEMS.filter((i) => i.cluster === "finance").map((i) => i.label),
+    ).toEqual(["營運總覽", "收入紀錄", "支出記帳", "營運報表"]);
+    // Legacy URL (bookmarks) highlights the canonical entry.
+    expect(resolveActiveNavId("/staff/reports")).toBe("finance-reports");
+    expect(resolveActiveNavId("/staff/reports/")).toBe("finance-reports");
+    // STAFF / RECEPTIONIST never see whole-store finance reports.
+    for (const role of ["STAFF", "RECEPTIONIST"] as const) {
+      expect(getVisibleNavigationItems(role).map((i) => i.id)).not.toContain(
+        "finance-reports",
+      );
+    }
+    for (const role of ["OWNER", "MANAGER", "ACCOUNTANT"] as const) {
+      expect(getVisibleNavigationItems(role).map((i) => i.id)).toContain(
+        "finance-reports",
+      );
+    }
+  });
+
   it("more hub resolves as more", () => {
     expect(resolveActiveNavId(MOBILE_MORE_HREF)).toBe("more");
   });
@@ -129,6 +160,7 @@ describe("role-aware visibility", () => {
     expect(ids).not.toContain("staff");
     expect(ids).not.toContain("settings");
     expect(ids).not.toContain("reports");
+    expect(ids).not.toContain("finance-reports");
     expect(ids).not.toContain("line");
     expect(ids).not.toContain("line-automations");
   });
@@ -137,7 +169,8 @@ describe("role-aware visibility", () => {
     const ids = getVisibleNavigationItems("OWNER").map((i) => i.id);
     expect(ids).toContain("staff");
     expect(ids).toContain("settings");
-    expect(ids).toContain("reports");
+    expect(ids).not.toContain("reports");
+    expect(ids).toContain("finance-reports");
     expect(ids).toContain("line");
     expect(ids).toContain("line-automations");
   });

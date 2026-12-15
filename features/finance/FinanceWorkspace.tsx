@@ -54,8 +54,8 @@ const PERIODS: Array<{ id: FinancePeriodKind; label: string }> = [
 
 const FINANCE_TABS = [
   { href: "/staff/finance", label: "營運總覽" },
-  { href: "/staff/finance/income", label: "收入" },
-  { href: "/staff/finance/expenses", label: "支出" },
+  { href: "/staff/finance/income", label: "收入紀錄" },
+  { href: "/staff/finance/expenses", label: "支出記帳" },
   { href: "/staff/finance/reports", label: "營運報表" },
 ] as const;
 
@@ -183,7 +183,7 @@ export function FinanceWorkspace({
               key={tab.href}
               href={tab.href}
               className={cn(
-                "min-h-11 shrink-0 rounded-2xl px-4 text-sm font-medium",
+                "min-h-11 shrink-0 rounded-2xl px-3 text-sm font-medium sm:px-4",
                 active
                   ? "bg-primary text-white"
                   : "border border-border bg-surface text-secondary-text",

@@ -5,7 +5,6 @@ import {
   Flower2,
   BookOpen,
   Landmark,
-  LayoutDashboard,
   ListChecks,
   Megaphone,
   Send,
@@ -32,6 +31,13 @@ import type { NavigationGroup, NavigationItem } from "./types";
  */
 export const CANONICAL_CALENDAR_HREF = "/staff/calendar";
 export const LEGACY_APPOINTMENTS_HREF = "/staff/appointments";
+/**
+ * Canonical 營運報表 is the Finance 營運報表 2.0.
+ * /staff/reports was the legacy local-only report and redirects there
+ * (do not maintain two report UIs / two 營運報表 entries).
+ */
+export const CANONICAL_FINANCE_REPORTS_HREF = "/staff/finance/reports";
+export const LEGACY_REPORTS_HREF = "/staff/reports";
 
 export const NAV_GROUPS: NavigationGroup[] = [
   { id: "primary", label: "", unlabeled: true },
@@ -233,12 +239,12 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
   },
   {
     id: "finance-reports",
-    label: "月報表",
-    href: "/staff/finance/reports",
+    label: "營運報表",
+    href: CANONICAL_FINANCE_REPORTS_HREF,
     icon: Landmark,
     group: "sales",
     status: "ready",
-    description: "每月收入、支出與營運報表",
+    description: "財務營運報表 2.0：損益、成本、績效與決策追蹤",
     requiredPermissions: ["finance.read"],
     roles: ["OWNER", "MANAGER", "ACCOUNTANT"],
     cluster: "finance",
@@ -296,17 +302,6 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     status: "ready",
     description: "回訪與再預約任務",
     requiredPermissions: ["crm.read"],
-  },
-  {
-    id: "reports",
-    label: "報表",
-    href: "/staff/reports",
-    icon: LayoutDashboard,
-    group: "insights",
-    status: "ready",
-    description: "營運報表（唯讀推導）",
-    requiredPermissions: ["report.read"],
-    roles: ["OWNER", "MANAGER", "ACCOUNTANT"],
   },
   {
     id: "my-leave",
