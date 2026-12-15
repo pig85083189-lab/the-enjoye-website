@@ -19,11 +19,47 @@ export function createBeautyOsFinanceClient() {
   });
 }
 
+export type BeautyOsFinanceKeyRole =
+  | "service_role"
+  | "anon"
+  | "authenticated"
+  | "unknown"
+  | "missing";
+
+/**
+ * Role of the configured server key, without ever exposing its value:
+ * legacy JWT keys carry a `role` claim; new-style sb_secret_ keys are
+ * the service role and sb_publishable_ keys are anon-equivalent. A
+ * non-service key explains 42501 table/RPC permission errors even when
+ * the env var name says SERVICE_ROLE.
+ */
+export function beautyOsFinanceKeyRole(secret: string | undefined): BeautyOsFinanceKeyRole {
+  const key = secret?.trim();
+  if (!key) return "missing";
+  if (key.startsWith("sb_secret_")) return "service_role";
+  if (key.startsWith("sb_publishable_")) return "anon";
+  const parts = key.split(".");
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(
+        Buffer.from(parts[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
+      ) as { role?: unknown };
+      if (payload.role === "service_role") return "service_role";
+      if (payload.role === "anon") return "anon";
+      if (payload.role === "authenticated") return "authenticated";
+    } catch {
+      return "unknown";
+    }
+  }
+  return "unknown";
+}
+
 /** Names only, never values: lets screens name the missing setting. */
 export function getBeautyOsFinanceConfigStatus(): {
   configured: boolean;
   missing: string[];
   urlMatchesFinance: boolean;
+  keyRole: BeautyOsFinanceKeyRole;
 } {
   const configuredUrl = process.env.BEAUTY_OS_SUPABASE_URL?.trim().replace(/\/$/, "");
   const secret = process.env.BEAUTY_OS_SUPABASE_SERVICE_ROLE_KEY?.trim();
@@ -35,5 +71,6 @@ export function getBeautyOsFinanceConfigStatus(): {
     configured: missing.length === 0 && urlMatchesFinance,
     missing,
     urlMatchesFinance,
+    keyRole: beautyOsFinanceKeyRole(secret),
   };
 }

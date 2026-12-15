@@ -107,7 +107,7 @@ export function classifyFinanceRefundError(error: unknown): {
   if (code === "42501") {
     return {
       kind: "forbidden",
-      message: `退款資料讀取失敗：目前登入角色或組織/門市不符合退款讀取權限（限 OWNER / MANAGER / ACCOUNTANT，且門市須屬於目前組織）。${suffix}`,
+      message: `退款資料讀取失敗：Finance 端權限不足（42501）。可能是登入角色/組織/門市不符合（限 OWNER / MANAGER / ACCOUNTANT），或伺服器 Finance 金鑰不是 service_role、退款 RPC 尚未放行 service_role。${suffix}`,
     };
   }
   if (code === "22P02") {

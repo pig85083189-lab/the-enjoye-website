@@ -13,9 +13,11 @@ const NOT_NET = "目前金額是未扣退款的收款，不是淨實收。";
 /**
  * Finance refunds live in the Finance Supabase project, while the browser
  * client is connected to Booking/auth. This route validates the staff
- * membership (role + organization + location) on the server, then reads
- * refunds from Finance with the dedicated server client. Permissions are
- * not widened: STAFF and other locations stay blocked.
+ * membership (role + organization + location) on the server, then calls
+ * the security-definer finance_refund_events RPC in Finance with the
+ * dedicated server client and the validated uuids. Direct refund-table
+ * reads are not used (42501: per-table grants miss some refund tables).
+ * Permissions are not widened: STAFF and other locations stay blocked.
  */
 export async function POST(request: Request) {
   let body: { organizationId?: unknown; locationId?: unknown };
@@ -69,6 +71,19 @@ export async function POST(request: Request) {
     );
   }
 
+  if (config.keyRole === "anon" || config.keyRole === "authenticated") {
+    return Response.json(
+      {
+        error:
+          `退款資料讀取失敗：Vercel 的 BEAUTY_OS_SUPABASE_SERVICE_ROLE_KEY 目前放的是 ${config.keyRole} 金鑰，` +
+          "不是 Finance 專案的 service_role（或 sb_secret_）金鑰，所以 Finance 會回 42501。" +
+          `請在 Vercel 改放 Finance 專案的 service_role 金鑰後重新部署；不要把金鑰貼到聊天。${NOT_NET}`,
+        code: "FINANCE_DB_KEY_ROLE",
+      },
+      { status: 503, headers },
+    );
+  }
+
   try {
     const scope = await resolveHistoryScope(finance, organizationId, identity.membership.locationIds);
     const location = scope.locations.find((row) => row.app_id === locationId);
@@ -90,11 +105,15 @@ export async function POST(request: Request) {
         : "";
     const detail = error instanceof Error ? error.message : "";
     console.error("[staff-finance-refunds]", code || detail);
+    const hint =
+      code === "42501"
+        ? "登入角色與門市已在伺服器驗證通過，這是 Finance 端權限：多半是 Finance 尚未執行「退款 RPC 放行 service_role」SQL，或 Vercel 的 BEAUTY_OS_SUPABASE_SERVICE_ROLE_KEY 不是 Finance 的 service_role 金鑰。"
+        : "";
     return Response.json(
       {
         error:
           `退款資料讀取失敗：Finance 資料庫讀取錯誤${code ? `（錯誤代碼 ${code}）` : ""}` +
-          `${detail ? ` ${detail}` : ""}。${NOT_NET}`,
+          `${detail ? ` ${detail}` : ""}。${hint}${NOT_NET}`,
         code: code || "FINANCE_REFUND_READ_FAILED",
       },
       { status: 503, headers },
