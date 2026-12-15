@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * 營運總覽 Smart: presets + staff filter, KPI (net/realized/expense/cash
- * delta/profit-or-insufficient), prev-period + YoY comparison, target
- * progress, trends, source/payment mix, customer/service analytics,
- * liabilities, insights, reconciliation.
+ * 營運總覽 Smart: daily view = period filter, 4 KPI （淨實收/已實現/支出/
+ * 營運利益）, trend, income source + expense category. Everything else
+ * (more KPI, comparisons, targets, payment mix, customers/prepaid,
+ * insights, reconciliation, export) stays behind SmartDetails.
  */
 import { useMemo, useState } from "react";
 import { formatTwd } from "@/lib/commerce/money";
@@ -33,6 +33,7 @@ import {
   SettingsUnavailableBanner,
   SmartBanner,
   SmartCard,
+  SmartDetails,
   SmartKpi,
   SmartShell,
   SmartTabs,
@@ -142,7 +143,7 @@ export function OverviewSmart(props: SmartPageProps) {
               </Field>
             </>
           ) : null}
-          <Field label="經手人（結帳者，非服務美容師）">
+          <Field label="經手人">
             <select value={staffId} onChange={(e) => setStaffId(e.target.value)} className={smartInputClass} style={smartInputStyle}>
               <option value="ALL">全部經手人</option>
               {Object.entries(ctx.staffNameById).map(([id, name]) => (
@@ -154,66 +155,69 @@ export function OverviewSmart(props: SmartPageProps) {
           </Field>
         </div>
         <p className="break-words text-sm" style={{ color: SMART.muted }}>
-          {rangeLabel(range)} · 已完成 {m.transactionCount} 筆 · 客戶 {m.customerCount} 位
-          {staffId !== "ALL" ? "（已依經手人篩選收入，支出為全店）" : ""}
+          {rangeLabel(range)} · {m.transactionCount} 筆 · {m.customerCount} 位客戶
+          {staffId !== "ALL" ? "（收入依經手人，支出全店）" : ""}
         </p>
       </div>
 
       {limited ? (
-        <SmartBanner>
-          此期間超出上方工作區期間，退款明細未全量載入，淨實收/現金差額顯示資料不足（不以少扣金額冒充）。切回「目前期間」或由上層傳入 allRefunds 即可完整計算。
-        </SmartBanner>
+        <SmartBanner>退款明細未全量載入，淨實收資料不足。切回「目前期間」可完整計算。</SmartBanner>
       ) : null}
       {m.warnings.map((warning) => (
         <SmartBanner key={warning}>{warning}</SmartBanner>
       ))}
       <SettingsUnavailableBanner settings={settings} loading={data.loading} />
 
-      <section aria-label="財務指標" className="grid min-w-0 grid-cols-1 gap-3 min-[720px]:grid-cols-2 min-[1200px]:grid-cols-3">
+      <section aria-label="財務指標" className="grid min-w-0 grid-cols-2 gap-3 min-[1024px]:grid-cols-4">
         <SmartKpi
           tone="primary"
-          label={m.net.valueMinor === null ? "本期收款（未扣退款）" : "淨實收（扣退款）"}
+          label={m.net.valueMinor === null ? "本期收款" : "淨實收"}
           metric={m.net.valueMinor === null ? m.gross : m.net}
-          hint={
-            m.net.valueMinor === null
-              ? "退款未知，這不是淨實收"
-              : `毛收款 ${formatTwd(m.totals.collectedRevenueMinor)} − 退款 ${formatTwd(m.totals.refundMinor)}`
-          }
-          comparisonLabel={`上期 ${comparisons.prevNet.label} · 去年同期 ${comparisons.yoyNet.label}${comparisons.refundKnown ? "" : "（退款全量未載入，比較資料不足）"}`}
+          hint={m.net.valueMinor === null ? "退款未知，未扣退款" : undefined}
         />
         <SmartKpi
-          label="已實現收入"
+          label="已實現"
           metric={m.realizedAfterRefund.valueMinor === null ? m.realized : m.realizedAfterRefund}
-          hint="服務＋產品＋其他收款＋套票/儲值抵用 − 退款；不含預收銷售"
+          hint="不含預收"
         />
-        <SmartKpi label="預收增加（負債）" metric={m.prepaidIncrease} hint="套票銷售＋儲值入帳，未來要提供服務" />
+        <SmartKpi tone="expense" label="支出" metric={m.expense} />
         <SmartKpi
-          tone="expense"
-          label="支出總額"
-          metric={m.expense}
-          comparisonLabel={`上期 ${comparisons.prevExpense.label}`}
-        />
-        <SmartKpi tone="delta" label="營運現金差額" metric={m.cashDelta} hint="淨實收 − 支出；非淨利，未扣刷卡手續費" />
-        <SmartKpi
-          label="營運利潤（估計）"
+          label="營運利益"
           metric={m.operatingProfit}
-          hint={m.operatingProfit.valueMinor === null ? m.operatingProfit.note : "毛利 − 營運支出（不含進貨/耗材）"}
+          hint={m.operatingProfit.valueMinor === null ? "成本未齊，見更多指標" : "估計"}
         />
-        <SmartKpi label="平均客單（淨實收/筆）" metric={m.averageTicket} />
-        <SmartKpi
-          format="percentBps"
-          label="退款率"
-          metric={{
-            valueMinor: m.refundRate === null ? null : Math.round(m.refundRate * 10000),
-            note: m.refundRate === null ? "退款未知或毛收款為 0" : undefined,
-          }}
-          hint={`支出占淨實收 ${formatSmartPercent(m.expenseRatio)}`}
-        />
-        <SmartKpi label="刷卡手續費（估計）" metric={m.cardFeeEstimate} hint={m.cardFeeEstimate.note} />
       </section>
 
+      <SmartDetails title="更多指標" subtitle="預收、現金差額、客單、退款率、手續費、比較">
+        <section aria-label="更多財務指標" className="grid min-w-0 grid-cols-2 gap-3 min-[1024px]:grid-cols-3">
+          <SmartKpi label="預收增加" metric={m.prepaidIncrease} hint="未來要提供服務" />
+          <SmartKpi tone="delta" label="現金差額" metric={m.cashDelta} hint="淨實收 − 支出，非淨利" />
+          <SmartKpi label="平均客單" metric={m.averageTicket} />
+          <SmartKpi
+            format="percentBps"
+            label="退款率"
+            metric={{
+              valueMinor: m.refundRate === null ? null : Math.round(m.refundRate * 10000),
+              note: m.refundRate === null ? "退款未知或無收款" : undefined,
+            }}
+            hint={`支出占淨實收 ${formatSmartPercent(m.expenseRatio)}`}
+          />
+          <SmartKpi label="刷卡手續費" metric={m.cardFeeEstimate} hint={m.cardFeeEstimate.note} />
+          <SmartKpi label="毛利" metric={m.grossProfit} hint={m.grossProfit.note} />
+        </section>
+        <p className="break-words text-sm leading-6" style={{ color: SMART.muted }}>
+          淨實收上期 {comparisons.prevNet.label} · 去年同期 {comparisons.yoyNet.label}
+          {comparisons.refundKnown ? "" : "（退款未全量載入，比較資料不足）"}
+          <br />
+          支出上期 {comparisons.prevExpense.label}
+          {m.net.valueMinor !== null && m.totals.refundMinor > 0
+            ? ` · 毛收款 ${formatTwd(m.totals.collectedRevenueMinor)} − 退款 ${formatTwd(m.totals.refundMinor)}`
+            : ""}
+        </p>
+      </SmartDetails>
+
       {targets.length > 0 ? (
-        <SmartCard title="目標進度" subtitle={`${periodMonth.slice(0, 7)} · 口徑 ${settings?.settings?.targetBasis === "GROSS_RECEIPTS" ? "毛收款" : "淨實收"}`}>
+        <SmartDetails title="目標進度" subtitle={`${periodMonth.slice(0, 7)} · ${settings?.settings?.targetBasis === "GROSS_RECEIPTS" ? "毛收款" : "淨實收"}`}>
           <ul className="min-w-0 space-y-4">
             {targets.map((row, index) => (
               <li key={`${row.target.metric}-${index}`} className="min-w-0">
@@ -234,40 +238,28 @@ export function OverviewSmart(props: SmartPageProps) {
               </li>
             ))}
           </ul>
-        </SmartCard>
+        </SmartDetails>
       ) : null}
 
-      <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <SmartCard title="收支趨勢" subtitle="逐日淨實收與支出（含零基線，負值日可見）">
-          <TrendSvg
-            points={m.daily.map((row) => ({
-              label: row.ymd.slice(5).replace("-", "/"),
-              netMinor: row.netMinor,
-              expenseMinor: row.expenseMinor,
-            }))}
-            summary={`淨實收 ${m.net.valueMinor === null ? "資料不足" : formatTwd(m.net.valueMinor)}，支出 ${m.expense.valueMinor === null ? "資料不足" : formatTwd(m.expense.valueMinor)}`}
-          />
-        </SmartCard>
-        <SmartCard title="收入來源" subtitle="預收與已實現分開看">
-          <DonutChart rows={m.sourceMix} totalLabel="毛收款" />
-        </SmartCard>
-      </div>
+      <SmartCard title="收支趨勢">
+        <TrendSvg
+          points={m.daily.map((row) => ({
+            label: row.ymd.slice(5).replace("-", "/"),
+            netMinor: row.netMinor,
+            expenseMinor: row.expenseMinor,
+          }))}
+          summary={`淨實收 ${m.net.valueMinor === null ? "資料不足" : formatTwd(m.net.valueMinor)}，支出 ${m.expense.valueMinor === null ? "資料不足" : formatTwd(m.expense.valueMinor)}`}
+        />
+      </SmartCard>
 
-      <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
-        <SmartCard title="付款方式" subtitle="外部付款為實收；儲值/套票為抵用">
-          <BarList
-            rows={m.paymentMix.map((row) => ({
-              key: row.method,
-              label: `${row.label}${row.external ? "" : "（抵用）"}`,
-              amountMinor: row.amountMinor,
-              share: row.external ? row.share : undefined,
-            }))}
-          />
+      <div className="grid min-w-0 grid-cols-1 items-stretch gap-4 min-[900px]:grid-cols-2">
+        <SmartCard title="收入來源">
+          <DonutChart rows={m.sourceMix} totalLabel="毛收款" />
         </SmartCard>
         <SmartCard title="支出分類">
           {m.expense.valueMinor === null ? (
-            <p className="py-6 text-center text-sm" style={{ color: SMART.muted }}>
-              支出未知，分類資料不足（不是 NT$0）
+            <p className="flex min-h-40 items-center justify-center text-center text-sm" style={{ color: SMART.muted }}>
+              支出資料不足
             </p>
           ) : (
             <DonutChart
@@ -277,14 +269,26 @@ export function OverviewSmart(props: SmartPageProps) {
                 amountMinor: row.amountMinor,
                 share: row.share,
               }))}
-              totalLabel="支出總額"
+              totalLabel="支出"
             />
           )}
         </SmartCard>
       </div>
 
-      <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
-        <SmartCard title="客戶 / 服務分析" subtitle="交易衍生；新客/沉睡需 analytics 會員段">
+      <SmartDetails title="付款方式" subtitle="現金、刷卡、轉帳與抵用">
+        <BarList
+          rows={m.paymentMix.map((row) => ({
+            key: row.method,
+            label: `${row.label}${row.external ? "" : "（抵用）"}`,
+            amountMinor: row.amountMinor,
+            share: row.external ? row.share : undefined,
+          }))}
+        />
+      </SmartDetails>
+
+      <SmartDetails title="客戶與預收" subtitle="服務排行、會員、預約、預收餘額">
+        <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
+        <SmartCard title="服務排行">
           <BarList
             rows={m.serviceRanks.slice(0, 5).map((row) => ({
               key: row.key,
@@ -304,9 +308,7 @@ export function OverviewSmart(props: SmartPageProps) {
                 {members.scope === "organization" ? "（組織層級）" : ""}
               </p>
             ) : (
-              <p style={{ color: SMART.muted }}>
-                會員分析資料不足{members?.message ? `：${members.message}` : "（analytics 尚未提供）"}
-              </p>
+              <p style={{ color: SMART.muted }}>會員資料不足</p>
             )}
             {appointments?.availability === "ready" && appointments.data ? (
               <p className="break-words">
@@ -317,41 +319,44 @@ export function OverviewSmart(props: SmartPageProps) {
                 {appointments.data.pendingApproval ?? "資料不足"}
               </p>
             ) : (
-              <p style={{ color: SMART.muted }}>
-                預約分析資料不足{appointments?.message ? `：${appointments.message}` : ""}
-              </p>
+              <p style={{ color: SMART.muted }}>預約資料不足</p>
             )}
           </div>
         </SmartCard>
-        <SmartCard title="預收負債" subtitle="儲值餘額/套票剩餘需 analytics；本期預收增加由交易計算">
+        <SmartCard title="預收餘額">
           {liabilities?.availability === "ready" && liabilities.data ? (
             <ul className="min-w-0 space-y-2 text-sm leading-6">
-              <li>儲值餘額負債：{liabilities.data.storedValueBalanceMinor == null ? "資料不足" : formatTwd(liabilities.data.storedValueBalanceMinor)}</li>
-              <li>套票剩餘堂數：{liabilities.data.packageRemainingSessions ?? "資料不足"}</li>
-              <li>套票剩餘價值（推估）：{liabilities.data.packageRemainingValueMinor == null ? "資料不足" : formatTwd(liabilities.data.packageRemainingValueMinor)}</li>
+              <li>儲值餘額：{liabilities.data.storedValueBalanceMinor == null ? "資料不足" : formatTwd(liabilities.data.storedValueBalanceMinor)}</li>
+              <li>套票剩餘：{liabilities.data.packageRemainingSessions ?? "資料不足"} 堂</li>
+              <li>套票價值：{liabilities.data.packageRemainingValueMinor == null ? "資料不足" : formatTwd(liabilities.data.packageRemainingValueMinor)}</li>
               <li>未使用票券：{liabilities.data.ticketOutstanding ?? "資料不足"}</li>
               <li>點數餘額：{liabilities.data.pointsBalance ?? "資料不足"}</li>
               {liabilities.scope === "organization" ? <li style={{ color: SMART.muted }}>組織層級，無法拆門市</li> : null}
             </ul>
           ) : (
             <p className="break-words text-sm leading-6" style={{ color: SMART.muted }}>
-              負債總額資料不足{liabilities?.message ? `：${liabilities.message}` : "（analytics 尚未提供）"}。
-              本期預收增加 {formatTwd(m.prepaidIncrease.valueMinor ?? 0)}（交易計算）。
+              預收餘額資料不足
+              {m.prepaidIncrease.valueMinor
+                ? ` · 本期增加 ${formatTwd(m.prepaidIncrease.valueMinor)}`
+                : ""}
             </p>
           )}
         </SmartCard>
-      </div>
+        </div>
+      </SmartDetails>
 
-      <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
-        <SmartCard title="本期洞察" subtitle="規則式提醒，非預測">
-          <InsightList insights={m.insights} />
-        </SmartCard>
-        <SmartCard title="對帳檢查" subtitle="恆等式核對；未知段落不假裝一致">
-          <ReconciliationList checks={m.reconciliation} />
-        </SmartCard>
-      </div>
+      <SmartDetails title="洞察與對帳" subtitle="提醒與數字核對">
+        <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
+          <SmartCard title="洞察">
+            <InsightList insights={m.insights} />
+          </SmartCard>
+          <SmartCard title="對帳">
+            <ReconciliationList checks={m.reconciliation} />
+          </SmartCard>
+        </div>
+      </SmartDetails>
 
-      <SmartCard title="匯出" subtitle="摘要與逐日收支；未知金額匯出為資料不足">
+      <SmartDetails title="匯出" subtitle="總覽摘要、逐日收支">
         <div className="flex min-w-0 flex-wrap gap-4">
           <div>
             <p className="mb-2 text-[12px]" style={{ color: SMART.muted }}>總覽摘要</p>
@@ -362,7 +367,7 @@ export function OverviewSmart(props: SmartPageProps) {
             <ExportButtons table={dailyExportTable(m.daily, rangeLabel(range), m.warnings)} />
           </div>
         </div>
-      </SmartCard>
+      </SmartDetails>
     </SmartShell>
   );
 }

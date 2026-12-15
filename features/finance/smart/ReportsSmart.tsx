@@ -1,11 +1,11 @@
 "use client";
 
 /**
- * 月報表 Smart: six tabs （損益/現金流、課程/產品、美容師、會員、活動、預收）,
- * break-even calculator, archive/annual view, CSV/print export.
- * Beautician amounts: transactions only carry checkout staff, so service
- * counts come from analytics treatments; amounts are labelled 經手人，
- * never presented as beautician performance (audit-data §2.3).
+ * 月報表 Smart: six tabs （損益/現金流、課程/產品、美容師、會員、活動、預收）.
+ * Daily view = 4 KPI + income/expense analysis on the pnl tab and each
+ * tab's core content; basis, daily, break-even, insights, reconciliation,
+ * annual, export and settings/archive stay behind SmartDetails.
+ * Amounts are labelled 經手人， never beautician performance.
  */
 import { useMemo, useState } from "react";
 import { formatTwd } from "@/lib/commerce/money";
@@ -35,6 +35,7 @@ import {
   SettingsUnavailableBanner,
   SmartBanner,
   SmartCard,
+  SmartDetails,
   SmartKpi,
   SmartShell,
   SmartTable,
@@ -58,10 +59,10 @@ const TABS: Array<{ id: ReportTab; label: string }> = [
   { id: "prepaid", label: "預收" },
 ];
 
-function SectionUnavailable({ message, what }: { message?: string; what: string }) {
+function SectionUnavailable({ what }: { message?: string; what: string }) {
   return (
-    <p className="break-words py-6 text-center text-sm leading-6" style={{ color: SMART.muted }}>
-      {what}資料不足{message ? `：${message}` : "（analytics 尚未提供，不以 0 代替）"}
+    <p className="flex min-h-40 items-center justify-center break-words text-center text-sm" style={{ color: SMART.muted }}>
+      {what}資料不足
     </p>
   );
 }
@@ -111,6 +112,24 @@ export function ReportsSmart(props: SmartPageProps) {
     averageTicketMinor: m.averageTicket.valueMinor,
   });
 
+  // Basis lines list only non-zero parts, so an empty month is not a row of NT$0.
+  const basisParts = (parts: Array<[string, number]>) =>
+    parts
+      .filter(([, amountMinor]) => amountMinor !== 0)
+      .map(([label, amountMinor]) => `${label} ${formatTwd(amountMinor)}`)
+      .join(" ＋ ");
+  const realizedBasis = basisParts([
+    ["服務", m.totals.serviceCollectedMinor],
+    ["產品", m.totals.productSalesMinor],
+    ["其他", m.totals.otherCollectedMinor],
+    ["套票抵用", m.totals.packageRedemptionValueMinor],
+    ["儲值抵用", m.totals.storedValueRedemptionMinor],
+  ]);
+  const prepaidBasis = basisParts([
+    ["套票銷售", m.totals.packageSalesMinor],
+    ["儲值入帳", m.totals.storedValueTopUpMinor],
+  ]);
+
   const summaryTable = summaryExportTable(
     `月報表 ${rangeLabel(ctx.range)}`,
     [
@@ -140,41 +159,58 @@ export function ReportsSmart(props: SmartPageProps) {
 
       {tab === "pnl" ? (
         <>
-          <section className="grid min-w-0 grid-cols-1 gap-3 min-[720px]:grid-cols-2 min-[1200px]:grid-cols-4">
-            <SmartKpi tone="primary" label="淨實收（現金流入）" metric={m.cashInflow} />
-            <SmartKpi label="已實現收入（扣退款）" metric={m.realizedAfterRefund} hint="不含預收銷售，含抵用價值" />
-            <SmartKpi tone="expense" label="支出（現金流出）" metric={m.cashOutflow} />
-            <SmartKpi tone="delta" label="營運現金差額" metric={m.cashDelta} hint="現金觀點，非淨利" />
-            <SmartKpi label="毛利" metric={m.grossProfit} hint={m.grossProfit.note} />
-            <SmartKpi label="營運利潤（估計）" metric={m.operatingProfit} hint={m.operatingProfit.note} />
-            <SmartKpi label="折扣合計" metric={{ valueMinor: m.discountMinor }} hint="交易明細 discountAmount 加總" />
-            <SmartKpi label="刷卡手續費（估計）" metric={m.cardFeeEstimate} hint={m.cardFeeEstimate.note} />
+          <section aria-label="財務指標" className="grid min-w-0 grid-cols-2 gap-3 min-[1024px]:grid-cols-4">
+            <SmartKpi tone="primary" label="淨實收" metric={m.cashInflow} hint={m.cashInflow.valueMinor === null ? "退款未知" : "扣退款"} />
+            <SmartKpi label="已實現" metric={m.realizedAfterRefund} hint="不含預收" />
+            <SmartKpi tone="expense" label="支出" metric={{ valueMinor: m.cashOutflow.valueMinor }} hint={m.cashOutflow.valueMinor === null ? "讀取失敗" : undefined} />
+            <SmartKpi
+              label="營運利益"
+              metric={m.operatingProfit}
+              hint={m.operatingProfit.valueMinor === null ? "成本未齊，見更多指標" : "估計"}
+            />
           </section>
-          <SmartCard title="損益口徑" subtitle="公式固定顯示，避免預收與抵用重複計算">
-            <ul className="min-w-0 space-y-1.5 break-words text-sm leading-6">
-              <li>淨實收 = 毛收款 {formatTwd(m.totals.collectedRevenueMinor)} − 退款 {m.refund.valueMinor === null ? "資料不足" : formatTwd(m.refund.valueMinor)}</li>
-              <li>已實現收入 = 服務 {formatTwd(m.totals.serviceCollectedMinor)} ＋ 產品 {formatTwd(m.totals.productSalesMinor)} ＋ 其他 {formatTwd(m.totals.otherCollectedMinor)} ＋ 套票抵用 {formatTwd(m.totals.packageRedemptionValueMinor)} ＋ 儲值抵用 {formatTwd(m.totals.storedValueRedemptionMinor)}</li>
-              <li>預收增加 = 套票銷售 {formatTwd(m.totals.packageSalesMinor)} ＋ 儲值入帳 {formatTwd(m.totals.storedValueTopUpMinor)}（負債，未認列收入）</li>
-              <li>福袋/票券備註 {formatTwd(m.totals.ticketCollectedMinor)} 已含在產品/其他內，不另外加總（品名辨識，正式分類待定）</li>
-              <li>成本覆蓋：{m.cost.note}</li>
-            </ul>
-          </SmartCard>
-          <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 items-stretch gap-4 min-[900px]:grid-cols-2">
             <SmartCard title="收入來源">
               <DonutChart rows={m.sourceMix} totalLabel="毛收款" />
             </SmartCard>
             <SmartCard title="支出分類">
               {m.expense.valueMinor === null ? (
-                <SectionUnavailable what="支出分類" message="支出未知" />
+                <SectionUnavailable what="支出分類" />
               ) : (
                 <DonutChart
                   rows={m.expenseByCategory.map((row) => ({ key: row.category, label: row.label, amountMinor: row.amountMinor, share: row.share }))}
-                  totalLabel="支出總額"
+                  totalLabel="支出"
                 />
               )}
             </SmartCard>
           </div>
-          <SmartCard title="逐日現金流">
+          <SmartDetails title="更多指標" subtitle="現金差額、毛利、折扣、手續費">
+            <section aria-label="更多財務指標" className="grid min-w-0 grid-cols-2 gap-3 min-[1024px]:grid-cols-4">
+              <SmartKpi tone="delta" label="現金差額" metric={m.cashDelta} hint="淨實收 − 支出，非淨利" />
+              <SmartKpi label="毛利" metric={m.grossProfit} hint={m.grossProfit.note} />
+              <SmartKpi label="折扣合計" metric={{ valueMinor: m.discountMinor }} />
+              <SmartKpi label="刷卡手續費" metric={m.cardFeeEstimate} hint={m.cardFeeEstimate.note} />
+            </section>
+          </SmartDetails>
+          <SmartDetails title="損益口徑" subtitle="怎麼算，避免重複計算">
+            <ul className="min-w-0 space-y-1.5 break-words text-sm leading-6">
+              <li>
+                淨實收 = 毛收款 {formatTwd(m.totals.collectedRevenueMinor)}
+                {m.refund.valueMinor === null
+                  ? " − 退款（資料不足）"
+                  : m.refund.valueMinor > 0
+                    ? ` − 退款 ${formatTwd(m.refund.valueMinor)}`
+                    : ""}
+              </li>
+              <li>已實現{realizedBasis ? ` = ${realizedBasis}` : "：本期尚無"}</li>
+              <li>預收增加{prepaidBasis ? ` = ${prepaidBasis}` : "：本期尚無"}（未認列收入）</li>
+              {m.totals.ticketCollectedMinor !== 0 ? (
+                <li>福袋/票券 {formatTwd(m.totals.ticketCollectedMinor)} 已含在產品/其他，不另加</li>
+              ) : null}
+              <li>成本：{m.cost.note}</li>
+            </ul>
+          </SmartDetails>
+          <SmartDetails title="逐日現金流" subtitle="逐日淨實收與支出">
             <TrendSvg
               points={m.daily.map((row) => ({ label: row.ymd.slice(5).replace("-", "/"), netMinor: row.netMinor, expenseMinor: row.expenseMinor }))}
               summary={`期間 ${rangeLabel(ctx.range)}`}
@@ -182,16 +218,13 @@ export function ReportsSmart(props: SmartPageProps) {
             <div className="mt-3">
               <ExportButtons table={dailyExportTable(m.daily, rangeLabel(ctx.range), m.warnings)} />
             </div>
-          </SmartCard>
-          <SmartCard
-            title="損益兩平試算"
-            subtitle="損益兩平收入 = 固定成本 ÷ (1 − 變動成本率)；手動輸入屬假設，會標示"
-          >
+          </SmartDetails>
+          <SmartDetails title="損益兩平試算" subtitle="要做多少才不虧">
             <div className="grid min-w-0 grid-cols-1 gap-3 min-[640px]:grid-cols-2">
-              <Field label={`固定成本（NT$，空 = 本期支出 ${m.expense.valueMinor === null ? "資料不足" : formatTwd(m.expense.valueMinor)}）`}>
+              <Field label={`固定成本 NT$（空 = 本期支出${m.expense.valueMinor === null ? "" : ` ${formatTwd(m.expense.valueMinor)}`}）`}>
                 <input inputMode="numeric" value={fixedInput} onChange={(e) => setFixedInput(e.target.value)} className={smartInputClass} style={smartInputStyle} />
               </Field>
-              <Field label={`變動成本率 %（空 = 成本推導 ${derivedVariable === null ? "資料不足" : formatSmartPercent(derivedVariable)}）`}>
+              <Field label={`變動成本率 %（空 = 推導${derivedVariable === null ? "" : ` ${formatSmartPercent(derivedVariable)}`}）`}>
                 <input inputMode="decimal" value={variableInput} onChange={(e) => setVariableInput(e.target.value)} className={smartInputClass} style={smartInputStyle} />
               </Field>
             </div>
@@ -201,51 +234,55 @@ export function ReportsSmart(props: SmartPageProps) {
               ) : (
                 <p>
                   損益兩平收入 <strong className="tabular-nums">{formatTwd(be.requiredRevenueMinor)}</strong>
-                  {be.requiredTransactions !== null ? (
-                    <> · 約 {be.requiredTransactions} 筆交易（以平均客單 {m.averageTicket.valueMinor === null ? "資料不足" : formatTwd(m.averageTicket.valueMinor)} 計）</>
-                  ) : null}
-                  {" "}· 貢獻毛利率 {formatSmartPercent(be.contributionMarginRatio)}
-                  {variableInput.trim() !== "" || fixedInput.trim() !== "" ? "（含手動假設）" : ""}
+                  {be.requiredTransactions !== null ? <> · 約 {be.requiredTransactions} 筆</> : null}
+                  {" "}· 毛利率 {formatSmartPercent(be.contributionMarginRatio)}
+                  {variableInput.trim() !== "" || fixedInput.trim() !== "" ? "（手動假設）" : ""}
                 </p>
               )}
             </div>
-          </SmartCard>
-          <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
-            <SmartCard title="洞察">
-              <InsightList insights={m.insights} />
-            </SmartCard>
-            <SmartCard title="對帳檢查">
-              <ReconciliationList checks={m.reconciliation} />
-            </SmartCard>
-          </div>
+          </SmartDetails>
+          <SmartDetails title="洞察與對帳" subtitle="提醒與數字核對">
+            <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
+              <SmartCard title="洞察">
+                <InsightList insights={m.insights} />
+              </SmartCard>
+              <SmartCard title="對帳">
+                <ReconciliationList checks={m.reconciliation} />
+              </SmartCard>
+            </div>
+          </SmartDetails>
         </>
       ) : null}
 
       {tab === "items" ? (
-        <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
-          <SmartCard title="課程排行" subtitle="明細金額（lineTotal），含折扣資訊">
-            <BarList
-              rows={m.serviceRanks.map((row) => ({
-                key: row.key,
-                label: row.name,
-                amountMinor: row.lineTotalMinor,
-                hint: `${row.quantity} 次 · ${row.transactionCount} 筆 · 折扣 ${formatTwd(row.discountMinor)}`,
-              }))}
-              emptyText="此期間尚無課程銷售"
-            />
-          </SmartCard>
-          <SmartCard title="產品排行" subtitle="跨來源以品名統計；福袋商品含在內">
-            <BarList
-              rows={m.productRanks.map((row) => ({
-                key: row.key,
-                label: row.name,
-                amountMinor: row.lineTotalMinor,
-                hint: `${row.quantity} 件 · ${row.transactionCount} 筆 · 折扣 ${formatTwd(row.discountMinor)}`,
-              }))}
-              emptyText="此期間尚無產品銷售"
-            />
-          </SmartCard>
-          <SmartCard title="全部項目" subtitle="含套票購買/儲值入帳（預收）">
+        <>
+          <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
+            <SmartCard title="課程排行">
+              <BarList
+                rows={m.serviceRanks.map((row) => ({
+                  key: row.key,
+                  label: row.name,
+                  amountMinor: row.lineTotalMinor,
+                  hint: `${row.quantity} 次 · ${row.transactionCount} 筆${row.discountMinor ? ` · 折扣 ${formatTwd(row.discountMinor)}` : ""}`,
+                }))}
+                emptyText="本期尚無課程銷售"
+              />
+            </SmartCard>
+            <SmartCard title="產品排行">
+              <BarList
+                rows={m.productRanks.map((row) => ({
+                  key: row.key,
+                  label: row.name,
+                  amountMinor: row.lineTotalMinor,
+                  hint: `${row.quantity} 件 · ${row.transactionCount} 筆${row.discountMinor ? ` · 折扣 ${formatTwd(row.discountMinor)}` : ""}`,
+                }))}
+                emptyText="本期尚無產品銷售"
+              />
+            </SmartCard>
+          </div>
+          <SmartDetails title="更多項目" subtitle="全部項目、療程完成量">
+            <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
+          <SmartCard title="全部項目" subtitle="含預收">
             <BarList
               rows={m.itemRanks.slice(0, 15).map((row) => ({
                 key: row.key,
@@ -255,7 +292,7 @@ export function ReportsSmart(props: SmartPageProps) {
               }))}
             />
           </SmartCard>
-          <SmartCard title="療程完成量（analytics）">
+          <SmartCard title="療程完成量">
             {analytics?.treatments.availability === "ready" && analytics.treatments.data ? (
               <div className="min-w-0 text-sm leading-6">
                 <p>完成 {analytics.treatments.data.completed ?? "資料不足"} · 作廢 {analytics.treatments.data.voided ?? "資料不足"}</p>
@@ -264,48 +301,48 @@ export function ReportsSmart(props: SmartPageProps) {
                     key: row.name,
                     label: row.name,
                     amountMinor: row.count,
-                    hint: "完成次數（非金額）",
+                    hint: "完成次數",
                   }))}
                   emptyText="尚無療程分類資料"
                 />
               </div>
             ) : (
-              <SectionUnavailable what="療程完成量" message={analytics?.treatments.message} />
+              <SectionUnavailable what="療程完成量" />
             )}
           </SmartCard>
-        </div>
+            </div>
+          </SmartDetails>
+        </>
       ) : null}
 
       {tab === "staff" ? (
         <>
-          <SmartBanner level="info">
-            交易只有結帳經手人，沒有服務美容師欄位；下方金額是經手人收款，不是美容師業績。美容師服務量需 analytics 療程段。
-          </SmartBanner>
+          <SmartBanner level="info">金額為結帳經手人，不是美容師業績。</SmartBanner>
           <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
-            <SmartCard title="經手人收款（結帳者）">
+            <SmartCard title="經手人收款">
               <BarList
                 rows={m.staffRanks.map((row) => ({
                   key: row.staffId,
                   label: row.staffName,
                   amountMinor: row.collectedMinor,
-                  hint: `${row.transactionCount} 筆 · 服務價值 ${formatTwd(row.serviceValueMinor)}`,
+                  hint: `${row.transactionCount} 筆${row.serviceValueMinor ? ` · 服務價值 ${formatTwd(row.serviceValueMinor)}` : ""}`,
                 }))}
-                emptyText="此期間尚無交易"
+                emptyText="本期尚無交易"
               />
             </SmartCard>
-            <SmartCard title="美容師服務量（analytics 療程）">
+            <SmartCard title="美容師服務量">
               {analytics?.treatments.availability === "ready" && analytics.treatments.data?.byStaff ? (
                 <BarList
                   rows={analytics.treatments.data.byStaff.map((row) => ({
                     key: row.staffId,
                     label: row.staffName ?? row.staffId,
                     amountMinor: row.count,
-                    hint: "完成療程次數（非金額）",
+                    hint: "完成次數",
                   }))}
                   emptyText="尚無美容師服務量資料"
                 />
               ) : (
-                <SectionUnavailable what="美容師服務量" message={analytics?.treatments.message} />
+                <SectionUnavailable what="美容師服務量" />
               )}
             </SmartCard>
           </div>
@@ -314,7 +351,7 @@ export function ReportsSmart(props: SmartPageProps) {
 
       {tab === "members" ? (
         <div className="grid min-w-0 grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
-          <SmartCard title="客戶消費排行（交易衍生）" subtitle={`本期消費客戶 ${m.customerCount} 位`}>
+          <SmartCard title="客戶消費排行" subtitle={`${m.customerCount} 位客戶`}>
             <BarList
               rows={m.customerRanks.slice(0, 15).map((row) => ({
                 key: row.customerId,
@@ -322,10 +359,10 @@ export function ReportsSmart(props: SmartPageProps) {
                 amountMinor: row.collectedMinor,
                 hint: `${row.transactionCount} 筆 · 最近 ${row.lastYmd}`,
               }))}
-              emptyText="此期間尚無客戶交易"
+              emptyText="本期尚無客戶交易"
             />
           </SmartCard>
-          <SmartCard title="會員分析（analytics）">
+          <SmartCard title="會員分析">
             {analytics?.members.availability === "ready" && analytics.members.data ? (
               <div className="min-w-0 text-sm leading-6">
                 <p className="break-words">
@@ -339,20 +376,20 @@ export function ReportsSmart(props: SmartPageProps) {
                     key: row.source,
                     label: row.source,
                     amountMinor: row.count,
-                    hint: "客戶數（非金額）",
+                    hint: "客戶數",
                   }))}
                   emptyText="尚無來源分類資料"
                 />
               </div>
             ) : (
-              <SectionUnavailable what="會員分析" message={analytics?.members.message} />
+              <SectionUnavailable what="會員分析" />
             )}
           </SmartCard>
         </div>
       ) : null}
 
       {tab === "activities" ? (
-        <SmartCard title="活動 / 票券（analytics）" subtitle="組織層級；資格一袋一資格，折扣與福袋售價分開">
+        <SmartCard title="活動 / 票券">
           {analytics?.activities.availability === "ready" && analytics.activities.data ? (
             <div className="min-w-0 text-sm leading-6">
               <p className="break-words">
@@ -361,71 +398,74 @@ export function ReportsSmart(props: SmartPageProps) {
                 已核銷 {analytics.activities.data.ticketsRedeemed ?? "資料不足"} · 核銷折扣{" "}
                 {analytics.activities.data.ticketDiscountMinor == null ? "資料不足" : formatTwd(analytics.activities.data.ticketDiscountMinor)}
               </p>
-              <p style={{ color: SMART.muted }}>
-                本期福袋/票券收款備註 {formatTwd(m.totals.ticketCollectedMinor)}（品名辨識，已含在產品/其他）
-              </p>
+              {m.totals.ticketCollectedMinor !== 0 ? (
+                <p style={{ color: SMART.muted }}>
+                  福袋/票券 {formatTwd(m.totals.ticketCollectedMinor)}（已含在產品/其他）
+                </p>
+              ) : null}
               <BarList
                 rows={(analytics.activities.data.byActivity ?? []).map((row) => ({
                   key: row.name,
                   label: row.name,
                   amountMinor: row.discountMinor ?? 0,
-                  hint: `發放 ${row.issued ?? "—"} · 已抽 ${row.drawn ?? "—"} · 核銷 ${row.redeemed ?? "—"}（金額為折扣）`,
+                  hint: `發放 ${row.issued ?? "—"} · 已抽 ${row.drawn ?? "—"} · 核銷 ${row.redeemed ?? "—"}`,
                 }))}
                 emptyText="尚無活動明細"
               />
             </div>
           ) : (
-            <SectionUnavailable what="活動分析" message={analytics?.activities.message} />
+            <SectionUnavailable what="活動分析" />
           )}
         </SmartCard>
       ) : null}
 
       {tab === "prepaid" ? (
         <>
-          <section className="grid min-w-0 grid-cols-1 gap-3 min-[720px]:grid-cols-2 min-[1200px]:grid-cols-4">
-            <SmartKpi label="本期預收增加" metric={m.prepaidIncrease} />
-            <SmartKpi label="套票銷售（預收）" metric={{ valueMinor: m.totals.packageSalesMinor }} />
-            <SmartKpi label="儲值入帳（預收）" metric={{ valueMinor: m.totals.storedValueTopUpMinor }} />
+          <section aria-label="預收指標" className="grid min-w-0 grid-cols-2 gap-3 min-[1024px]:grid-cols-4">
+            <SmartKpi label="預收增加" metric={m.prepaidIncrease} hint="未來要提供服務" />
+            <SmartKpi label="套票銷售" metric={{ valueMinor: m.totals.packageSalesMinor }} />
+            <SmartKpi label="儲值入帳" metric={{ valueMinor: m.totals.storedValueTopUpMinor }} />
             <SmartKpi
-              label="本期抵用（認列）"
+              label="本期抵用"
               metric={{ valueMinor: m.totals.packageRedemptionValueMinor + m.totals.storedValueRedemptionMinor }}
-              hint={`套票 ${formatTwd(m.totals.packageRedemptionValueMinor)} ＋ 儲值 ${formatTwd(m.totals.storedValueRedemptionMinor)}`}
+              hint={basisParts([
+                ["套票", m.totals.packageRedemptionValueMinor],
+                ["儲值", m.totals.storedValueRedemptionMinor],
+              ]) || undefined}
             />
           </section>
-          <SmartCard title="預收負債總額（analytics）" subtitle="餘額為負債；分門市不可靠時標組織層級">
+          <SmartCard title="預收餘額">
             {analytics?.liabilities.availability === "ready" && analytics.liabilities.data ? (
               <ul className="min-w-0 space-y-1.5 break-words text-sm leading-6">
                 <li>儲值餘額：{analytics.liabilities.data.storedValueBalanceMinor == null ? "資料不足" : formatTwd(analytics.liabilities.data.storedValueBalanceMinor)}</li>
                 <li>儲值未歸屬門市：{analytics.liabilities.data.storedValueUnassignedMinor == null ? "資料不足" : formatTwd(analytics.liabilities.data.storedValueUnassignedMinor)}</li>
-                <li>套票剩餘堂數：{analytics.liabilities.data.packageRemainingSessions ?? "資料不足"}</li>
-                <li>套票剩餘價值（推估）：{analytics.liabilities.data.packageRemainingValueMinor == null ? "資料不足" : formatTwd(analytics.liabilities.data.packageRemainingValueMinor)}</li>
+                <li>套票剩餘：{analytics.liabilities.data.packageRemainingSessions ?? "資料不足"} 堂</li>
+                <li>套票價值：{analytics.liabilities.data.packageRemainingValueMinor == null ? "資料不足" : formatTwd(analytics.liabilities.data.packageRemainingValueMinor)}</li>
                 <li>未使用票券：{analytics.liabilities.data.ticketOutstanding ?? "資料不足"} · 點數餘額：{analytics.liabilities.data.pointsBalance ?? "資料不足"}</li>
                 {analytics.liabilities.data.note ? <li style={{ color: SMART.muted }}>{analytics.liabilities.data.note}</li> : null}
               </ul>
             ) : (
-              <SectionUnavailable what="預收負債總額" message={analytics?.liabilities.message} />
+              <SectionUnavailable what="預收餘額" />
             )}
           </SmartCard>
         </>
       ) : null}
 
-      <SmartCard
-        title="年度彙總 / 封存"
-        subtitle={
-          props.allRefunds
-            ? "逐月即時計算；封存快照見下方封存紀錄"
-            : "逐月毛收款/支出即時計算；退款全量未載入，淨實收逐月顯示資料不足（傳入 allRefunds 後完整）"
-        }
-        action={<ExportButtons table={monthlyExportTable(annual, year)} />}
+      <SmartDetails
+        title="年度彙總"
+        subtitle={props.allRefunds ? "逐月數字" : "退款未全量載入，逐月淨實收資料不足"}
       >
-        <div className="smart-no-print mb-3 max-w-[220px]">
-          <Field label="年度">
-            <select value={year} onChange={(e) => setYear(Number(e.target.value))} className={smartInputClass} style={smartInputStyle}>
-              {[currentYear, currentYear - 1, currentYear - 2].map((value) => (
-                <option key={value} value={value}>{value} 年</option>
-              ))}
-            </select>
-          </Field>
+        <div className="flex min-w-0 flex-wrap items-end gap-3">
+          <div className="smart-no-print w-full max-w-[220px]">
+            <Field label="年度">
+              <select value={year} onChange={(e) => setYear(Number(e.target.value))} className={smartInputClass} style={smartInputStyle}>
+                {[currentYear, currentYear - 1, currentYear - 2].map((value) => (
+                  <option key={value} value={value}>{value} 年</option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          <ExportButtons table={monthlyExportTable(annual, year)} />
         </div>
         <SmartTable headers={["月份", "毛收款", "退款", "淨實收", "支出", "現金差額", "已實現", "筆數"]}>
           {annual.map((row) => (
@@ -450,13 +490,13 @@ export function ReportsSmart(props: SmartPageProps) {
                 : null,
             }}
           />
-          {ctx.truncation.expenses || ctx.truncation.refunds ? "（資料截斷，合計可能不完整）" : ""}
+          {ctx.truncation.expenses || ctx.truncation.refunds ? "（資料不完整）" : ""}
         </p>
-      </SmartCard>
+      </SmartDetails>
 
-      <SmartCard title="報表匯出" subtitle="摘要 CSV / Excel / TSV / 列印 PDF">
+      <SmartDetails title="匯出" subtitle="月報摘要">
         <ExportButtons table={summaryTable} />
-      </SmartCard>
+      </SmartDetails>
 
       <SmartSettingsPanel
         ctx={ctx}

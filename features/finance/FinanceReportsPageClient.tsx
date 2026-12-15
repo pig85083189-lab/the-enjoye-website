@@ -160,7 +160,7 @@ export function FinanceReportsPageClient({
       financeRemoteReadPilot={financeRemoteReadPilot}
       expenseRemoteWritePilot={expenseRemoteWritePilot}
       title="月報表"
-      description="預設本月，可切換日/週/自訂；與營運總覽、收入紀錄同一口徑"
+      description="月底看損益與分析"
     >
       {(ctx) => <ReportsSmart ctx={ctx} allRefunds={ctx.allRefunds} />}
     </FinanceWorkspace>
