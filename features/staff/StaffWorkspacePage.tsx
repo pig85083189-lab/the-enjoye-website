@@ -15,7 +15,10 @@ import { Card } from "@/components/ui/Card";
 import { OrgLocationSwitcher } from "@/components/navigation/OrgLocationSwitcher";
 import { StaffOnboardingDialog } from "@/features/staff/StaffOnboardingDialog";
 import { StaffQuickView, type StaffQuickViewTab } from "@/features/staff/StaffQuickView";
-import { listStaffLoginInvitesAction } from "@/lib/staff-auth/actions";
+import {
+  listStaffLoginInvitesAction,
+  updateStaffMembershipProfileAction,
+} from "@/lib/staff-auth/actions";
 import type { StaffInviteRecord } from "@/lib/staff-auth/staff-invite-command";
 import { pendingInviteMembershipIds } from "@/lib/staff-auth/staff-invite-state";
 import { pickLatestStaffInviteForMembership } from "@/lib/staff-auth/staff-invite-visibility";
@@ -430,22 +433,66 @@ export function StaffWorkspacePage({
     }
   }
 
-  function saveSelectedProfile(patch: {
+  // Profile edits write the cloud staff_auth_memberships row first (the row
+  // the LINE binding list reads); the browser overlay is updated only after
+  // the cloud save succeeds, so the two can never silently disagree.
+  async function saveSelectedProfile(patch: {
     displayName: string;
     role: StaffRole;
     locationIds: string[];
-  }) {
-    if (!selectedRow) return;
-    withError(() => {
-      updateMembership(organization.id, selectedRow.membershipId, patch);
+  }): Promise<boolean> {
+    if (!selectedRow) return false;
+    const result = await updateStaffMembershipProfileAction({
+      organizationId: organization.id,
+      membershipId: selectedRow.membershipId,
+      patch,
+    }).catch(() => null);
+    if (!result?.ok) {
+      setError(
+        `雲端儲存失敗，未修改：${result?.message ?? "網路或伺服器錯誤，請再試一次"}`,
+      );
+      return false;
+    }
+    applyRemoteMembershipsToClient([result.membership]);
+    updateMembership(organization.id, result.membership.id, {
+      displayName: result.membership.displayName,
+      role: result.membership.role,
+      locationIds: result.membership.locationIds,
+      isActive: result.membership.isActive,
     });
+    emitOrgChange();
+    setError("");
+    setNotice(
+      `員工資料已儲存至雲端：${result.membership.displayName}（${result.membership.role}）`,
+    );
+    return true;
   }
 
-  function setSelectedActive(isActive: boolean) {
-    if (!selectedRow) return;
-    withError(() => {
-      updateMembership(organization.id, selectedRow.membershipId, { isActive });
+  async function setSelectedActive(isActive: boolean): Promise<boolean> {
+    if (!selectedRow) return false;
+    const result = await updateStaffMembershipProfileAction({
+      organizationId: organization.id,
+      membershipId: selectedRow.membershipId,
+      patch: { isActive },
+    }).catch(() => null);
+    if (!result?.ok) {
+      setError(
+        `雲端儲存失敗，未修改：${result?.message ?? "網路或伺服器錯誤，請再試一次"}`,
+      );
+      return false;
+    }
+    applyRemoteMembershipsToClient([result.membership]);
+    updateMembership(organization.id, result.membership.id, {
+      isActive: result.membership.isActive,
     });
+    emitOrgChange();
+    setError("");
+    setNotice(
+      isActive
+        ? `已重新啟用：${result.membership.displayName}`
+        : `已停用：${result.membership.displayName}`,
+    );
+    return true;
   }
 
   async function applyPattern(pattern: "mon-fri" | "mon-sat") {

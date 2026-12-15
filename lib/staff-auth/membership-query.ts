@@ -105,26 +105,33 @@ function mergeMembershipSources(
       overlay?.organizationId ??
       remote?.organizationId ??
       identity.organizationId,
-    role: overlay?.role ?? remote?.role ?? seed?.role ?? identity.role,
+    // When a cloud row exists it is the authority (same row LINE binding /
+    // manager approval read). A stale browser overlay must not mask the
+    // cloud role/active/locations — that made the employee page show a new
+    // role while LINE still showed the old one. Overlay only fills gaps
+    // for local-only rows with no remote counterpart.
+    role: remote?.role ?? overlay?.role ?? seed?.role ?? identity.role,
     displayName:
       remote?.displayName ??
       overlay?.displayName ??
       seed?.displayName ??
       identity.displayName,
     createdAt:
-      overlay?.createdAt ?? remote?.createdAt ?? seed?.createdAt ?? identity.createdAt,
+      remote?.createdAt ?? overlay?.createdAt ?? seed?.createdAt ?? identity.createdAt,
     locationIds: [
-      ...(overlay?.locationIds ?? remote?.locationIds ?? seed?.locationIds ?? []),
+      ...(remote?.locationIds?.length
+        ? remote.locationIds
+        : overlay?.locationIds ?? remote?.locationIds ?? seed?.locationIds ?? []),
     ],
     authUserId:
-      overlay?.authUserId ||
       remote?.authUserId ||
+      overlay?.authUserId ||
       seed?.authUserId ||
       null,
-    isActive: overlay?.isActive ?? remote?.isActive ?? seed?.isActive ?? true,
-    email: overlay?.email ?? remote?.email ?? seed?.email ?? identity.email ?? null,
-    phone: overlay?.phone ?? remote?.phone ?? seed?.phone ?? identity.phone ?? null,
-    title: overlay?.title ?? remote?.title ?? seed?.title ?? identity.title ?? null,
+    isActive: remote?.isActive ?? overlay?.isActive ?? seed?.isActive ?? true,
+    email: remote?.email ?? overlay?.email ?? seed?.email ?? identity.email ?? null,
+    phone: remote?.phone ?? overlay?.phone ?? seed?.phone ?? identity.phone ?? null,
+    title: remote?.title ?? overlay?.title ?? seed?.title ?? identity.title ?? null,
   };
   assertOperationalStaffId(merged.userId);
   return applyBootstrapAuthUserId(merged);
