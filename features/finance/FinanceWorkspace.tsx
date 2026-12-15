@@ -289,6 +289,11 @@ export function FinanceWorkspace({
         </Card>
       ) : (
         <>
+          {rows.expenseAvailability === "unavailable" && rows.expenseMessage ? (
+            <Card padding="md">
+              <p className="text-sm text-[#B15B5B]">{rows.expenseMessage}</p>
+            </Card>
+          ) : null}
           {rows.refundAvailability === "unavailable" ? (
             <Card padding="md">
               <p className="text-sm text-[#B15B5B]">{rows.refundMessage}</p>
@@ -321,6 +326,7 @@ export function FinanceWorkspace({
         scopedExpenses: scoped.expenses,
         allExpenses: rows.expenses,
         expenseAvailability,
+        expenseMessage: rows.expenseMessage,
         transactions: rows.transactions,
         customers: rows.customers,
         remoteStatus: remote.status,
@@ -351,6 +357,7 @@ export type FinanceWorkspaceContext = {
   scopedExpenses: Expense[];
   allExpenses: Expense[];
   expenseAvailability: ExpenseRemoteAvailability;
+  expenseMessage?: string;
   transactions: ReturnType<typeof financeRemoteRows>["transactions"];
   customers: ReturnType<typeof financeRemoteRows>["customers"];
   remoteStatus: string;

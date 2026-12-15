@@ -28,6 +28,7 @@ export type FinanceRemoteState =
       transactions: Transaction[];
       expenses: Expense[];
       expenseAvailability: ExpenseRemoteAvailability;
+      expenseMessage: string;
       refunds: FinanceRefundEvent[];
       refundAvailability: FinanceRefundAvailability;
       refundMessage: string;
@@ -79,6 +80,7 @@ export function useFinanceRemote(input: {
                 transactions: snapshot.transactions,
                 expenses: snapshot.expenses,
                 expenseAvailability: snapshot.expenseAvailability,
+                expenseMessage: snapshot.expenseMessage,
                 refunds: snapshot.refunds,
                 refundAvailability: snapshot.refundAvailability,
                 refundMessage: snapshot.refundMessage,
@@ -113,6 +115,7 @@ export function financeRemoteRows(state: FinanceRemoteState): {
   transactions: Transaction[];
   expenses: Expense[];
   expenseAvailability: ExpenseRemoteAvailability;
+  expenseMessage: string;
   refunds: FinanceRefundEvent[];
   refundAvailability: FinanceRefundAvailability;
   refundMessage: string;
@@ -124,6 +127,7 @@ export function financeRemoteRows(state: FinanceRemoteState): {
       transactions: state.transactions,
       expenses: state.expenses,
       expenseAvailability: state.expenseAvailability,
+      expenseMessage: state.expenseMessage,
       refunds: state.refunds,
       refundAvailability: state.refundAvailability,
       refundMessage: state.refundMessage,
@@ -135,6 +139,7 @@ export function financeRemoteRows(state: FinanceRemoteState): {
     transactions: [],
     expenses: [],
     expenseAvailability: state.status === "empty" ? "ready" : "unavailable",
+    expenseMessage: "",
     refunds: [],
     refundAvailability: state.status === "empty" ? "ready" : "unavailable",
     refundMessage: "",

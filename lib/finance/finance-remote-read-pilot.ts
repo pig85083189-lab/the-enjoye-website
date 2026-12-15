@@ -5,7 +5,7 @@
  * finance-remote-read-flag.ts so the adapter graph stays out of RSC.
  *
  * Income = canonical public.transactions via commerce_list_transactions.
- * Expense = public.expenses SELECT.
+ * Expense = public.expenses via the server route (Finance project).
  * No localStorage fallback. No Expense WRITE. No Stored Value WRITE.
  * No service role.
  */
@@ -49,6 +49,7 @@ export type FinanceRemoteSnapshot = {
   transactions: Transaction[];
   expenses: Expense[];
   expenseAvailability: ExpenseRemoteAvailability;
+  expenseMessage: string;
   refunds: FinanceRefundEvent[];
   refundAvailability: FinanceRefundAvailability;
   refundMessage: string;
@@ -100,6 +101,79 @@ export async function readExpenseLedger(input: {
       return { expenses: [], availability: "unavailable", truncated: false };
     }
     throw error;
+  }
+}
+
+/**
+ * Expenses live in the Finance Supabase project; the browser client
+ * passed to listRemoteFinanceSnapshot is connected to Booking/auth, so
+ * public.expenses must not be read from the browser. The server route
+ * validates role / organization / location and reads Finance with its
+ * dedicated client. Failures keep their true cause (missing env, wrong
+ * project, 42501) instead of a generic "not enabled" label.
+ */
+export async function readExpenseLedgerViaServer(input: {
+  organizationId: string;
+  locationId: string;
+  fetchFn?: typeof fetch;
+}): Promise<{
+  expenses: Expense[];
+  availability: ExpenseRemoteAvailability;
+  message: string;
+  truncated: boolean;
+}> {
+  const fetchFn = input.fetchFn ?? (typeof fetch !== "undefined" ? fetch : null);
+  if (!fetchFn) {
+    return {
+      expenses: [],
+      availability: "unavailable",
+      message: "支出資料讀取失敗：目前環境無法呼叫支出讀取服務。目前不顯示支出金額（不是 NT$0）。",
+      truncated: false,
+    };
+  }
+  try {
+    const response = await fetchFn("/api/staff/finance/expenses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        action: "list",
+        organizationId: input.organizationId,
+        locationId: input.locationId,
+      }),
+    });
+    const payload = (await response.json().catch(() => null)) as
+      | { expenses?: unknown; truncated?: unknown; error?: unknown; code?: unknown }
+      | null;
+    if (!response.ok) {
+      const message =
+        payload && typeof payload.error === "string" && payload.error
+          ? payload.error
+          : `支出資料讀取失敗（HTTP ${response.status}）。目前不顯示支出金額（不是 NT$0）。`;
+      return { expenses: [], availability: "unavailable", message, truncated: false };
+    }
+    const rows = Array.isArray(payload?.expenses) ? (payload.expenses as Expense[]) : null;
+    if (!rows) {
+      return {
+        expenses: [],
+        availability: "unavailable",
+        message: "支出資料讀取失敗：支出資料格式不正確。目前不顯示支出金額（不是 NT$0）。",
+        truncated: false,
+      };
+    }
+    return {
+      expenses: rows,
+      availability: "ready",
+      message: "",
+      truncated: Boolean(payload?.truncated),
+    };
+  } catch {
+    return {
+      expenses: [],
+      availability: "unavailable",
+      message: "支出資料讀取失敗：無法連線支出讀取服務。目前不顯示支出金額（不是 NT$0）。",
+      truncated: false,
+    };
   }
 }
 
@@ -189,23 +263,17 @@ export async function listRemoteFinanceSnapshot(
   requirePilot(env);
   const identity = await loadAuthenticatedIdentityCatalog(client);
   const organizationDbId = identity.mapper.resolveOrganizationDbId(organizationId);
-  const locationDbId = identity.mapper.resolveLocationDbId(organizationId, locationId);
+  identity.mapper.resolveLocationDbId(organizationId, locationId);
 
-  const expenseStore = new AuthenticatedExpenseReadStore(client);
   const customerStore = new AuthenticatedCustomerReadStore(client);
   const [expenseLedger, refundLedger, dbCustomers] = await Promise.all([
-    readExpenseLedger({
-      store: expenseStore,
-      organizationDbId,
-      locationDbId,
-      organizationAppId: organizationId,
-      locationAppId: locationId,
-    }),
+    readExpenseLedgerViaServer({ organizationId, locationId }),
     readRefundLedger({ organizationId, locationId }),
     customerStore.listCustomers(organizationDbId),
   ]);
   const expenses = expenseLedger.expenses;
   const expenseAvailability = expenseLedger.availability;
+  const expenseMessage = expenseLedger.message;
   const customers: FinanceCustomerHint[] = dbCustomers.map((row) => ({
     id: row.app_id,
     name: row.full_name,
@@ -222,6 +290,7 @@ export async function listRemoteFinanceSnapshot(
       transactions: [],
       expenses,
       expenseAvailability,
+      expenseMessage,
       ...refundFields,
       truncation: {
         expenses: expenseLedger.truncated,
@@ -240,6 +309,7 @@ export async function listRemoteFinanceSnapshot(
     transactions,
     expenses,
     expenseAvailability,
+    expenseMessage,
     ...refundFields,
     truncation: {
       expenses: expenseLedger.truncated,
