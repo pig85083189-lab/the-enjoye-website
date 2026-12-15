@@ -45,7 +45,7 @@ function IncomeBody({ ctx }: { ctx: FinanceWorkspaceContext }) {
             <span className="font-semibold tabular-nums text-text">
               {formatTwd(ctx.totals.netCollectedMinor)}
             </span>
-            （應與營運總覽、月報表一致；已作廢交易不計入收款、退款不重複扣）
+            （應與營運總覽、營運報表一致；已作廢交易不計入收款、退款不重複扣）
           </>
         )}
       </p>

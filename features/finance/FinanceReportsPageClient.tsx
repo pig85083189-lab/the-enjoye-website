@@ -159,8 +159,8 @@ export function FinanceReportsPageClient({
     <FinanceWorkspace
       financeRemoteReadPilot={financeRemoteReadPilot}
       expenseRemoteWritePilot={expenseRemoteWritePilot}
-      title="月報表"
-      description="月底看損益與分析"
+      title="營運報表"
+      description="損益、成本、課程商品、會員、活動與決策追蹤"
     >
       {(ctx) => <ReportsSmart ctx={ctx} allRefunds={ctx.allRefunds} />}
     </FinanceWorkspace>
