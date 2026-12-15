@@ -127,16 +127,50 @@ export async function readRefundLedger(input: {
       truncated: false,
     };
   }
+  // Public project ref of the Supabase project this browser client is
+  // actually connected to (hostname only, never a key). PGRST202 after the
+  // Finance SQL + schema reload means the function is missing from THIS
+  // project's API cache, so the screen must name the project to compare
+  // against the SQL Editor project (Finance bfzquejrtgqzzarhkiya).
+  const connectedRef = (() => {
+    const url = (input.client as { supabaseUrl?: unknown }).supabaseUrl;
+    if (typeof url !== "string") return "";
+    const match = url.match(/^https:\/\/([a-z0-9]+)\.supabase\.co/i);
+    return match ? match[1] : "";
+  })();
   try {
     const refunds: FinanceRefundEvent[] = [];
     let truncated = false;
     for (let offset = 0; offset < FINANCE_REFUND_LOAD_LIMIT; offset += FINANCE_REFUND_PAGE_SIZE) {
-      const result = await input.client.rpc("finance_refund_events", {
+      let result = await input.client.rpc("finance_refund_events", {
         p_organization_id: input.organizationDbId,
         p_location_id: input.locationDbId,
         p_limit: FINANCE_REFUND_PAGE_SIZE,
         p_offset: offset,
       });
+      if (
+        result.error &&
+        (result.error as { code?: string }).code === "PGRST202" &&
+        offset === 0
+      ) {
+        // Older two-argument overload (p_limit/p_offset have defaults in
+        // the current SQL): retry without paging args before giving up.
+        const fallback = await input.client.rpc("finance_refund_events", {
+          p_organization_id: input.organizationDbId,
+          p_location_id: input.locationDbId,
+        });
+        if (!fallback.error) {
+          const page = parseFinanceRefundEvents(fallback.data);
+          refunds.push(...page.events);
+          return {
+            refunds,
+            availability: "ready",
+            message: "",
+            truncated: page.total > page.events.length,
+          };
+        }
+        result = fallback;
+      }
       if (result.error) {
         // Keep code/details/hint: PostgREST puts the exact signature or
         // missing-object reason there, and the screen must show the real
@@ -160,10 +194,14 @@ export async function readRefundLedger(input: {
     }
     return { refunds, availability: "ready", message: "", truncated };
   } catch (error) {
+    const classified = classifyFinanceRefundError(error);
     return {
       refunds: [],
       availability: "unavailable",
-      message: classifyFinanceRefundError(error).message,
+      message:
+        classified.kind === "schema-cache" && connectedRef
+          ? `${classified.message} 程式目前連線的 Supabase 專案是 ${connectedRef}，退款 SQL 必須跑在同一個專案（Finance 是 bfzquejrtgqzzarhkiya）；若兩邊不同，代表 SQL 跑錯專案或程式連錯專案。`
+          : classified.message,
       truncated: false,
     };
   }
