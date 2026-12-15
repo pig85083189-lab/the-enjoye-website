@@ -389,15 +389,18 @@ export function SmartButton({
   onClick,
   disabled,
   variant = "soft",
+  type = "button",
 }: {
   children: ReactNode;
   onClick?: () => void;
   disabled?: boolean;
   variant?: "primary" | "soft" | "outline";
+  /** Form submit buttons must pass "submit"; default stays "button". */
+  type?: "button" | "submit";
 }) {
   return (
     <button
-      type="button"
+      type={type}
       disabled={disabled}
       onClick={onClick}
       className="smart-no-print min-h-11 shrink-0 rounded-full border px-4 text-sm font-medium disabled:opacity-50"

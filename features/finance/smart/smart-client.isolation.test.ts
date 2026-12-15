@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { derivePackageRemainingValueMinor } from "@/lib/finance/smart-metrics";
-import { normalizeAnalyticsPayload } from "./smart-client";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { normalizeAnalyticsPayload, postSmartSettingsAction } from "./smart-client";
 
 /**
  * 預收餘額卡：套票價值。
@@ -115,5 +117,80 @@ describe("normalizeAnalyticsPayload liabilities", () => {
     );
     expect(payload.liabilities.availability).toBe("unavailable");
     expect(payload.liabilities.data).toBeUndefined();
+  });
+});
+
+describe("finance settings save (刷卡手續費 2.5)", () => {
+  it("sends payload under data so settings json cannot shadow cardFeeBps", async () => {
+    let sent: Record<string, unknown> | null = null;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+      sent = JSON.parse(init?.body ?? "{}") as Record<string, unknown>;
+      return {
+        status: 200,
+        json: async () => ({ availability: "ready", action: "saveSettings", settings: { cardFeeBps: 250 } }),
+      };
+    }) as never;
+    try {
+      const result = await postSmartSettingsAction({
+        organizationId: "org-the-enjoye",
+        locationId: "loc-main",
+        action: "saveSettings",
+        data: {
+          scope: "location",
+          currency: "TWD",
+          timezone: "Asia/Taipei",
+          settings: { keep: true },
+          cardFeeBps: 250,
+          targetBasis: "NET_RECEIPTS",
+          monthCloseLockDay: null,
+          recurringAutoPost: false,
+          rowVersion: null,
+        },
+        idempotencyKey: "saveSettings-test-1",
+      });
+      expect(result.ok).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(sent).toMatchObject({
+      action: "saveSettings",
+      data: { cardFeeBps: 250, settings: { keep: true }, idempotencyKey: "saveSettings-test-1" },
+    });
+    expect(sent).not.toHaveProperty("cardFeeBps");
+  });
+
+  it("surfaces server error code instead of swallowing the failure", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => ({
+      status: 409,
+      json: async () => ({
+        error: "財務設定處理失敗：財務設定已存在，修改需帶 rowVersion（請重新讀取）。未寫入任何資料",
+        code: "FINANCE_SETTINGS_ROW_VERSION_CONFLICT",
+      }),
+    })) as never;
+    try {
+      const result = await postSmartSettingsAction({
+        organizationId: "org-the-enjoye",
+        locationId: "loc-main",
+        action: "saveSettings",
+        data: { cardFeeBps: 250 },
+      });
+      expect(result.ok).toBe(false);
+      expect(result.message).toContain("FINANCE_SETTINGS_ROW_VERSION_CONFLICT");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("settings form save buttons are submit buttons (regression: type=button never submitted)", () => {
+    const panel = readFileSync(path.join(process.cwd(), "features/finance/smart/settings-panel.tsx"), "utf8");
+    const shared = readFileSync(path.join(process.cwd(), "features/finance/smart/shared.tsx"), "utf8");
+    expect(shared).toContain('type?: "button" | "submit"');
+    expect(panel).toContain('<SmartButton type="submit" variant="primary" disabled={disabled}>');
+    // Feedback renders inside the form, next to the button that was clicked.
+    expect(panel).toContain("messageAction === action");
+    // Existing location settings must send rowVersion or the server 409s.
+    expect(panel).toContain('current?.source === "location"');
   });
 });

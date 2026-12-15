@@ -79,7 +79,12 @@ export function SmartSettingsPanel({
   closeSnapshot?: (periodMonth: string) => Record<string, unknown> | null;
 }) {
   const [message, setMessage] = useState<string | null>(null);
+  const [messageAction, setMessageAction] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const showMessage = (action: string | null, text: string | null) => {
+    setMessageAction(action);
+    setMessage(text);
+  };
   const ready = settings?.availability === "ready";
   const disabled = !ready || !canWrite || busy;
   const month = currentMonth();
@@ -89,7 +94,7 @@ export function SmartSettingsPanel({
     data: Record<string, unknown>,
   ) => {
     setBusy(true);
-    setMessage(null);
+    showMessage(action, null);
     const result = await postSmartSettingsAction({
       organizationId: ctx.organizationId,
       locationId: ctx.locationId,
@@ -98,7 +103,7 @@ export function SmartSettingsPanel({
       idempotencyKey: newIdempotencyKey(action),
     });
     setBusy(false);
-    setMessage(result.message);
+    showMessage(action, result.ok ? "已儲存" : result.message);
     if (result.ok) {
       if (result.payload && result.payload.availability === "ready") onPayload(result.payload);
       else onReload();
@@ -109,7 +114,7 @@ export function SmartSettingsPanel({
   const form = (
     title: string,
     subtitle: string,
-    onSubmit: (data: FormData) => Record<string, unknown> | null,
+    onSubmit: (data: FormData) => Record<string, unknown> | { error: string } | null,
     action: Exclude<SmartSettingsAction, "list">,
     children: ReactNode,
     submitLabel = "儲存",
@@ -120,15 +125,19 @@ export function SmartSettingsPanel({
         onSubmit={(event: FormEvent<HTMLFormElement>) => {
           event.preventDefault();
           const data = onSubmit(new FormData(event.currentTarget));
-          if (data) void submit(action, data);
-          else setMessage("請填寫必填欄位，金額需為整數。");
+          if (data && typeof data.error === "string") showMessage(action, data.error);
+          else if (data) void submit(action, data);
+          else showMessage(action, "請填寫必填欄位，金額需為整數。");
         }}
       >
         {children}
-        <div className="flex min-w-0 items-end">
-          <SmartButton variant="primary" disabled={disabled}>
-            {submitLabel}
+        <div className="flex min-w-0 flex-col items-start gap-2">
+          <SmartButton type="submit" variant="primary" disabled={disabled}>
+            {busy && messageAction === action ? "儲存中…" : submitLabel}
           </SmartButton>
+          {message && messageAction === action ? (
+            <SmartBanner level="info">{message}</SmartBanner>
+          ) : null}
         </div>
       </form>
     </SmartDetails>
@@ -144,7 +153,7 @@ export function SmartSettingsPanel({
           只能查看；修改限店主／店長。
         </SmartBanner>
       ) : null}
-      {message ? <SmartBanner level="info">{message}</SmartBanner> : null}
+      {message && !messageAction ? <SmartBanner level="info">{message}</SmartBanner> : null}
 
       {sections.includes("settings")
         ? form(
@@ -152,11 +161,27 @@ export function SmartSettingsPanel({
             "刷卡手續費與目標算法",
             (data) => {
               const feePercent = text(data, "cardFeePercent");
+              const fee = feePercent ? Number(feePercent) : null;
+              if (fee !== null && (!Number.isFinite(fee) || fee < 0 || fee > 100)) {
+                return { error: "刷卡手續費率請填 0–100 的數字（例：2.5），未儲存。" };
+              }
+              const lockDayText = text(data, "monthCloseLockDay");
+              const lockDay = lockDayText ? Number(lockDayText) : null;
+              if (lockDay !== null && (!Number.isInteger(lockDay) || lockDay < 1 || lockDay > 28)) {
+                return { error: "提醒封存日請填 1–28 的整數或留空，未儲存。" };
+              }
+              const current = settings?.settings;
               return {
-                cardFeeBps: feePercent ? Math.round(Number(feePercent) * 100) : null,
+                scope: "location",
+                currency: current?.currency ?? "TWD",
+                timezone: current?.timezone ?? "Asia/Taipei",
+                settings: current?.settings ?? {},
+                cardFeeBps: fee === null ? null : Math.round(fee * 100),
                 targetBasis: text(data, "targetBasis") || "NET_RECEIPTS",
-                monthCloseLockDay: num(text(data, "monthCloseLockDay")),
+                monthCloseLockDay: lockDay,
                 recurringAutoPost: data.get("recurringAutoPost") === "on",
+                rowVersion:
+                  current?.source === "location" ? (current.rowVersion ?? null) : null,
               };
             },
             "saveSettings",
@@ -369,6 +394,9 @@ export function SmartSettingsPanel({
           )
         : null}
 
+      {message && messageAction === "saveCost" ? (
+        <SmartBanner level="info">{message}</SmartBanner>
+      ) : null}
       {sections.includes("cost") ? (
         <CostSettingsSection
           organizationId={ctx.organizationId}
@@ -376,7 +404,7 @@ export function SmartSettingsPanel({
           settings={settings}
           disabled={disabled}
           onSubmitCost={(data) => void submit("saveCost", data)}
-          onInvalid={setMessage}
+          onInvalid={(text) => showMessage("saveCost", text)}
         />
       ) : null}
 
@@ -432,9 +460,7 @@ export function SmartSettingsPanel({
                 const periodMonth = `${String(data.get("periodMonth") ?? "")}-01`;
                 const snapshot = closeSnapshot?.(periodMonth) ?? null;
                 if (!snapshot) {
-                  setMessage(
-                    "此月資料不完整，暫時不能封存。",
-                  );
+                  showMessage("closeMonth", "此月資料不完整，暫時不能封存。");
                   return;
                 }
                 void submit("closeMonth", { periodMonth, ...snapshot });
@@ -443,9 +469,12 @@ export function SmartSettingsPanel({
               <Field label="封存月份">
                 <input type="month" name="periodMonth" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
-              <SmartButton variant="primary" disabled={disabled}>
+              <SmartButton type="submit" variant="primary" disabled={disabled}>
                 封存此月
               </SmartButton>
+              {message && messageAction === "closeMonth" ? (
+                <SmartBanner level="info">{message}</SmartBanner>
+              ) : null}
             </form>
             <form
               className="min-w-0 space-y-3"
@@ -454,7 +483,7 @@ export function SmartSettingsPanel({
                 const data = new FormData(event.currentTarget);
                 const reason = String(data.get("reason") ?? "").trim();
                 if (!reason) {
-                  setMessage("重開封存必須填原因。");
+                  showMessage("reopenMonth", "重開封存必須填原因。");
                   return;
                 }
                 void submit("reopenMonth", {
@@ -469,7 +498,10 @@ export function SmartSettingsPanel({
               <Field label="重開原因（必填）">
                 <input name="reason" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
-              <SmartButton disabled={disabled}>重開封存</SmartButton>
+              <SmartButton type="submit" disabled={disabled}>重開封存</SmartButton>
+              {message && messageAction === "reopenMonth" ? (
+                <SmartBanner level="info">{message}</SmartBanner>
+              ) : null}
             </form>
           </div>
           <div className="mt-4 min-w-0">

@@ -204,7 +204,8 @@ export type SmartFinanceSettings = {
   recurringAutoPost: boolean;
   currency?: string;
   timezone?: string;
-  rowVersion?: number;
+  settings?: Record<string, unknown>;
+  rowVersion?: number | null;
   source?: "location" | "organization" | "default";
 };
 
