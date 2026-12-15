@@ -1,57 +1,79 @@
-import { describe, expect, it } from "vitest";
-import { buildFinanceRefundEvents } from "./refund-events-server";
+import { describe, expect, it, vi } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  parseFinanceRefundRpcEvent,
+  readFinanceRefundEvents,
+} from "./refund-events-server";
 
-const tx = (id: string, status: string, voided_at: string | null = null) => ({
+const event = (id: string, patch: Record<string, unknown> = {}) => ({
   id,
-  transaction_number: `TX-${id}`,
-  completed_at: "2026-12-01T02:00:00.000Z",
-  status,
-  voided_at,
-});
-const pay = (transaction_id: string, method: string, amount_minor: number) => ({
-  transaction_id,
-  method,
-  amount_minor,
+  source: "oil",
+  refundedAt: "2026-12-02T02:00:00.000Z",
+  originalTransactionId: "t1",
+  originalTransactionNumber: "TX-t1",
+  originalCompletedAt: "2026-12-01T02:00:00.000Z",
+  originalStatus: "COMPLETED",
+  amountMinor: 400,
+  deductedMinor: 300,
+  storedValueReturnedMinor: 100,
+  ...patch,
 });
 
-describe("finance refund server read model", () => {
-  it("caps cumulative partial oil refunds at external tenders", () => {
-    const events = buildFinanceRefundEvents({
-      oil: [
-        { id: "r2", original_receipt_id: "t1", amount: 400, completed_at: "2026-12-03T02:00:00.000Z" },
-        { id: "r1", original_receipt_id: "t1", amount: 300, completed_at: "2026-12-02T02:00:00.000Z" },
-      ],
-      course: [], packageRefunds: [], topUp: [], voided: [],
-      transactions: [tx("t1", "COMPLETED")],
-      payments: [pay("t1", "CASH", 500), pay("t1", "STORED_VALUE", 200)],
+function dbWithRpc(rpc: ReturnType<typeof vi.fn>): SupabaseClient {
+  return { rpc } as unknown as SupabaseClient;
+}
+
+describe("finance refund server RPC read", () => {
+  it("calls finance_refund_events with the validated uuids and pages by 1000", async () => {
+    const page = Array.from({ length: 1000 }, (_, i) => event(`oil:r${i}`));
+    const rpc = vi
+      .fn()
+      .mockResolvedValueOnce({ data: { events: page, total: 1001 }, error: null })
+      .mockResolvedValueOnce({
+        data: { events: [event("oil:last")], total: 1001 },
+        error: null,
+      });
+    const result = await readFinanceRefundEvents(dbWithRpc(rpc), "org-uuid", "loc-uuid");
+    expect(rpc).toHaveBeenNthCalledWith(1, "finance_refund_events", {
+      p_organization_id: "org-uuid",
+      p_location_id: "loc-uuid",
+      p_limit: 1000,
+      p_offset: 0,
     });
-    const byId = new Map(events.map((e) => [e.id, e]));
-    expect(byId.get("oil:r1")?.deductedMinor).toBe(300);
-    expect(byId.get("oil:r2")?.deductedMinor).toBe(200);
-    expect(byId.get("oil:r2")?.storedValueReturnedMinor).toBe(200);
+    expect(rpc).toHaveBeenNthCalledWith(2, "finance_refund_events", {
+      p_organization_id: "org-uuid",
+      p_location_id: "loc-uuid",
+      p_limit: 1000,
+      p_offset: 1000,
+    });
+    expect(result.events).toHaveLength(1001);
+    expect(result.total).toBe(1001);
+    expect(result.truncated).toBe(false);
   });
 
-  it("never deducts a VOIDED original twice and excludes dedicated voids", () => {
-    const events = buildFinanceRefundEvents({
-      oil: [],
-      course: [{ transaction_id: "t1", created_at: "2026-12-02T02:00:00.000Z" }],
-      packageRefunds: [], topUp: [],
-      voided: [tx("t1", "VOIDED", "2026-12-02T03:00:00.000Z"), tx("t2", "VOIDED", "2026-12-04T03:00:00.000Z")],
-      transactions: [tx("t1", "VOIDED", "2026-12-02T03:00:00.000Z"), tx("t2", "VOIDED", "2026-12-04T03:00:00.000Z")],
-      payments: [pay("t1", "CARD", 500), pay("t2", "CASH", 735), pay("t2", "STORED_VALUE", 100)],
+  it("propagates the real RPC error code (42501) instead of masking it", async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: null,
+      error: { code: "42501", message: "finance refund history forbidden" },
     });
-    expect(events.map((e) => e.id).sort()).toEqual(["course:t1", "void:t2"]);
-    expect(events.every((e) => e.deductedMinor === 0)).toBe(true);
-    expect(events.find((e) => e.id === "void:t2")?.storedValueReturnedMinor).toBe(100);
+    await expect(
+      readFinanceRefundEvents(dbWithRpc(rpc), "org-uuid", "loc-uuid"),
+    ).rejects.toMatchObject({ code: "42501" });
   });
 
-  it("skips refund rows whose transaction is outside the scoped location", () => {
-    const events = buildFinanceRefundEvents({
-      oil: [{ id: "r1", original_receipt_id: "elsewhere", amount: 500, completed_at: "2026-12-02T02:00:00.000Z" }],
-      course: [], packageRefunds: [], topUp: [], voided: [],
-      transactions: [],
-      payments: [],
-    });
-    expect(events).toEqual([]);
+  it("never deducts a VOIDED original twice and caps deduction at amount", () => {
+    expect(
+      parseFinanceRefundRpcEvent(
+        event("course:t1", { source: "course", originalStatus: "VOIDED", deductedMinor: 400 }),
+      ).deductedMinor,
+    ).toBe(0);
+    expect(
+      parseFinanceRefundRpcEvent(event("oil:r1", { deductedMinor: 999 })).deductedMinor,
+    ).toBe(400);
+  });
+
+  it("fails closed on malformed RPC rows", () => {
+    expect(() => parseFinanceRefundRpcEvent(event("x", { source: "nope" }))).toThrow();
+    expect(() => parseFinanceRefundRpcEvent(null)).toThrow();
   });
 });
