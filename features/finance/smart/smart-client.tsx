@@ -17,6 +17,7 @@ import {
   type CostCatalogPayload,
 } from "@/lib/finance/cost-catalog";
 import {
+  derivePackageRemainingValueMinor,
   unavailableAnalytics,
   unavailableSettings,
   type SmartAnalyticsPayload,
@@ -153,18 +154,29 @@ export function normalizeAnalyticsPayload(
   }
   const liabilities = sectionOf(json.liabilities, (body) => {
     if (body.storedValueBalanceMinor !== undefined || body.packageRemainingSessions !== undefined) {
-      return body as SmartAnalyticsPayload["liabilities"]["data"];
+      const sessions = numOrNull(body.packageRemainingSessions);
+      return {
+        ...(body as SmartAnalyticsPayload["liabilities"]["data"]),
+        packageRemainingSessions: sessions,
+        // Known 0 sessions => NT$0; unknown/positive without a proven
+        // per-session price stays 資料不足 (null).
+        packageRemainingValueMinor: derivePackageRemainingValueMinor(
+          sessions,
+          numOrNull(body.packageRemainingValueMinor),
+        ),
+      };
     }
     const stored = raw(body.storedValue);
     const packages = raw(body.packages);
+    const closingSessions = numOrNull(packages.closingSessions);
     return {
       storedValueBalanceMinor: numOrNull(stored.closingBalanceMinor),
       storedValueUnassignedMinor: numOrNull(stored.unassignedPeriodDeltaMinor),
-      packageRemainingSessions: numOrNull(packages.closingSessions),
-      packageRemainingValueMinor: null,
+      packageRemainingSessions: closingSessions,
+      packageRemainingValueMinor: derivePackageRemainingValueMinor(closingSessions, null),
       ticketOutstanding: null,
       pointsBalance: null,
-      note: "套票剩餘價值與點數欄位未驗證，只顯示堂數；儲值為組織層級餘額",
+      note: "套票有剩餘時價值未驗證（剩餘 0 堂為 NT$0），點數欄位未驗證；儲值為組織層級餘額",
     };
   });
   const activities = sectionOf(json.activities, (body) => {

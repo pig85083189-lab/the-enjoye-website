@@ -112,6 +112,23 @@ export type SmartLiabilitiesAnalytics = {
   note?: string;
 };
 
+/**
+ * Package remaining value: per-session price is unproven, so a positive
+ * remaining count has no known value (`null` => 資料不足). But a remaining
+ * count the source successfully read as exactly 0 is worth exactly NT$0 —
+ * that is known, not missing. Unknown sessions (null/undefined/non-finite)
+ * keep the server value if any, otherwise stay 資料不足; never fake a 0.
+ */
+export function derivePackageRemainingValueMinor(
+  packageRemainingSessions: number | null | undefined,
+  serverValueMinor: number | null | undefined,
+): number | null {
+  if (packageRemainingSessions === 0) return 0;
+  return typeof serverValueMinor === "number" && Number.isFinite(serverValueMinor)
+    ? serverValueMinor
+    : null;
+}
+
 export type SmartActivitiesAnalytics = {
   qualificationsIssued?: number;
   qualificationsDrawn?: number;
