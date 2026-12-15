@@ -50,6 +50,11 @@ import {
   loadStaffInviteTargetByMembershipId,
 } from "@/lib/staff-auth/staff-invite-load";
 import { createClient } from "@/lib/supabase/server";
+import { SEED_LOCATIONS } from "@/data/seed-organizations";
+import {
+  buildStaffProfileUpdate,
+  type StaffProfilePatch,
+} from "@/lib/staff-auth/staff-profile-update";
 
 export async function getStaffInviteCapabilityAction() {
   return getStaffInviteCapability({
@@ -94,6 +99,68 @@ export async function persistStaffMembershipAction(
     return {
       ok: false,
       message: error instanceof Error ? error.message : "無法寫入員工登入對應",
+    };
+  }
+}
+
+export type UpdateStaffMembershipProfileResult =
+  | { ok: true; membership: StaffMembership }
+  | { ok: false; message: string };
+
+/**
+ * Employee-management profile edit (name / role / locations / active).
+ * Writes the cloud staff_auth_memberships row (Booking project) — the same
+ * row the LINE binding list and manager-approval checks read — instead of
+ * only the browser overlay, which left LINE showing the old role.
+ * Permission is unchanged: canMembershipManageStaff (OWNER) only, and the
+ * target must already exist in the actor's organization roster.
+ */
+export async function updateStaffMembershipProfileAction(input: {
+  organizationId: string;
+  membershipId: string;
+  patch: StaffProfilePatch;
+}): Promise<UpdateStaffMembershipProfileResult> {
+  if (!input.organizationId || !input.membershipId) {
+    return { ok: false, message: "找不到員工資料，未儲存" };
+  }
+  const resolved = await getAuthenticatedStaffMembership({
+    organizationId: input.organizationId,
+  });
+  if (resolved.status === "unauthenticated") {
+    return { ok: false, message: "請先登入後再儲存員工" };
+  }
+  if (resolved.status !== "ok" || !canMembershipManageStaff(resolved.membership)) {
+    return { ok: false, message: "沒有權限管理員工（需店主 OWNER）" };
+  }
+  if (!tryGetSupabaseServiceRoleKey()) {
+    return { ok: false, message: "登入對應尚未設定，請聯絡系統管理員。" };
+  }
+  const target = await loadTargetMembership(
+    input.organizationId,
+    input.membershipId,
+  );
+  if (!target) {
+    return {
+      ok: false,
+      message: "找不到這位員工的雲端資料，未儲存（請重新整理後再試）",
+    };
+  }
+  const built = buildStaffProfileUpdate({
+    target,
+    patch: input.patch ?? {},
+    actorMembershipId: resolved.membership.id,
+    allowedLocationIds: SEED_LOCATIONS.filter(
+      (location) => location.organizationId === input.organizationId,
+    ).map((location) => location.id),
+  });
+  if (!built.ok) return { ok: false, message: built.message };
+  try {
+    const saved = await persistServerStaffMembership(built.membership);
+    return { ok: true, membership: saved };
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : "無法寫入員工資料",
     };
   }
 }

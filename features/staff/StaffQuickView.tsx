@@ -92,8 +92,8 @@ interface StaffQuickViewProps {
     displayName: string;
     role: StaffRole;
     locationIds: string[];
-  }) => void;
-  onSetActive?: (isActive: boolean) => void;
+  }) => Promise<boolean>;
+  onSetActive?: (isActive: boolean) => Promise<boolean>;
   invitePilotEnabled?: boolean;
   inviteSendOpen?: boolean;
   actorRole?: StaffRole | null;
@@ -172,6 +172,7 @@ export function StaffQuickView({
   const [editName, setEditName] = useState(row.displayName);
   const [editRole, setEditRole] = useState<StaffRole>(row.role);
   const [editLocationIds, setEditLocationIds] = useState(row.locationIds);
+  const [profileSaving, setProfileSaving] = useState(false);
 
   return (
     <>
@@ -567,17 +568,28 @@ export function StaffQuickView({
                         </fieldset>
                         <Button
                           className="h-10 min-h-10 w-full rounded-full"
+                          disabled={profileSaving}
                           onClick={() => {
-                            onSaveProfile({
+                            if (profileSaving) return;
+                            setProfileSaving(true);
+                            void onSaveProfile({
                               displayName: editName,
                               role: editRole,
                               locationIds: editLocationIds,
-                            });
-                            setEditing(false);
+                            })
+                              .then((saved) => {
+                                if (saved) setEditing(false);
+                              })
+                              .finally(() => setProfileSaving(false));
                           }}
                         >
-                          儲存員工資料
+                          {profileSaving ? "儲存至雲端中…" : "儲存員工資料"}
                         </Button>
+                        {error ? (
+                          <p className="text-[12px] text-[#B07A4A]" role="alert">
+                            {error}
+                          </p>
+                        ) : null}
                       </div>
                     ) : (
                       <p className="text-[12px] text-secondary-text">
@@ -588,15 +600,30 @@ export function StaffQuickView({
                       <Button
                         variant="outline"
                         className="h-10 min-h-10 w-full rounded-full"
-                        disabled={isCurrentUser && row.isActive}
-                        onClick={() => onSetActive(!row.isActive)}
+                        disabled={(isCurrentUser && row.isActive) || profileSaving}
+                        onClick={() => {
+                          if (profileSaving) return;
+                          setProfileSaving(true);
+                          void onSetActive(!row.isActive).finally(() =>
+                            setProfileSaving(false),
+                          );
+                        }}
                       >
-                        {row.isActive ? "停用員工" : "重新啟用"}
+                        {profileSaving
+                          ? "儲存至雲端中…"
+                          : row.isActive
+                            ? "停用員工"
+                            : "重新啟用"}
                       </Button>
                     ) : null}
                     {isCurrentUser && row.isActive ? (
                       <p className="text-[11px] text-secondary-text">
                         無法停用目前登入使用中的員工資料
+                      </p>
+                    ) : null}
+                    {!editing && error ? (
+                      <p className="text-[12px] text-[#B07A4A]" role="alert">
+                        {error}
                       </p>
                     ) : null}
                   </section>
