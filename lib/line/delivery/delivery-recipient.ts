@@ -1,7 +1,7 @@
 /**
  * Send-time recipient re-check. Job status `scheduled` is never sufficient.
  * Mirrors public.line_automation_send_recipient_allowed:
- * verified + active + confirmed_at + captured_at + webhook_code + secret.
+ * verified + active + confirmed_at + captured_at + (webhook_code | line_login) + secret.
  */
 export type LineDeliveryRecipientSnapshot = {
   organizationId: string;
@@ -61,7 +61,7 @@ export function evaluateLineDeliveryRecipient(input: {
     snapshot.status === "active" &&
     Boolean(snapshot.confirmedAt) &&
     Boolean(snapshot.capturedAt) &&
-    snapshot.bindMethod === "webhook_code" &&
+    (snapshot.bindMethod === "webhook_code" || snapshot.bindMethod === "line_login") &&
     snapshot.hasSecret === true;
   if (!trusted) {
     return {

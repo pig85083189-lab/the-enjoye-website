@@ -113,6 +113,7 @@ export const LINE_CUSTOMER_BIND_HINT =
 export const LINE_CUSTOMER_BIND_EMPTY = "目前沒有可綁定的顧客。";
 export const LINE_CUSTOMER_BIND_UNBOUND = "尚未綁定";
 export const LINE_CUSTOMER_BIND_ACTIVE = "已現場確認";
+export const LINE_CUSTOMER_BIND_ACTIVE_LINE_LOGIN = "已自動綁定（LINE 登入）";
 export const LINE_CUSTOMER_BIND_PENDING = "LINE 已捕捉，待現場確認";
 export const LINE_CUSTOMER_BIND_REBIND = "新 LINE 已捕捉，待確認切換";
 export const LINE_CUSTOMER_BIND_RELEASED = "已解除";

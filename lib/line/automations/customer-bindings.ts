@@ -22,7 +22,7 @@ export type LineCustomerBindingPublic = {
   status: "pending" | "active" | "unbound";
   boundAt: string | null;
   confirmedAt: string | null;
-  bindMethod: "webhook_code";
+  bindMethod: "webhook_code" | "line_login";
   rebind: LineCustomerRebindPublic | null;
 };
 
@@ -124,7 +124,10 @@ export function mapLineCustomerBindingRows(
               typeof (bindingRaw as { confirmed_at?: unknown }).confirmed_at === "string"
                 ? (bindingRaw as { confirmed_at: string }).confirmed_at
                 : null,
-            bindMethod: "webhook_code" as const,
+            bindMethod:
+              (bindingRaw as { bind_method?: unknown }).bind_method === "line_login"
+                ? ("line_login" as const)
+                : ("webhook_code" as const),
             rebind: mapLineCustomerRebind((bindingRaw as { rebind?: unknown }).rebind),
           }
         : null;

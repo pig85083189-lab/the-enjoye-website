@@ -17,6 +17,7 @@ import {
 } from "@/lib/line/automations/customer-bindings";
 import {
   LINE_CUSTOMER_BIND_ACTIVE,
+  LINE_CUSTOMER_BIND_ACTIVE_LINE_LOGIN,
   LINE_CUSTOMER_BIND_CANCEL_REBIND,
   LINE_CUSTOMER_BIND_CONFIRM,
   LINE_CUSTOMER_BIND_EMPTY,
@@ -35,7 +36,11 @@ import { shouldApplyLineAutomationClientResult } from "@/lib/line/automations/ru
 
 function bindingStatusLabel(row: LineCustomerBindingRow): string {
   if (hasPendingCustomerRebind(row.binding)) return LINE_CUSTOMER_BIND_REBIND;
-  if (isTrustedCustomerBinding(row.binding)) return LINE_CUSTOMER_BIND_ACTIVE;
+  if (isTrustedCustomerBinding(row.binding)) {
+    return row.binding?.bindMethod === "line_login"
+      ? LINE_CUSTOMER_BIND_ACTIVE_LINE_LOGIN
+      : LINE_CUSTOMER_BIND_ACTIVE;
+  }
   if (row.binding?.status === "unbound") return LINE_CUSTOMER_BIND_RELEASED;
   if (row.binding?.status === "pending") return LINE_CUSTOMER_BIND_PENDING;
   return LINE_CUSTOMER_BIND_UNBOUND;
