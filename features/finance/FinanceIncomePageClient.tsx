@@ -218,7 +218,7 @@ export function FinanceIncomePageClient({
       financeRemoteReadPilot={financeRemoteReadPilot}
       expenseRemoteWritePilot={expenseRemoteWritePilot}
       title="收入紀錄"
-      description="已完成交易、一般儲值入帳與儲值票購買的收款紀錄，退款在下方另外列出"
+      description="查每一筆收款與退款"
     >
       {(ctx) => <IncomeSmart ctx={ctx} allRefunds={ctx.allRefunds} />}
     </FinanceWorkspace>

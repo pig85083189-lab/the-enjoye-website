@@ -1,11 +1,9 @@
 "use client";
 
 /**
- * Settings management forms (targets/budgets/recurring/costs/categories/
- * finance settings/month close). Writes go through
- * POST /api/staff/finance/settings (OWNER/MANAGER server-side).
- * When finance_* tables are missing the panel shows 需先跑 SQL and
- * disables every form — no fake saves.
+ * Advanced finance settings. Every section is collapsed by default;
+ * daily use does not need these forms. When settings are unavailable
+ * the forms stay disabled — no fake saves.
  */
 import { useState, type FormEvent, type ReactNode } from "react";
 import { formatTwd } from "@/lib/commerce/money";
@@ -26,7 +24,7 @@ import {
   SettingsUnavailableBanner,
   SmartBanner,
   SmartButton,
-  SmartCard,
+  SmartDetails,
   SmartTable,
   smartInputClass,
   smartInputStyle,
@@ -76,11 +74,7 @@ export function SmartSettingsPanel({
   sections: SmartSettingsSection[];
   onPayload: (payload: SmartSettingsPayload) => void;
   onReload: () => void;
-  /**
-   * Server closeMonth requires caller-computed snapshot metrics with
-   * sourceCounts.truncated === false. Return null when the month cannot
-   * be honestly snapshotted (refund unknown / truncated / not loaded).
-   */
+  /** Return null when the month's numbers are incomplete and must not close. */
   closeSnapshot?: (periodMonth: string) => Record<string, unknown> | null;
 }) {
   const [message, setMessage] = useState<string | null>(null);
@@ -119,7 +113,7 @@ export function SmartSettingsPanel({
     children: ReactNode,
     submitLabel = "儲存",
   ) => (
-    <SmartCard title={title} subtitle={subtitle}>
+    <SmartDetails title={title} subtitle={subtitle} defaultOpen={false}>
       <form
         className="grid min-w-0 grid-cols-1 gap-3 min-[640px]:grid-cols-2"
         onSubmit={(event: FormEvent<HTMLFormElement>) => {
@@ -130,13 +124,13 @@ export function SmartSettingsPanel({
         }}
       >
         {children}
-        <div className="flex items-end">
+        <div className="flex min-w-0 items-end">
           <SmartButton variant="primary" disabled={disabled}>
             {submitLabel}
           </SmartButton>
         </div>
       </form>
-    </SmartCard>
+    </SmartDetails>
   );
 
   const text = (data: FormData, key: string) => String(data.get(key) ?? "").trim();
@@ -146,7 +140,7 @@ export function SmartSettingsPanel({
       <SettingsUnavailableBanner settings={settings} />
       {ready && !canWrite ? (
         <SmartBanner level="info">
-          你的角色只能查看財務設定（寫入限店主/店長，伺服器端把關）。
+          只能查看；修改限店主／店長。
         </SmartBanner>
       ) : null}
       {message ? <SmartBanner level="info">{message}</SmartBanner> : null}
@@ -154,7 +148,7 @@ export function SmartSettingsPanel({
       {sections.includes("settings")
         ? form(
             "財務設定",
-            "刷卡手續費率未設定時，畫面明講未扣減，不假裝已扣。",
+            "刷卡手續費與目標算法",
             (data) => {
               const feePercent = text(data, "cardFeePercent");
               return {
@@ -166,7 +160,7 @@ export function SmartSettingsPanel({
             },
             "saveSettings",
             <>
-              <Field label="刷卡手續費率 %（空 = 未設定）">
+              <Field label="刷卡手續費率 %（可空）">
                 <input
                   name="cardFeePercent"
                   inputMode="decimal"
@@ -180,7 +174,7 @@ export function SmartSettingsPanel({
                   disabled={disabled}
                 />
               </Field>
-              <Field label="目標口徑">
+              <Field label="目標算法">
                 <select
                   name="targetBasis"
                   defaultValue={settings?.settings?.targetBasis ?? "NET_RECEIPTS"}
@@ -192,7 +186,7 @@ export function SmartSettingsPanel({
                   <option value="GROSS_RECEIPTS">毛收款（未扣退款）</option>
                 </select>
               </Field>
-              <Field label="次月幾號提醒封存（1–28，空 = 不提醒）">
+              <Field label="提醒封存日（1–28，可空）">
                 <input
                   name="monthCloseLockDay"
                   inputMode="numeric"
@@ -202,14 +196,14 @@ export function SmartSettingsPanel({
                   disabled={disabled}
                 />
               </Field>
-              <label className="flex min-h-11 items-center gap-2 text-sm">
+              <label className="flex min-h-11 min-w-0 items-center gap-2 break-words text-sm">
                 <input
                   type="checkbox"
                   name="recurringAutoPost"
                   defaultChecked={settings?.settings?.recurringAutoPost ?? false}
                   disabled={disabled}
                 />
-                固定費用到期自動入帳（浮動金額永遠人工確認）
+                固定費用自動入帳
               </label>
             </>,
           )
@@ -218,7 +212,7 @@ export function SmartSettingsPanel({
       {sections.includes("target")
         ? form(
             "月目標",
-            "同門市同月同指標一筆，重送以自然鍵更新（rowVersion 樂觀鎖由伺服器檢查）。",
+            "設定每月目標",
             (data) => {
               const metric = text(data, "metric");
               const amount = num(text(data, "amount"));
@@ -246,7 +240,7 @@ export function SmartSettingsPanel({
                   ))}
                 </select>
               </Field>
-              <Field label="目標金額（NT$）/ 筆數">
+              <Field label="目標金額／筆數">
                 <input name="amount" inputMode="numeric" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
               <Field label="備註">
@@ -259,7 +253,7 @@ export function SmartSettingsPanel({
       {sections.includes("budget")
         ? form(
             "支出預算",
-            "分類預算實際數以系統分類對映計算；自訂子分類實際數需第二期 expenses.category_id。",
+            "設定每月支出預算",
             (data) => {
               const amount = num(text(data, "amount"));
               if (amount === null) return null;
@@ -287,7 +281,7 @@ export function SmartSettingsPanel({
                   ))}
                 </select>
               </Field>
-              <Field label="預算金額（NT$）">
+              <Field label="預算金額">
                 <input name="amount" inputMode="numeric" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
               <Field label="提醒門檻 %">
@@ -300,7 +294,7 @@ export function SmartSettingsPanel({
       {sections.includes("recurring")
         ? form(
             "固定費用",
-            "到期只提醒、人工確認入帳；浮動金額（水電）產生時必須確認實際金額。",
+            "店租等定期要付的費用",
             (data) => {
               const amount = num(text(data, "amount"));
               if (!text(data, "name") || amount === null) return null;
@@ -326,7 +320,7 @@ export function SmartSettingsPanel({
               <Field label="名稱（例：店租）">
                 <input name="name" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
-              <Field label="廠商/供應商">
+              <Field label="廠商">
                 <input name="vendor" className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
               <Field label="分類">
@@ -338,7 +332,7 @@ export function SmartSettingsPanel({
                   ))}
                 </select>
               </Field>
-              <Field label="金額（NT$）">
+              <Field label="金額">
                 <input name="amount" inputMode="numeric" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
               <Field label="頻率">
@@ -348,13 +342,13 @@ export function SmartSettingsPanel({
                   <option value="YEARLY">每年</option>
                 </select>
               </Field>
-              <Field label="每月幾號（無此日自動月底）">
+              <Field label="每月幾號">
                 <input name="dayOfMonth" inputMode="numeric" defaultValue={1} className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
               <Field label="開始月份">
                 <input type="month" name="startPeriodMonth" required defaultValue={month.slice(0, 7)} className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
-              <Field label="結束月份（空 = 不結束）">
+              <Field label="結束月份（可空）">
                 <input type="month" name="endPeriodMonth" className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
               <Field label="付款方式">
@@ -366,9 +360,9 @@ export function SmartSettingsPanel({
                   <option value="OTHER">其他</option>
                 </select>
               </Field>
-              <label className="flex min-h-11 items-center gap-2 text-sm">
+              <label className="flex min-h-11 min-w-0 items-center gap-2 break-words text-sm">
                 <input type="checkbox" name="amountIsEstimate" disabled={disabled} />
-                金額浮動（產生時人工確認）
+                金額浮動
               </label>
             </>,
           )
@@ -376,8 +370,8 @@ export function SmartSettingsPanel({
 
       {sections.includes("cost")
         ? form(
-            "成本版本",
-            "毛利以交易日當時有效版本回推；未覆蓋項目會讓毛利顯示資料不足，不用 0 成本假裝。",
+            "成本設定",
+            "名稱要和交易品名一樣",
             (data) => {
               const unitCost = num(text(data, "unitCost"));
               if (!text(data, "nameSnapshot") || unitCost === null) return null;
@@ -402,16 +396,16 @@ export function SmartSettingsPanel({
                   <option value="CUSTOM">其他</option>
                 </select>
               </Field>
-              <Field label="項目名稱（需與交易品名一致）">
+              <Field label="項目名稱">
                 <input name="nameSnapshot" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
-              <Field label="項目代碼（空 = 用項目名稱；伺服器要求代碼或 id）">
+              <Field label="項目代碼（可空）">
                 <input name="subjectAppId" className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
-              <Field label="單位直接成本（NT$）">
+              <Field label="單位成本">
                 <input name="unitCost" inputMode="numeric" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
-              <Field label="耗材成本（NT$）">
+              <Field label="耗材成本">
                 <input name="consumables" inputMode="numeric" defaultValue={0} className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
               <Field label="生效日">
@@ -424,7 +418,7 @@ export function SmartSettingsPanel({
       {sections.includes("category")
         ? form(
             "支出分類設定",
-            "自訂分類對映系統分類。目前分類表沒有固定/變動/直接成本性質欄位，該標籤顯示資料不足，不以分類名稱猜測。",
+            "一般不用填；需要自訂分類時再設定",
             (data) => {
               if (!text(data, "code") || !text(data, "name")) return null;
               return {
@@ -438,15 +432,15 @@ export function SmartSettingsPanel({
             },
             "saveCategory",
             <>
-              <Field label="代碼（英文大寫）">
+              <Field label="代碼">
                 <input name="code" required placeholder="RENT_SHOP" className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
               <Field label="顯示名稱">
                 <input name="name" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
               </Field>
-              <Field label="對映系統分類">
+              <Field label="對應分類">
                 <select name="systemCode" className={smartInputClass} style={smartInputStyle} disabled={disabled}>
-                  <option value="">未對映（寫入支出用其他）</option>
+                  <option value="">未對應（歸其他）</option>
                   {EXPENSE_CATEGORY_ORDER.map((code) => (
                     <option key={code} value={code}>
                       {EXPENSE_CATEGORY_LABEL[code]}
@@ -459,9 +453,10 @@ export function SmartSettingsPanel({
         : null}
 
       {sections.includes("archive") ? (
-        <SmartCard
-          title="月封存 / 年度封存"
-          subtitle="封存產生 append-only 快照；重開需填原因，再封存產生新修訂版，舊快照保留。資料截斷時伺服器應拒絕封存。"
+        <SmartDetails
+          title="月封存"
+          subtitle="月底結帳後再封存；一般不用操作"
+          defaultOpen={false}
         >
           <div className="grid min-w-0 grid-cols-1 gap-3 min-[640px]:grid-cols-2">
             <form
@@ -473,7 +468,7 @@ export function SmartSettingsPanel({
                 const snapshot = closeSnapshot?.(periodMonth) ?? null;
                 if (!snapshot) {
                   setMessage(
-                    "此月快照資料不足（退款未知、資料截斷或不在已載入期間），不可封存，避免封存不完整數字。",
+                    "此月資料不完整，暫時不能封存。",
                   );
                   return;
                 }
@@ -514,9 +509,9 @@ export function SmartSettingsPanel({
           </div>
           <div className="mt-4 min-w-0">
             <SmartTable
-              headers={["月份", "狀態", "修訂", "淨實收（快照）", "支出（快照）", "封存時間"]}
+              headers={["月份", "狀態", "修訂", "淨實收", "支出", "封存時間"]}
               isEmpty={!settings || (settings.closes.length === 0 && settings.snapshots.length === 0)}
-              emptyText={ready ? "尚無封存紀錄" : "財務設定不可用，封存紀錄資料不足"}
+              emptyText={ready ? "尚無封存紀錄" : "目前無法讀取"}
             >
               {(settings?.snapshots ?? []).map((row, index) => (
                 <tr key={`${row.periodMonth}-${row.revision}-${index}`} className="border-t" style={{ borderColor: SMART.border }}>
@@ -524,7 +519,7 @@ export function SmartSettingsPanel({
                   <td className="whitespace-nowrap px-3 py-2">
                     {settings?.closes.find((c) => c.periodMonth === row.periodMonth)?.status === "CLOSED"
                       ? "已封存"
-                      : "已重開/歷史快照"}
+                      : "已重開"}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 tabular-nums">v{row.revision}</td>
                   <td className="whitespace-nowrap px-3 py-2 tabular-nums">
@@ -538,7 +533,7 @@ export function SmartSettingsPanel({
               ))}
             </SmartTable>
           </div>
-        </SmartCard>
+        </SmartDetails>
       ) : null}
     </div>
   );

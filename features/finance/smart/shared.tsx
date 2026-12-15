@@ -164,7 +164,7 @@ export function SmartCard({
 }) {
   return (
     <section
-      className="min-w-0 rounded-3xl border p-4 shadow-[0_2px_14px_rgba(138,109,90,0.07)]"
+      className="h-full min-w-0 rounded-3xl border p-4 shadow-[0_2px_14px_rgba(138,109,90,0.07)]"
       style={{ background: SMART.card, borderColor: SMART.border }}
     >
       {title ? (
@@ -182,6 +182,45 @@ export function SmartCard({
       ) : null}
       {children}
     </section>
+  );
+}
+
+/** Advanced content stays available, but out of the daily view. */
+export function SmartDetails({
+  title,
+  subtitle,
+  children,
+  defaultOpen = false,
+}: {
+  title: string;
+  subtitle?: string;
+  children: ReactNode;
+  defaultOpen?: boolean;
+}) {
+  return (
+    <details
+      open={defaultOpen || undefined}
+      className="group min-w-0 rounded-3xl border"
+      style={{ background: SMART.card, borderColor: SMART.border }}
+    >
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0">
+          <span className="block break-words text-sm font-semibold">{title}</span>
+          {subtitle ? (
+            <span className="mt-0.5 block break-words text-[12px]" style={{ color: SMART.muted }}>
+              {subtitle}
+            </span>
+          ) : null}
+        </span>
+        <span aria-hidden className="shrink-0 text-sm" style={{ color: SMART.muted }}>
+          <span className="group-open:hidden">展開</span>
+          <span className="hidden group-open:inline">收合</span>
+        </span>
+      </summary>
+      <div className="min-w-0 space-y-4 border-t px-4 py-4" style={{ borderColor: SMART.border }}>
+        {children}
+      </div>
+    </details>
   );
 }
 
@@ -229,7 +268,7 @@ export function SmartKpi({
             : SMART.text;
   return (
     <div
-      className="flex min-h-[104px] min-w-0 flex-col rounded-3xl border p-4"
+      className="flex min-h-[92px] min-w-0 flex-col rounded-3xl border p-4"
       style={{ background: SMART.card, borderColor: SMART.border }}
     >
       <p className="break-words text-[12px]" style={{ color: SMART.muted }}>
@@ -294,13 +333,12 @@ export function SettingsUnavailableBanner({
 }) {
   if (loading && !settings) return <SmartBanner level="info">財務設定讀取中…</SmartBanner>;
   if (!settings) {
-    return <SmartBanner>財務設定尚未提供，目標/預算/固定費用/成本/封存顯示資料不足。</SmartBanner>;
+    return <SmartBanner>進階設定目前無法讀取，日常數字不受影響。</SmartBanner>;
   }
   if (settings.availability === "ready") return null;
   return (
     <SmartBanner level={settings.needsSql ? "alert" : "warn"}>
-      {settings.needsSql ? "需先跑 SQL：" : ""}
-      {settings.message ?? "財務設定目前不可用，不顯示假數字。"}
+      {settings.needsSql ? "進階設定尚未啟用，日常數字不受影響。" : settings.message ?? "進階設定目前不可用，日常數字不受影響。"}
     </SmartBanner>
   );
 }
@@ -381,7 +419,6 @@ export function ExportButtons({ table }: { table: SmartExportTable }) {
     <div className="smart-no-print flex flex-wrap gap-2">
       <SmartButton onClick={() => downloadSmartExport(table, "csv")}>CSV</SmartButton>
       <SmartButton onClick={() => downloadSmartExport(table, "xls")}>Excel</SmartButton>
-      <SmartButton onClick={() => downloadSmartExport(table, "tsv")}>TSV</SmartButton>
       <SmartButton onClick={() => printSmartPage()}>列印 / PDF</SmartButton>
     </div>
   );
@@ -425,8 +462,9 @@ export function BarList({
   rows: Array<{ key: string; label: string; amountMinor: number; share?: number; hint?: string }>;
   emptyText?: string;
 }) {
-  const max = Math.max(0, ...rows.map((row) => Math.abs(row.amountMinor)));
-  if (rows.length === 0) {
+  const visibleRows = rows.filter((row) => row.amountMinor !== 0);
+  const max = Math.max(0, ...visibleRows.map((row) => Math.abs(row.amountMinor)));
+  if (visibleRows.length === 0) {
     return (
       <p className="py-6 text-center text-sm" style={{ color: SMART.muted }}>
         {emptyText}
@@ -435,7 +473,7 @@ export function BarList({
   }
   return (
     <ul className="min-w-0 space-y-3">
-      {rows.map((row, index) => (
+      {visibleRows.map((row, index) => (
         <li key={row.key} className="min-w-0">
           <div className="flex min-w-0 items-baseline justify-between gap-3 text-sm">
             <span className="min-w-0 break-words">{row.label}</span>
@@ -477,9 +515,22 @@ export function DonutChart({
   const total = positive.reduce((sum, row) => sum + row.amountMinor, 0);
   if (total <= 0) {
     return (
-      <p className="py-6 text-center text-sm" style={{ color: SMART.muted }}>
-        此期間尚無可繪製資料
-      </p>
+      <div className="flex min-h-40 min-w-0 flex-col items-center justify-center gap-3 text-center">
+        <div
+          aria-label={`${totalLabel} ${formatTwd(0)}`}
+          className="relative h-32 w-32 shrink-0 rounded-full"
+          style={{ background: SMART.soft }}
+        >
+          <div
+            className="absolute inset-[22px] flex flex-col items-center justify-center rounded-full"
+            style={{ background: SMART.card }}
+          >
+            <span className="text-[11px]" style={{ color: SMART.muted }}>{totalLabel}</span>
+            <span className="text-sm font-semibold tabular-nums">{formatTwd(0)}</span>
+          </div>
+        </div>
+        <p className="text-sm" style={{ color: SMART.muted }}>本期尚無資料</p>
+      </div>
     );
   }
   const stops = positive.map((row, index) => {

@@ -15,7 +15,7 @@ export function FinanceDashboardPageClient({
       financeRemoteReadPilot={financeRemoteReadPilot}
       expenseRemoteWritePilot={expenseRemoteWritePilot}
       title="營運總覽"
-      description="查看店舖的收入、支出與營運狀況"
+      description="先看本期淨實收、支出與利益"
     >
       {(ctx) => <OverviewSmart ctx={ctx} allRefunds={ctx.allRefunds} />}
     </FinanceWorkspace>
