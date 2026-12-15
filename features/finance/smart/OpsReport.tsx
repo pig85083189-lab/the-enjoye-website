@@ -59,7 +59,7 @@ import {
   type OpsDecisionsPayload,
 } from "@/lib/finance/ops-decisions";
 import type { SmartExportTable } from "@/lib/finance/smart-export";
-import { SmartSettingsPanel } from "./settings-panel";
+import { CardFeeSettingsEntry, SmartSettingsPanel } from "./settings-panel";
 import {
   BarList,
   DonutChart,
@@ -315,6 +315,15 @@ export function OpsReport(props: SmartPageProps) {
       {m.warnings.map((warning) => (
         <SmartBanner key={warning}>{warning}</SmartBanner>
       ))}
+
+      <CardFeeSettingsEntry
+        ctx={ctx}
+        settings={settings}
+        canWrite={data.canWrite}
+        onPayload={data.applySettings}
+        onReload={data.reloadSettings}
+        anchorId="ops-report-card-fee"
+      />
 
       {/* 日期 / 比較（門市由上方財務選單決定） */}
       <SmartCard title="期間" subtitle={`Asia/Taipei · ${rangeLabel(range)}（${rangeDays(range)} 天）`}>
@@ -1444,7 +1453,7 @@ function ForecastTab({ props, m, settings, metricsFor, todayYmd, data }: {
         ctx={ctx}
         settings={settings}
         canWrite={data.canWrite}
-        sections={["settings", "target", "cost", "archive"]}
+        sections={["target", "cost", "archive"]}
         onPayload={data.applySettings}
         onReload={data.reloadSettings}
         closeSnapshot={(periodMonth) => {
