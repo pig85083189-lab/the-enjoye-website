@@ -18,6 +18,7 @@ import type {
 } from "@/lib/finance/smart-metrics";
 import type { FinanceWorkspaceContext } from "../FinanceWorkspace";
 import { newIdempotencyKey, postSmartSettingsAction } from "./smart-client";
+import { CostSettingsSection } from "./cost-settings";
 import {
   Field,
   SMART,
@@ -368,52 +369,16 @@ export function SmartSettingsPanel({
           )
         : null}
 
-      {sections.includes("cost")
-        ? form(
-            "成本設定",
-            "名稱要和交易品名一樣",
-            (data) => {
-              const unitCost = num(text(data, "unitCost"));
-              if (!text(data, "nameSnapshot") || unitCost === null) return null;
-              return {
-                subjectType: text(data, "subjectType") || "SERVICE",
-                subjectId: null,
-                subjectAppId: text(data, "subjectAppId") || text(data, "nameSnapshot"),
-                nameSnapshot: text(data, "nameSnapshot"),
-                unitCostMinor: unitCost,
-                consumablesMinor: num(text(data, "consumables")) ?? 0,
-                effectiveFrom: text(data, "effectiveFrom"),
-                effectiveTo: null,
-              };
-            },
-            "saveCost",
-            <>
-              <Field label="類型">
-                <select name="subjectType" className={smartInputClass} style={smartInputStyle} disabled={disabled}>
-                  <option value="SERVICE">課程/療程</option>
-                  <option value="PRODUCT">產品</option>
-                  <option value="PACKAGE">套票</option>
-                  <option value="CUSTOM">其他</option>
-                </select>
-              </Field>
-              <Field label="項目名稱">
-                <input name="nameSnapshot" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
-              </Field>
-              <Field label="項目代碼（可空）">
-                <input name="subjectAppId" className={smartInputClass} style={smartInputStyle} disabled={disabled} />
-              </Field>
-              <Field label="單位成本">
-                <input name="unitCost" inputMode="numeric" required className={smartInputClass} style={smartInputStyle} disabled={disabled} />
-              </Field>
-              <Field label="耗材成本">
-                <input name="consumables" inputMode="numeric" defaultValue={0} className={smartInputClass} style={smartInputStyle} disabled={disabled} />
-              </Field>
-              <Field label="生效日">
-                <input type="date" name="effectiveFrom" required defaultValue={taipeiYmdFromInstant(new Date())} className={smartInputClass} style={smartInputStyle} disabled={disabled} />
-              </Field>
-            </>,
-          )
-        : null}
+      {sections.includes("cost") ? (
+        <CostSettingsSection
+          organizationId={ctx.organizationId}
+          locationId={ctx.locationId}
+          settings={settings}
+          disabled={disabled}
+          onSubmitCost={(data) => void submit("saveCost", data)}
+          onInvalid={setMessage}
+        />
+      ) : null}
 
       {sections.includes("category")
         ? form(

@@ -12,6 +12,11 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FinanceDateRange } from "@/lib/finance/domain";
 import {
+  unavailableCostCatalog,
+  type CostCatalogKind,
+  type CostCatalogPayload,
+} from "@/lib/finance/cost-catalog";
+import {
   unavailableAnalytics,
   unavailableSettings,
   type SmartAnalyticsPayload,
@@ -394,4 +399,36 @@ export function useSmartSettings(input: {
     reload,
     applyPayload,
   };
+}
+
+/**
+ * Cost-setting catalog (existing 課程/產品/加購/套票) for the dropdown.
+ * Section failures keep their real reason; never an empty-list disguise.
+ */
+export async function fetchCostCatalog(input: {
+  organizationId: string;
+  locationId: string;
+}): Promise<CostCatalogPayload> {
+  const { status, json, error } = await postJson(
+    "/api/staff/finance/cost-catalog",
+    { organizationId: input.organizationId, locationId: input.locationId },
+  );
+  if (error) return unavailableCostCatalog(`項目清單讀取失敗：${error}。可先手動輸入。`);
+  const sections = raw(json?.sections);
+  const kinds: CostCatalogKind[] = ["SERVICE", "PRODUCT", "ADDON", "PACKAGE"];
+  const hasSections = kinds.every(
+    (kind) => sections[kind] && typeof sections[kind] === "object",
+  );
+  if (!json || !hasSections) {
+    return unavailableCostCatalog(
+      `${messageOf(json, "項目清單讀取失敗")}。可先手動輸入。`,
+    );
+  }
+  const payload = json as unknown as CostCatalogPayload;
+  if (status >= 400 && payload.availability !== "unavailable") {
+    return unavailableCostCatalog(
+      `${messageOf(json, "項目清單讀取失敗")}。可先手動輸入。`,
+    );
+  }
+  return payload;
 }
