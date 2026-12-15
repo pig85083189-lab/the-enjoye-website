@@ -3,20 +3,21 @@
 -- 專案：Supabase Booking（knccefcxncglgpmvgqlp，the-enjoye-beauty-os-production）
 --       不要跑在 Finance（bfzquejrtgqzzarhkiya）。
 -- 日期：2026-12-15
--- 狀態：只存檔、尚未執行。執行前請先跑「第 0 段唯讀驗證」並回截圖確認。
+-- 狀態：Jun 已於 Booking 執行完畢（RPC 已存在）；本檔保留為紀錄，不要重跑。
 --
 -- 背景（Jun 已截圖確認）：LINE Login channel「THE ENJOYE Member」已連結
 -- 官方帳號 @357gospk/ai，同 provider，LINE Login 的 sub 可作 Messaging
 -- userId 自動綁定。本 SQL 只做 Booking 資料庫部分；會員站登入串接另案。
 --
 -- 設計（沿用既有八碼綁定加密方式，明文 userId 不落表、不進 RPC 參數）：
---   呼叫端（會員站 server，service_role）先用與後台相同的
+--   會員站不持有加密金鑰。LINE 登入 callback 只把新鮮的 ID token、nonce
+--   與 access token 轉送後台 POST /api/line/customer-auto-binding；後台
+--   向 LINE 驗證 token、由既有 verified member_line_customer_links 推導
+--   顧客/組織、用官方帳號 Messaging 憑證驗證好友後，以後台既有
 --   BEAUTY_OS_LINE_CREDENTIAL_KEY 做 AES-256-GCM 加密，格式
 --   v1.<iv base64>.<tag base64>.<cipher base64>（key_id = 'line-cred-v1'），
 --   hash = sha256(trim(userId)) hex，hint = '••••' + userId 末 4 碼，
 --   再呼叫 upsert_line_customer_binding_from_login 傳 cipher/hint/hash。
---   前提：會員站 server 必須設定同一把 BEAUTY_OS_LINE_CREDENTIAL_KEY，
---   否則後台推播解密會失敗（fail-closed，不會誤發）。
 --
 -- 衝突一律 fail-closed、不覆寫，回傳明確 error_code：
 --   line_already_bound_other_customer  同一 LINE 帳號已綁其他顧客/組織
@@ -313,7 +314,7 @@ declare
   v_binding_id text;
   v_location_ok boolean;
 begin
-  -- 只允許 service_role（會員站 server）或 SQL Editor 的 postgres 呼叫
+  -- 只允許 service_role（後台 server）或 SQL Editor 的 postgres 呼叫
   if coalesce(auth.role(), '') <> 'service_role'
      and session_user <> 'postgres' then
     return jsonb_build_object('ok', false, 'error_code', 'unauthorized');
