@@ -7,9 +7,14 @@
  * the back-office page reports unavailable instead of fake rows.
  *
  * Idempotency: one confirmation per Booking transaction
- * (unique source_transaction_id). Re-settling, retrying checkout, or running
- * the month backfill never creates a duplicate and never resets a status
- * the customer already answered.
+ * (unique source_transaction_id). Retrying the same settle or running
+ * the month backfill never creates a duplicate and never resets a
+ * status the customer already answered for that same completion.
+ * Void + re-checkout creates a new transaction and therefore a new
+ * PENDING record; if a settle path reuses the transaction row with a
+ * new completion, the stale answered record is recreated as PENDING
+ * (see planConfirmationGeneration). An empty customers.app_id never
+ * blocks generation — the member site matches customer_id as well.
  */
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
@@ -17,10 +22,12 @@ import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import {
   buildDetailSnapshot,
   parseCustomerConfirmationEnabled,
+  planConfirmationGeneration,
   resolveBookingServiceRoleConfig,
   taipeiMonthBoundsUtc,
   type ConfirmationEnsureOutcome,
   type CustomerConfirmationDiagnostics,
+  type ExistingConfirmationState,
   type ConfirmationAppointmentSnapshot,
   type ConfirmationSourceTransaction,
   type ConfirmationStatus,
@@ -123,100 +130,188 @@ async function appointmentSnapshots(
 
 export interface InsertConfirmationsResult {
   created: number;
+  /** Existing answered/stale records refreshed to a fresh PENDING
+   *  because the transaction completed again after a void. */
+  recreated: number;
   existing: number;
-  /** Completed transactions skipped because the customer has no app_id;
-   *  a record with an empty customer_app_id is invisible in the member
-   *  app and would block re-creation via the unique transaction id. */
-  skippedMissingCustomerAppId: number;
-  /** Existing invisible rows whose empty customer_app_id was repaired. */
+  /** Completed transactions skipped because they carry no customer_id
+   *  at all. An empty customer app_id is NOT skipped: the member site
+   *  matches customer_id, so the record is visible to the customer. */
+  skippedMissingCustomerId: number;
+  /** Existing rows whose empty customer_app_id was backfilled. */
   repairedCustomerAppId: number;
 }
 
-/** Insert PENDING confirmations for completed transactions; skip existing. */
+interface ExistingRow extends ExistingConfirmationState {
+  id: string;
+  sourceTransactionId: string;
+}
+
+function existingRowOf(row: Record<string, unknown>): ExistingRow {
+  const detail =
+    row.detail && typeof row.detail === "object" && !Array.isArray(row.detail)
+      ? (row.detail as ConsumptionDetailSnapshot)
+      : null;
+  return {
+    id: String(row.id ?? ""),
+    sourceTransactionId: String(row.source_transaction_id ?? ""),
+    status: (["PENDING", "CONFIRMED", "ISSUE"].includes(String(row.status))
+      ? String(row.status)
+      : "PENDING") as ConfirmationStatus,
+    customerAppId: String(row.customer_app_id ?? ""),
+    completedAt: String(row.completed_at ?? ""),
+    detail,
+  };
+}
+
+/**
+ * Create/refresh PENDING confirmations for completed transactions.
+ * Per transaction the plan comes from planConfirmationGeneration:
+ * create (new transaction — including void + re-checkout), existing
+ * (same completion retried; answered status preserved), recreate
+ * (same transaction completed again with a new snapshot), or skip
+ * (not completed / no customer_id). Failures throw so callers surface
+ * a fixed outcome code instead of silently leaving no member card.
+ */
 async function insertConfirmations(
   db: SupabaseClient,
   txs: readonly TxRow[],
 ): Promise<InsertConfirmationsResult> {
   const completed = txs.filter((tx) => tx.status === "COMPLETED");
-  const usable = completed.filter((tx) => tx.customer?.app_id?.trim());
-  const skippedMissingCustomerAppId = completed.length - usable.length;
-  if (!usable.length) {
-    return {
-      created: 0,
-      existing: 0,
-      skippedMissingCustomerAppId,
-      repairedCustomerAppId: 0,
-    };
-  }
+  const usable = completed.filter((tx) => tx.customer_id?.trim());
+  const result: InsertConfirmationsResult = {
+    created: 0,
+    recreated: 0,
+    existing: 0,
+    skippedMissingCustomerId: completed.length - usable.length,
+    repairedCustomerAppId: 0,
+  };
+  if (!usable.length) return result;
 
-  // Repair rows created earlier with an empty customer_app_id (invisible
-  // to the customer) now that the customer record has one.
-  let repairedCustomerAppId = 0;
-  const existingByTx = new Map<string, string>();
+  const existingByTx = new Map<string, ExistingRow>();
   for (let i = 0; i < usable.length; i += 200) {
     const found = await db
       .from("customer_consumption_confirmations")
-      .select("source_transaction_id,customer_app_id")
+      .select("id,source_transaction_id,status,customer_app_id,completed_at,detail")
       .in(
         "source_transaction_id",
         usable.slice(i, i + 200).map((tx) => tx.id),
       );
     if (found.error) throw found.error;
     for (const row of (found.data ?? []) as Record<string, unknown>[]) {
-      existingByTx.set(
-        String(row.source_transaction_id),
-        String(row.customer_app_id ?? ""),
-      );
-    }
-  }
-  for (const tx of usable) {
-    const appId = tx.customer?.app_id?.trim() ?? "";
-    if (existingByTx.has(tx.id) && !existingByTx.get(tx.id)?.trim()) {
-      const repaired = await db
-        .from("customer_consumption_confirmations")
-        .update({ customer_app_id: appId, updated_at: new Date().toISOString() })
-        .eq("source_transaction_id", tx.id)
-        .eq("customer_app_id", "")
-        .select("id");
-      if (repaired.error) throw repaired.error;
-      if (Array.isArray(repaired.data) && repaired.data.length) {
-        repairedCustomerAppId += 1;
-      }
+      const existing = existingRowOf(row);
+      existingByTx.set(existing.sourceTransactionId, existing);
     }
   }
 
   const appointments = await appointmentSnapshots(db, usable);
-  const rows = usable.map((tx) => ({
-    organization_id: tx.organization_id,
-    location_id: tx.location_id,
-    customer_id: tx.customer_id,
-    customer_app_id: tx.customer?.app_id?.trim() ?? "",
-    source_transaction_id: tx.id,
-    checkout_draft_id: tx.checkout_draft_id ?? null,
-    appointment_id: tx.appointment_id,
-    status: "PENDING",
-    detail: buildDetailSnapshot(
+  const createRows: Record<string, unknown>[] = [];
+  for (const tx of usable) {
+    const detail = buildDetailSnapshot(
       tx,
       tx.appointment_id ? appointments.get(tx.appointment_id) ?? null : null,
       "",
-    ),
-    completed_at: tx.completed_at,
-  }));
-  const result = await db
-    .from("customer_consumption_confirmations")
-    .upsert(rows, {
-      onConflict: "source_transaction_id",
-      ignoreDuplicates: true,
-    })
-    .select("id");
-  if (result.error) throw result.error;
-  const created = Array.isArray(result.data) ? result.data.length : 0;
-  return {
-    created,
-    existing: usable.length - created,
-    skippedMissingCustomerAppId,
-    repairedCustomerAppId,
-  };
+    );
+    const existing = existingByTx.get(tx.id) ?? null;
+    const plan = planConfirmationGeneration({
+      transactionStatus: tx.status,
+      customerId: tx.customer_id,
+      detail,
+      existing,
+    });
+    const appId = tx.customer?.app_id?.trim() ?? "";
+    const row = {
+      organization_id: tx.organization_id,
+      location_id: tx.location_id,
+      customer_id: tx.customer_id,
+      customer_app_id: appId,
+      source_transaction_id: tx.id,
+      checkout_draft_id: tx.checkout_draft_id ?? null,
+      appointment_id: tx.appointment_id,
+      status: "PENDING",
+      detail,
+      completed_at: tx.completed_at,
+    };
+    if (plan.action === "create") {
+      createRows.push(row);
+      continue;
+    }
+    if (plan.action === "skip" || !existing) {
+      // Unreachable for usable completed rows; count defensively so a
+      // skipped row is visible in backfill feedback, never silent.
+      result.skippedMissingCustomerId += 1;
+      continue;
+    }
+    if (plan.action === "existing") {
+      result.existing += 1;
+      // Backfill the member number on older rows once the customer
+      // record has one; never overwrite a non-empty value.
+      if (appId && !existing.customerAppId.trim()) {
+        const repaired = await db
+          .from("customer_consumption_confirmations")
+          .update({ customer_app_id: appId, updated_at: new Date().toISOString() })
+          .eq("id", existing.id)
+          .eq("customer_app_id", "")
+          .select("id");
+        if (repaired.error) throw repaired.error;
+        if (Array.isArray(repaired.data) && repaired.data.length) {
+          result.repairedCustomerAppId += 1;
+        }
+      }
+      continue;
+    }
+    // recreate: the transaction completed again after a void (new
+    // course/amount/completion). Refresh the same unique row to a
+    // fresh PENDING so the customer sees the new consumption; the
+    // old answer no longer counts. Conditional on the snapshot we
+    // read, so a concurrent answer/recreate is not clobbered.
+    const refreshed = await db
+      .from("customer_consumption_confirmations")
+      .update({
+        ...row,
+        issue_note: null,
+        responded_at: null,
+        confirmed_at: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", existing.id)
+      .eq("status", existing.status)
+      .eq("completed_at", existing.completedAt)
+      .select("id");
+    if (refreshed.error) throw refreshed.error;
+    if (!Array.isArray(refreshed.data) || !refreshed.data.length) {
+      result.existing += 1;
+      continue;
+    }
+    result.recreated += 1;
+    const history = await db
+      .from("customer_consumption_confirmation_history")
+      .insert({
+        confirmation_id: existing.id,
+        organization_id: tx.organization_id,
+        location_id: tx.location_id,
+        action: "REOPENED",
+        actor_type: "STAFF",
+        actor_id: "system-recheckout",
+        note: plan.reason,
+      });
+    if (history.error) throw history.error;
+  }
+
+  if (createRows.length) {
+    const inserted = await db
+      .from("customer_consumption_confirmations")
+      .upsert(createRows, {
+        onConflict: "source_transaction_id",
+        ignoreDuplicates: true,
+      })
+      .select("id");
+    if (inserted.error) throw inserted.error;
+    result.created = Array.isArray(inserted.data) ? inserted.data.length : 0;
+    // Rows a concurrent settle inserted first count as existing.
+    result.existing += createRows.length - result.created;
+  }
+  return result;
 }
 
 const UUID_RE =
@@ -338,12 +433,17 @@ export async function ensureConfirmationForDraft(
     if (options?.verifyStaff && !(await verifyStaffForTransaction(db, found.tx))) {
       return { code: "forbidden" };
     }
-    if (!found.tx.customer?.app_id?.trim()) {
-      return { code: "missing_customer_app_id" };
+    // An empty customers.app_id （客人缺少會員編號） must not block
+    // generation: the member site also matches customer_id. Only a
+    // transaction with no customer at all cannot be shown to anyone.
+    if (!found.tx.customer_id?.trim()) {
+      return { code: "missing_customer_id" };
     }
     try {
-      const { created } = await insertConfirmations(db, [found.tx]);
-      return { code: created > 0 ? "created" : "existing" };
+      const { created, recreated } = await insertConfirmations(db, [found.tx]);
+      return {
+        code: created > 0 ? "created" : recreated > 0 ? "recreated" : "existing",
+      };
     } catch (error) {
       return { code: "insert_failed", errorCode: errorCodeOf(error) };
     }

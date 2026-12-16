@@ -50,10 +50,11 @@ async function withCustomerConfirmation(
   const outcome = await ensureConfirmationForDraft(draftId);
   // Every outcome is logged with a fixed code (no identifiers/messages)
   // so a missing member card can be traced to disabled / client /
-  // no_transaction / missing_customer_app_id instead of silence.
+  // no_transaction / missing_customer_id instead of silence.
   const log = { outcome: outcome.code, errorCode: outcome.errorCode ?? null };
   if (
     outcome.code === "created" ||
+    outcome.code === "recreated" ||
     outcome.code === "existing" ||
     outcome.code === "disabled"
   ) {
