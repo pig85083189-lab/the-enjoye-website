@@ -14,6 +14,7 @@ import {
   financeWalletMirrors,
   resolveHistoryScope,
 } from "@/lib/commerce/production-transaction-history";
+import { readFinanceRefundEvents } from "@/lib/finance/refund-events-server";
 import { readFinanceStoredValue } from "@/lib/finance/stored-value-server";
 import { normalizeStaffAuthRole } from "@/lib/staff-auth/membership-schema";
 import {
@@ -240,8 +241,14 @@ export async function listEmployeeCategorySales(input: {
     throw new Error("Finance 找不到這個門市，產品／儲值／套票未計入");
   }
 
-  const [bookingTransactions, financeTransactions, walletLinks, stored] =
-    await Promise.all([
+  const [
+    bookingTransactions,
+    financeTransactions,
+    walletLinks,
+    stored,
+    refunds,
+    membershipAliases,
+  ] = await Promise.all([
       readCategoryTransactions({
         db: input.bookingDb,
         organizationDbId: input.bookingScope.organizationDbId,
@@ -269,9 +276,24 @@ export async function listEmployeeCategorySales(input: {
         organizationDbId: financeScope.organizationId,
         locationId: input.locationAppId,
       }),
+      readFinanceRefundEvents(
+        input.financeDb,
+        financeScope.organizationId,
+        financeLocation.id,
+      ),
+      input.bookingDb
+        .from("staff_auth_memberships")
+        .select("user_id,auth_user_id")
+        .eq("organization_id", input.organizationAppId),
     ]);
   if (walletLinks.error) {
     throwQuery("stored_value_ledger_entries", walletLinks.error);
+  }
+  if (membershipAliases.error) {
+    throwQuery("staff_auth_memberships", membershipAliases.error);
+  }
+  if (refunds.truncated) {
+    throw new Error("退款紀錄超過讀取上限，分類統計不顯示不完整總額");
   }
   if (stored.truncated) {
     throw new Error("儲值入帳超過讀取上限，分類統計不顯示不完整總額");
@@ -299,6 +321,49 @@ export async function listEmployeeCategorySales(input: {
     ...financeTransactions.filter((tx) => !mirrors.has(tx.id)),
   ]);
 
+  // Partial oil/course-bag refunds keep the original product sale COMPLETED,
+  // so deduct them in the refund period (finance basis) against the original
+  // handler. Package refunds and stored-value reversals are already excluded
+  // above; deducting those events again would double-count.
+  const productRefunds = refunds.events.filter((event) => {
+    const at = Date.parse(event.refundedAt);
+    return (
+      at >= startMs &&
+      at < endMs &&
+      (event.source === "oil" || event.source === "course") &&
+      event.deductedMinor > 0
+    );
+  });
+  if (productRefunds.length > 0) {
+    const originalIds = [
+      ...new Set(
+        productRefunds.map((event) => event.originalTransactionId).filter(Boolean),
+      ),
+    ];
+    const originalStaffById = new Map<string, string>();
+    if (originalIds.length > 0) {
+      const originals = await input.financeDb
+        .from("transactions")
+        .select("id,created_by_staff_id")
+        .eq("organization_id", financeScope.organizationId)
+        .eq("location_id", financeLocation.id)
+        .in("id", originalIds);
+      if (originals.error) throwQuery("transactions", originals.error);
+      for (const row of (originals.data ?? []) as Row[]) {
+        originalStaffById.set(str(row.id), str(row.created_by_staff_id).trim());
+      }
+    }
+    for (const event of productRefunds) {
+      sales.push({
+        staffId: originalStaffById.get(event.originalTransactionId) ?? "",
+        category: "PRODUCT",
+        amountMinor: -event.deductedMinor,
+        completedAt: event.refundedAt,
+        countDelta: 0,
+      });
+    }
+  }
+
   for (const entry of stored.entries) {
     const at = Date.parse(entry.completedAt);
     if (at < startMs || at >= endMs) continue;
@@ -309,5 +374,17 @@ export async function listEmployeeCategorySales(input: {
       completedAt: entry.completedAt,
     });
   }
-  return sales;
+  // Some checkout bridges record the Auth UUID instead of the operational
+  // staff id (notably package checkout). Normalize through the membership
+  // table so those sales land on the roster employee, not an unknown row.
+  const staffIdByAuthId = new Map<string, string>();
+  for (const row of (membershipAliases.data ?? []) as Row[]) {
+    const authId = str(row.auth_user_id).trim();
+    const staffId = str(row.user_id).trim();
+    if (authId && staffId) staffIdByAuthId.set(authId, staffId);
+  }
+  return sales.map((sale) => ({
+    ...sale,
+    staffId: staffIdByAuthId.get(sale.staffId) ?? sale.staffId,
+  }));
 }

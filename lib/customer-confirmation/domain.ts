@@ -256,6 +256,8 @@ export interface EmployeeCategorySale {
   category: EmployeeSaleCategory;
   amountMinor: number;
   completedAt: string;
+  /** Refund adjustments deduct money in the refund period without adding a sale count. */
+  countDelta?: number;
 }
 
 /** Current unpaid checkout rows for an employee; count only, never money. */
@@ -374,16 +376,17 @@ export function employeeServiceStats(
       continue;
     }
     const amount = int(sale.amountMinor);
-    if (amount <= 0) continue;
+    if (amount === 0) continue;
+    const countDelta = sale.countDelta == null ? 1 : int(sale.countDelta);
     const entry = ensure(sale.staffId.trim(), sale.staffName?.trim() ?? "");
     if (sale.category === "PRODUCT") {
-      entry.productCount += 1;
+      entry.productCount += countDelta;
       entry.productAmountMinor += amount;
     } else if (sale.category === "STORED_VALUE") {
-      entry.storedValueCount += 1;
+      entry.storedValueCount += countDelta;
       entry.storedValueAmountMinor += amount;
     } else {
-      entry.packageCount += 1;
+      entry.packageCount += countDelta;
       entry.packageAmountMinor += amount;
     }
   }

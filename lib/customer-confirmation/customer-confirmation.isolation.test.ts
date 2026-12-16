@@ -503,6 +503,32 @@ describe("結帳員工服務消費統計（只算客人已確認）", () => {
     );
   });
 
+  it("部分產品退款在退款期扣金額，不增加銷售筆數", () => {
+    const stats = employeeServiceStats(
+      [],
+      null,
+      [{ staffId: "staff-yi", displayName: "宜欣", role: "MANAGER" }],
+      [
+        {
+          staffId: "staff-yi",
+          category: "PRODUCT",
+          amountMinor: 50000,
+          completedAt: "2026-12-10T02:00:00.000Z",
+        },
+        {
+          staffId: "staff-yi",
+          category: "PRODUCT",
+          amountMinor: -20000,
+          completedAt: "2026-12-12T02:00:00.000Z",
+          countDelta: 0,
+        },
+      ],
+    );
+    expect(stats[0].productCount).toBe(1);
+    expect(stats[0].productAmountMinor).toBe(30000);
+    expect(stats[0].totalAmountMinor).toBe(30000);
+  });
+
   it("單日篩選保留零筆員工，分類只算當日，未結帳是目前筆數", () => {
     const stats = employeeServiceStats(
       [],
