@@ -327,7 +327,7 @@ async function authorizeCheckoutDraft(draftId: string) {
 
 async function listChangeServices(draftId: string): Promise<Response> {
   const authorized = await authorizeCheckoutDraft(draftId);
-  if ("error" in authorized) return authorized.error;
+  if ("error" in authorized && authorized.error) return authorized.error;
   const { admin, draft, identity, locationAppId } = authorized;
   if (draft.status !== "OPEN" && draft.status !== "READY") {
     return fail(409, "已完成的結帳不能換課程");
@@ -396,7 +396,7 @@ async function changeCheckoutService(
   }
   if (!UUID_PATTERN.test(serviceId)) return fail(400, "請選擇要換的課程");
   const authorized = await authorizeCheckoutDraft(draftId);
-  if ("error" in authorized) return authorized.error;
+  if ("error" in authorized && authorized.error) return authorized.error;
   const { admin, identity } = authorized;
   const result = await admin.rpc("change_checkout_service_v1", {
     p_checkout_app_id: draftId,
