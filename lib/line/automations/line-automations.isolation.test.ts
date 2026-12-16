@@ -202,7 +202,8 @@ describe("LINE automation access and page wiring", () => {
       }),
     );
     expect(preview).toContain("訊息範本預覽");
-    expect(preview).toContain("我要改期");
+    expect(preview).toContain("方便前來");
+    expect(preview).toContain("不方便，需改期");
 
     const stats = renderToStaticMarkup(
       createElement(LineAutomationMonthlyStats, {

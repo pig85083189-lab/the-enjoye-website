@@ -10,6 +10,7 @@ import {
 } from "@/lib/line/line-bind";
 import { extractLinePostbackEvents } from "@/lib/booking-approval/domain";
 import { handleManagerLinePostback } from "@/lib/booking-approval/server";
+import { handleCustomerReminderPostback } from "@/lib/line/automations/appointment-reminder-confirm-server";
 import { decryptLineCredential, encryptLineCredential } from "@/lib/line/line-crypto";
 import { evaluateLineWebhookAdmission } from "@/lib/line/line-webhook-host";
 import { processLineWebhookBind } from "@/lib/line/line-webhook";
@@ -96,10 +97,19 @@ export async function POST(
       } else if (event.isRedelivery) {
         continue;
       }
-      await handleManagerLinePostback({
-        organizationId, lineUserId: event.userId!, data: event.data,
-        replyToken: event.replyToken,
-      });
+      // apr:v1:* = customer reminder 方便前來／不方便需改期 buttons;
+      // everything else keeps the manager approval flow.
+      if ((event.data ?? "").startsWith("apr:v1:")) {
+        await handleCustomerReminderPostback({
+          organizationId, lineUserId: event.userId!, data: event.data,
+          replyToken: event.replyToken,
+        });
+      } else {
+        await handleManagerLinePostback({
+          organizationId, lineUserId: event.userId!, data: event.data,
+          replyToken: event.replyToken,
+        });
+      }
     }
     return json(200, { ok: true, bound: false });
   }

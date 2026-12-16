@@ -19,9 +19,14 @@ import {
   buildManagerNewMessage, buildManagerOverdueMessage, buildStaffApprovedMessage,
   canRetryNotification, parseBookingApprovalPostback,
   BOOKING_APPROVAL_LIST_OR_FILTER, isApprovalOverdue,
-  isBookingApprovalLinePushOpen, isPendingApproval,
+  isBookingApprovalLinePushOpen, isCustomerReminderKind, isPendingApproval,
   type BookingLineNotificationKind,
 } from "./domain";
+import {
+  appointmentReminderTemplateVars, buildAppointmentReminderMessages,
+  buildManagerRescheduleMessage, isAppointmentReminderPushOpen,
+  renderAppointmentReminderTemplate,
+} from "@/lib/line/automations/appointment-reminder-confirm";
 
 export const BOOKING_APPROVAL_SQL_HINT =
   "尚未啟用：請先在 Booking Supabase 執行 booking_approval_line_push.review.sql（一次一支），再重新整理。";
@@ -57,7 +62,7 @@ async function orgUuid(client: Db, organizationId: string): Promise<string | nul
   return error || !data ? null : String((data as { id: string }).id);
 }
 
-const APPT_COLUMNS = "id,app_id,organization_id,staff_id,staff_name_snapshot,customer_name_snapshot,service_name_snapshot,starts_at,ends_at,status,customer_note,created_at,approval_status,approval_requested_at,approval_decided_at,approval_decided_by_staff_id,rejection_reason,staff_ack_status,staff_ack_at,staff_ack_by_staff_id";
+const APPT_COLUMNS = "id,app_id,organization_id,customer_id,staff_id,staff_name_snapshot,customer_name_snapshot,service_name_snapshot,starts_at,ends_at,status,customer_note,created_at,approval_status,approval_requested_at,approval_decided_at,approval_decided_by_staff_id,rejection_reason,staff_ack_status,staff_ack_at,staff_ack_by_staff_id";
 
 function mapAppointment(row: Record<string, unknown>) {
   const requestedAt = (row.approval_requested_at as string | null) ?? (row.created_at as string);
@@ -145,17 +150,24 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
     }).eq("id", notificationId).neq("status", "ACCEPTED");
     return { status, message };
   };
-  if (!isBookingApprovalLinePushOpen(organizationId)) {
-    return finish("SEND_CLOSED",
-      "LINE 推播開關未開啟（BEAUTY_OS_BOOKING_APPROVAL_LINE_PUSH_OPEN／ORG），尚未發送");
-  }
   const kind = String(n.kind ?? "") as BookingLineNotificationKind;
+  // Reminder kinds have their own fail-closed gate; manager/staff/customer
+  // approval kinds keep the existing booking-approval gate. Preview mode
+  // (neither env opened) records SEND_CLOSED and never sends.
+  const pushGateOpen = isCustomerReminderKind(kind)
+    ? isAppointmentReminderPushOpen(organizationId)
+    : isBookingApprovalLinePushOpen(organizationId);
+  if (!pushGateOpen) {
+    return finish("SEND_CLOSED", isCustomerReminderKind(kind)
+      ? "預約提醒推播開關未開啟（BEAUTY_OS_APPOINTMENT_REMINDER_LINE_PUSH_OPEN／ORG），預覽模式尚未發送"
+      : "LINE 推播開關未開啟（BEAUTY_OS_BOOKING_APPROVAL_LINE_PUSH_OPEN／ORG），尚未發送");
+  }
   const recipientId = String(n.recipient_staff_id ?? "");
   // Resolve the recipient LINE user id by kind. Fail-closed: any missing
   // binding / unverified customer / unreadable secret records UNBOUND.
   let recipientCipher = "";
   let unboundMessage = "收件人尚未綁定官方 LINE，尚未發送";
-  if (kind === "CUSTOMER_REJECTED") {
+  if (kind === "CUSTOMER_REJECTED" || isCustomerReminderKind(kind)) {
     // recipient_staff_id column holds the customer key (customers.id uuid).
     const cust = await client.from("customers").select("id,app_id")
       .eq("id", recipientId).maybeSingle();
@@ -173,7 +185,9 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
       recipientCipher = String(
         (secret.data as { line_user_id_cipher?: string } | null)?.line_user_id_cipher ?? "");
     }
-    unboundMessage = "客人尚未綁定（或未驗證）官方 LINE，拒絕通知尚未發送；請改用電話等管道聯絡客人";
+    unboundMessage = isCustomerReminderKind(kind)
+      ? "客人尚未綁定（或未驗證）官方 LINE，預約提醒尚未發送"
+      : "客人尚未綁定（或未驗證）官方 LINE，拒絕通知尚未發送；請改用電話等管道聯絡客人";
   } else {
     const binding = await client.from("line_staff_recipients")
       .select("line_user_id_cipher,status")
@@ -185,7 +199,8 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
         (binding.data as { line_user_id_cipher?: string } | null)?.line_user_id_cipher ?? "");
     }
     if (!recipientCipher.startsWith("v1.")
-        && (kind === "MANAGER_NEW" || kind === "MANAGER_OVERDUE")) {
+        && (kind === "MANAGER_NEW" || kind === "MANAGER_OVERDUE"
+          || kind === "MANAGER_RESCHEDULE")) {
       // Fallback: manager bound through the existing owner-bind flow
       // (line_owner_recipients, one per org) instead of a staff bind code.
       const owner = await client.from("line_owner_recipients")
@@ -238,6 +253,42 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
       serviceName: a.serviceName, startsAt: a.startsAt, endsAt: a.endsAt,
       overdue: kind === "MANAGER_OVERDUE",
     })];
+  }
+  if (isCustomerReminderKind(kind)) {
+    // Built fresh from the appointment + the store's current template so a
+    // stale/cancelled booking is never reminded. Unbound customers already
+    // returned UNBOUND above; the confirm buttons carry only the id.
+    const appt = await client.from("appointments").select(APPT_COLUMNS)
+      .eq("id", String(n.appointment_id)).maybeSingle();
+    const row = appt.data as Record<string, unknown> | null;
+    if (appt.error || !row) return finish("FAILED", "找不到預約，預約提醒尚未發送");
+    const a = mapAppointment(row);
+    if (a.status !== "BOOKED" && a.status !== "CONFIRMED") {
+      return finish("FAILED", "這筆預約已取消，不再推播預約提醒");
+    }
+    if (a.approvalStatus === "PENDING" || a.approvalStatus === "REJECTED") {
+      return finish("FAILED", "這筆預約尚待主管審核或已拒絕，不推播預約提醒");
+    }
+    if (Date.parse(a.startsAt) <= Date.now()) {
+      return finish("FAILED", "預約時間已過，不再推播預約提醒");
+    }
+    const rule = await client.from("line_automation_rules")
+      .select("enabled,message_template")
+      .eq("organization_id", organizationId)
+      .eq("automation_type", "appointment_reminder").maybeSingle();
+    if (rule.error || (rule.data as { enabled?: unknown } | null)?.enabled !== true) {
+      return finish("SEND_CLOSED", "後台預約提醒未啟用，尚未發送");
+    }
+    const template = String(
+      (rule.data as { message_template?: unknown } | null)?.message_template ?? "");
+    const rendered = renderAppointmentReminderTemplate(template,
+      appointmentReminderTemplateVars({
+        customerName: a.customerName, serviceName: a.serviceName,
+        staffName: a.staffName, storeName: "", startsAt: a.startsAt,
+      }));
+    messages = buildAppointmentReminderMessages({
+      appointmentId: a.id, renderedText: rendered,
+    });
   }
   // Claim: only one concurrent attempt may move QUEUED/FAILED/... -> SENDING.
   const claimed = await client.from("booking_line_notifications")
@@ -554,6 +605,67 @@ export async function runOverdueReminders(organizationId: string) {
     reminded += 1;
   }
   return { ok: true as const, message: "done", reminded };
+}
+
+/**
+ * Customer tapped 不方便，需改期 on the reminder confirm buttons: notify
+ * every bound manager through the existing outbox/binding/gate. Rows record
+ * SEND_CLOSED/UNBOUND honestly; callers must not claim managers were
+ * notified unless a status comes back ACCEPTED.
+ */
+export async function notifyManagersRescheduleRequest(input: {
+  organizationId: string; appointmentId: string;
+}): Promise<{ status: string; message: string }[]> {
+  const client = db();
+  if (!client) return [{ status: "FAILED", message: "伺服器尚未設定 SUPABASE_SERVICE_ROLE_KEY" }];
+  const appt = await client.from("appointments").select(APPT_COLUMNS)
+    .eq("id", input.appointmentId).maybeSingle();
+  const row = appt.data as Record<string, unknown> | null;
+  if (appt.error || !row) return [{ status: "FAILED", message: "找不到預約，主管通知尚未發送" }];
+  const a = mapAppointment(row);
+  const managerIds = await managerStaffIds(client, input.organizationId);
+  if (!managerIds.length) {
+    return [{ status: "UNBOUND", message: "找不到主管帳號，改期通知尚未發送" }];
+  }
+  const results: { status: string; message: string }[] = [];
+  for (const managerId of managerIds) {
+    const tracked = await enqueueTracked(client, {
+      organizationId: input.organizationId, appointmentId: a.id,
+      kind: "MANAGER_RESCHEDULE", recipientStaffId: managerId,
+      message: buildManagerRescheduleMessage({
+        customerName: a.customerName, staffName: a.staffName,
+        serviceName: a.serviceName, startsAt: a.startsAt, endsAt: a.endsAt,
+        appUrl: process.env[BOOKING_APPROVAL_APP_URL_ENV],
+      }),
+    });
+    if (!tracked.id) {
+      results.push({ status: "FAILED",
+        message: "主管改期通知紀錄建立失敗（Booking SQL 是否已執行？），尚未發送" });
+      continue;
+    }
+    results.push(tracked.created || canRetryNotification(tracked.status)
+      ? await attemptPush(client, input.organizationId, tracked.id)
+      : { status: tracked.status ?? "QUEUED", message: "主管改期通知已建立，未重複推播" });
+  }
+  return results;
+}
+
+/** Shared outbox enqueue/attempt for the appointment-reminder sender. */
+export async function enqueueBookingLineNotification(input: {
+  organizationId: string; appointmentId: string;
+  kind: BookingLineNotificationKind; recipientStaffId: string; message: string;
+}): Promise<{ id: string | null; created: boolean; status: string | null }> {
+  const client = db();
+  if (!client) return { id: null, created: false, status: null };
+  return enqueueTracked(client, input);
+}
+
+export async function attemptBookingLinePush(
+  organizationId: string, notificationId: string,
+): Promise<{ status: string; message: string }> {
+  const client = db();
+  if (!client) return { status: "FAILED", message: "伺服器尚未設定 SUPABASE_SERVICE_ROLE_KEY" };
+  return attemptPush(client, organizationId, notificationId);
 }
 
 export { buildStaffApprovedMessage };

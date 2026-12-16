@@ -6,6 +6,7 @@ import { Card } from "@/components/ui/Card";
 import { LineAutomationCard } from "@/features/line/automations/LineAutomationCard";
 import { LineAutomationRuleEditor } from "@/features/line/automations/LineAutomationRuleEditor";
 import { LineCustomerBindingsCard } from "@/features/line/automations/LineCustomerBindingsCard";
+import { LineAppointmentReminderResponsesCard } from "@/features/line/automations/LineAppointmentReminderResponsesCard";
 import { canShowLineAutomations } from "@/lib/line/automations/access";
 import {
   loadLineAutomationRules,
@@ -156,6 +157,8 @@ export function LineAutomationsWorkspace() {
       </section>
 
       <LineCustomerBindingsCard organizationId={organization.id} />
+
+      <LineAppointmentReminderResponsesCard organizationId={organization.id} />
 
       <div className="space-y-3" data-line-automation-catalog>
         {LINE_AUTOMATION_CATALOG.map((definition) => (

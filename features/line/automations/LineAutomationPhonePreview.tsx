@@ -14,6 +14,7 @@ export function LineAutomationPhonePreview({
   selectedId,
   onSelectTemplate,
   compact = false,
+  confirmQuestion,
 }: {
   officialName: string;
   templateTitle: string;
@@ -22,6 +23,8 @@ export function LineAutomationPhonePreview({
   selectedId: LineAutomationId;
   onSelectTemplate?: (id: LineAutomationId) => void;
   compact?: boolean;
+  /** When set, quickReplies render as LINE confirm-template buttons. */
+  confirmQuestion?: string;
 }) {
   return (
     <section
@@ -61,11 +64,33 @@ export function LineAutomationPhonePreview({
                 compact ? "min-h-[200px]" : "min-h-[320px]",
               )}
             >
-              <div className="max-w-[88%] rounded-2xl rounded-tl-md bg-white px-3 py-2.5 text-[13px] leading-relaxed text-text whitespace-pre-wrap shadow-sm">
+              <div className="max-w-[88%] break-words rounded-2xl rounded-tl-md bg-white px-3 py-2.5 text-[13px] leading-relaxed text-text whitespace-pre-wrap shadow-sm">
                 {textBody || "尚未輸入文字"}
               </div>
               <p className="pl-1 text-[10px] text-white/80">10:00</p>
-              {quickReplies.length > 0 ? (
+              {confirmQuestion && quickReplies.length > 0 ? (
+                <div
+                  data-line-automation-confirm-preview
+                  className="max-w-[88%] overflow-hidden rounded-2xl rounded-tl-md bg-white shadow-sm"
+                >
+                  <p className="break-words px-3 py-2.5 text-[13px] leading-relaxed text-text">
+                    {confirmQuestion}
+                  </p>
+                  <div className="grid grid-cols-2 border-t border-[#EEE]">
+                    {quickReplies.slice(0, 2).map((reply, index) => (
+                      <span
+                        key={reply.id}
+                        className={
+                          "break-words px-2 py-2 text-center text-[12px] font-medium text-[#1A6B3C]"
+                          + (index === 1 ? " border-l border-[#EEE]" : "")
+                        }
+                      >
+                        {reply.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : quickReplies.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {quickReplies.map((reply) => (
                     <span

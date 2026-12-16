@@ -23,6 +23,10 @@
     {
       "path": "/api/cron/booking-approval-reminders",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/appointment-reminders",
+      "schedule": "* * * * *"
     }
   ]
 }
