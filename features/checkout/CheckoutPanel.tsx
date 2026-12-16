@@ -233,6 +233,15 @@ export function CheckoutPanel({
   const formalRequest = useRef<{draftId:string;checkoutId:string} | null>(null);
 
   const [error, setError] = useState("");
+  useEffect(() => {
+    const onConfirmationOutcome = (event: Event) => {
+      const message = (event as CustomEvent<{ message?: string }>).detail?.message;
+      if (message) setError(message);
+    };
+    window.addEventListener("customer-confirmation-outcome", onConfirmationOutcome);
+    return () =>
+      window.removeEventListener("customer-confirmation-outcome", onConfirmationOutcome);
+  }, []);
   const [addOpen, setAddOpen] = useState(false);
   const [discountType, setDiscountType] = useState<DiscountType>("ORDER_FIXED");
   const [discountValue, setDiscountValue] = useState("");

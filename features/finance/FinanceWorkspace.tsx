@@ -57,6 +57,7 @@ const FINANCE_TABS = [
   { href: "/staff/finance/income", label: "收入紀錄" },
   { href: "/staff/finance/expenses", label: "支出記帳" },
   { href: "/staff/finance/reports", label: "營運報表" },
+  { href: "/staff/finance/customer-confirmations", label: "客人確認" },
 ] as const;
 
 function comparisonClass(kind: FinanceComparison["kind"]): string {
