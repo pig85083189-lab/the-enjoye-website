@@ -28,6 +28,12 @@ export type LineAutomationTemplateCard = {
   accent: string;
 };
 
+export type LineAutomationTemplateVariable = {
+  token: string;
+  label: string;
+  previewValue: string;
+};
+
 export type LineAutomationDefinition = {
   id: LineAutomationId;
   title: string;
@@ -41,6 +47,13 @@ export type LineAutomationDefinition = {
   previewTitle: string;
   demoTemplate: string;
   quickReplies: readonly LineAutomationQuickReply[];
+  /** Plain-language setup guidance: data source + what is still missing. */
+  setupHint: string;
+  /** Variables the owner may insert; rendered in preview, and by the
+   *  future sender before any real send is opened. */
+  templateVariables: readonly LineAutomationTemplateVariable[];
+  /** True only when a real sender exists for this automation today. */
+  sendLive: boolean;
 };
 
 export type LineAutomationDraft = {

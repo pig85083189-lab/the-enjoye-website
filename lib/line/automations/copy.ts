@@ -2,7 +2,7 @@ export const LINE_AUTOMATION_PAGE_TITLE = "LINE 自動通知";
 export const LINE_AUTOMATION_PAGE_SUBTITLE = "輕鬆管理顧客通知與關懷";
 
 export const LINE_AUTOMATION_NOT_LIVE_HINT =
-  "自動通知尚未正式啟用，不會發送 LINE 訊息。";
+  "生日祝福、節慶祝福、滿意度調查、優惠券到期提醒：現在可以先設定好，設定會儲存到雲端，但還不會發送 LINE，等確認後才開啟正式發送。預約提醒已接上正式發送，依下方開關與正式發送設定運作。";
 export const LINE_AUTOMATION_LOCAL_DRAFT_HINT =
   "開關與規則僅本機預覽，不會寫入資料庫，也不會建立排程。";
 export const LINE_AUTOMATION_STATS_EMPTY_HINT =
@@ -13,6 +13,10 @@ export const LINE_AUTOMATION_HISTORY_SUBTITLE = "查看自動通知發送紀錄"
 export const LINE_AUTOMATION_BACK_TO_MANAGE = "返回通知管理";
 export const LINE_AUTOMATION_PREVIEW_MODE_LABEL = "預覽模式，尚未發送";
 export const LINE_AUTOMATION_LOCAL_ONLY_BADGE = "尚未啟用";
+export const LINE_AUTOMATION_LOAD_FAILED_HINT =
+  "讀不到已儲存的自動通知設定，下方顯示的是預設值，請重新整理後再確認，不要直接儲存覆蓋。";
+export const LINE_AUTOMATION_TOGGLE_FAILED_HINT =
+  "開關沒有儲存成功，狀態維持原樣，請檢查網路後再試一次。";
 export const LINE_AUTOMATION_LOCAL_PREVIEW_BADGE = "本機預覽中";
 export const LINE_AUTOMATION_EMPTY_STAT = "—";
 export const LINE_AUTOMATION_EMPTY_STAT_CAPTION = "尚無資料";
@@ -22,7 +26,7 @@ export const LINE_AUTOMATION_SAVE_LABEL = "儲存設定";
 export const LINE_AUTOMATION_SAVE_CLOSED_LABEL = "儲存設定（尚未開放）";
 export const LINE_AUTOMATION_STATUS_OFF = "未啟用";
 export const LINE_AUTOMATION_SENT_THIS_MONTH = "本月已發送";
-export const LINE_AUTOMATION_ENABLED_COUNT = "已啟用通知";
+export const LINE_AUTOMATION_ENABLED_COUNT = "已開啟通知";
 export const LINE_AUTOMATION_HISTORY_ENTRY = "發送紀錄";
 export const LINE_AUTOMATION_LAB_ENTRY = "開發測試專區";
 export const LINE_AUTOMATION_LAB_TITLE = "LINE 自動通知開發測試專區";
@@ -32,7 +36,7 @@ export const LINE_AUTOMATION_TIMING_LABEL = "發送時間";
 export const LINE_AUTOMATION_TEMPLATE_LABEL = "訊息範本";
 export const LINE_AUTOMATION_OWNER_ONLY = "只有店長可以使用 LINE 自動通知";
 export const LINE_AUTOMATION_EDITOR_WARNING =
-  "設定會儲存到此店家，但不會發送 LINE 訊息。";
+  "設定會儲存到雲端（重新整理還在）。生日／節慶／滿意度／優惠券目前不會發送 LINE，等確認後才開啟正式發送。";
 export const LINE_AUTOMATION_REMINDER_DEV_TITLE = "預約提醒開發狀態";
 export const LINE_AUTOMATION_REMINDER_DEV_HINT =
   "Phase 3A：先完成測試 LINE。本機可預覽排程，不會寫入正式資料庫，也不會發送 LINE。";

@@ -20,7 +20,6 @@ import { LINE_AUTOMATION_CATALOG, LINE_AUTOMATION_TABS } from "@/lib/line/automa
 import {
   LINE_AUTOMATION_EMPTY_STAT,
   LINE_AUTOMATION_FLAG_CLOSED,
-  LINE_AUTOMATION_LOCAL_ONLY_BADGE,
   LINE_AUTOMATION_NOT_LIVE_HINT,
   LINE_AUTOMATION_PREVIEW_MODE_LABEL,
   LINE_AUTOMATION_REMINDER_DEV_HINT,
@@ -184,7 +183,7 @@ describe("LINE automation access and page wiring", () => {
     );
     expect(card).toContain(definition.title);
     expect(card).toContain(definition.description);
-    expect(card).toContain(LINE_AUTOMATION_LOCAL_ONLY_BADGE);
+    expect(card).toContain("未開啟");
     expect(card).toContain('data-checked="false"');
     expect(card).not.toMatch(
       /<button[^>]*data-line-automation-switch="true"[^>]*\sdisabled[\s>]|<button[^>]*\sdisabled[\s>][^>]*data-line-automation-switch/,
