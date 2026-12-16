@@ -446,3 +446,62 @@ export async function resolveAppointmentReminderBalances(input: {
     return UNKNOWN_REMINDER_BALANCES;
   }
 }
+
+/**
+ * Coupon-expiry sender support: the exact ticket_wallet_entries
+ * member_keys that belong to one Booking customer, resolved through
+ * the same verified identity chain as the reminder balances.
+ * Returns null when identity is unresolved/ambiguous or Finance is
+ * unavailable: the caller must not remind anyone in that case.
+ * Phone variants are included only when the phone belongs solely to
+ * the resolved customer(s) in this organization (same rule as
+ * couponCount above). Read-only.
+ */
+export async function resolveFinanceTicketMemberKeys(input: {
+  organizationId: string;
+  bookingCustomerId: string;
+  bookingCustomerAppId?: string | null;
+  db?: Db | null;
+}): Promise<{ organizationDbId: string; memberKeys: string[] } | null> {
+  const organizationId = input.organizationId.trim();
+  const bookingCustomerId = input.bookingCustomerId.trim();
+  const bookingKeys = [...new Set(
+    [bookingCustomerId, str(input.bookingCustomerAppId)].filter(Boolean),
+  )];
+  if (!organizationId || !bookingCustomerId || !bookingKeys.length) return null;
+  const db = input.db === undefined ? createBeautyOsFinanceClient() : input.db;
+  if (!db) return null;
+  try {
+    const orgs = rowsOf(await db.from("organizations")
+      .select("id")
+      .eq("app_id", organizationId)
+      .limit(2) as QueryResult);
+    if (!orgs || orgs.length !== 1 || !str(orgs[0]!.id)) return null;
+    const organizationDbId = str(orgs[0]!.id);
+    const customers = await resolveFinanceCustomers(
+      db, organizationDbId, bookingKeys, bookingCustomerId,
+    );
+    if (!customers) return null;
+    const customerIds = customers.map((customer) => customer.id);
+    const memberKeys = new Set<string>();
+    for (const customer of customers) {
+      memberKeys.add(customer.id);
+      if (customer.appId) memberKeys.add(customer.appId);
+    }
+    for (const phone of new Set(customers.map((c) => c.phone).filter(Boolean))) {
+      const owners = rowsOf(await db.from("customers")
+        .select("id")
+        .eq("organization_id", organizationDbId)
+        .eq("phone", phone)
+        .limit(5) as QueryResult);
+      if (!owners) return null;
+      const ownerIds = owners.map((row) => str(row.id)).filter(Boolean);
+      if (ownerIds.length && ownerIds.every((id) => customerIds.includes(id))) {
+        for (const variant of reminderPhoneVariants(phone)) memberKeys.add(variant);
+      }
+    }
+    return { organizationDbId, memberKeys: [...memberKeys] };
+  } catch {
+    return null;
+  }
+}
