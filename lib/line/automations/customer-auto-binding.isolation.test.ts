@@ -12,6 +12,20 @@ const OTHER = "Ufedcba9876543210fedcba9876543210";
 const ORG_UUID = "f59c48df-68d1-4718-822c-f03e21aa5d9d";
 const ORG_APP_ID = "org-the-enjoye";
 const CUSTOMER = "22222222-2222-4222-8222-222222222222";
+const ACTIVE_CUSTOMER = "33333333-3333-4333-8333-333333333333";
+
+function currentBinding(customerUuid: string) {
+  return {
+    verified: true,
+    status: "active",
+    confirmedAt: "2026-12-01T00:00:00Z",
+    boundAt: "2026-12-01T00:00:00Z",
+    unboundAt: null,
+    blockedAt: null,
+    customerUuid,
+    organizationAppId: ORG_APP_ID,
+  };
+}
 
 function idToken(aud = "1234567890"): string {
   const payload = Buffer.from(JSON.stringify({ aud })).toString("base64url");
@@ -44,7 +58,7 @@ function deps(overrides: Partial<LineAutoBindingDeps> = {}) {
       },
     ],
     loadOrganizationAppId: async () => ORG_APP_ID,
-    loadCustomerActive: async () => true,
+    loadCustomerState: async () => "active" as const,
     loadBindings: async () => [],
     checkOfficialAccountFriend: async () => true,
     encryptLineUserId: () => ({ cipher: "v1.iv.tag.data", keyId: "line-cred-v1" }),
@@ -173,21 +187,81 @@ describe("LINE customer auto-binding (backend)", () => {
 
   it("already bound to same customer is idempotent, no RPC write", async () => {
     const { deps: d, rpcCalls } = deps({
-      loadBindings: async () => [
-        {
-          verified: true,
-          status: "active",
-          confirmedAt: "2026-12-01T00:00:00Z",
-          boundAt: "2026-12-01T00:00:00Z",
-          unboundAt: null,
-          blockedAt: null,
-          customerUuid: CUSTOMER,
-          organizationAppId: ORG_APP_ID,
-        },
-      ],
+      loadBindings: async () => [currentBinding(CUSTOMER)],
     });
     const res = await runLineCustomerAutoBinding(input, d);
     expect(res.body.status).toBe("already_bound");
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it("verified link to archived customer is identity_unmapped, never guessed", async () => {
+    const { deps: d, rpcCalls } = deps({
+      loadCustomerState: async () => "inactive" as const,
+    });
+    const res = await runLineCustomerAutoBinding(input, d);
+    expect(res.httpStatus).toBe(200);
+    expect(res.body).toEqual({
+      ok: false,
+      status: "identity_unmapped",
+      error_code: "identity_customer_inactive",
+    });
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it("verified link to missing customer is identity_unmapped", async () => {
+    const { deps: d, rpcCalls } = deps({
+      loadCustomerState: async () => "missing" as const,
+    });
+    const res = await runLineCustomerAutoBinding(input, d);
+    expect(res.body).toEqual({
+      ok: false,
+      status: "identity_unmapped",
+      error_code: "identity_customer_missing",
+    });
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it("customer lookup failure is identity_lookup_failed, not conflict", async () => {
+    const { deps: d, rpcCalls } = deps({
+      loadCustomerState: async () => null,
+    });
+    const res = await runLineCustomerAutoBinding(input, d);
+    expect(res.httpStatus).toBe(503);
+    expect(res.body.error_code).toBe("identity_lookup_failed");
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it("store-code binding on active customer wins over stale archived link", async () => {
+    const { deps: d, rpcCalls } = deps({
+      loadCustomerState: async (_org, customerId) =>
+        customerId === ACTIVE_CUSTOMER
+          ? ("active" as const)
+          : ("inactive" as const),
+      loadBindings: async () => [currentBinding(ACTIVE_CUSTOMER)],
+    });
+    const res = await runLineCustomerAutoBinding(input, d);
+    expect(res.body.status).toBe("already_bound");
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it("active link vs binding on another active customer stays conflict", async () => {
+    const { deps: d, rpcCalls } = deps({
+      loadBindings: async () => [currentBinding(ACTIVE_CUSTOMER)],
+    });
+    const res = await runLineCustomerAutoBinding(input, d);
+    expect(res.httpStatus).toBe(409);
+    expect(res.body.status).toBe("conflict");
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it("archived link vs binding on another inactive customer stays conflict", async () => {
+    const { deps: d, rpcCalls } = deps({
+      loadCustomerState: async () => "inactive" as const,
+      loadBindings: async () => [currentBinding(ACTIVE_CUSTOMER)],
+    });
+    const res = await runLineCustomerAutoBinding(input, d);
+    expect(res.httpStatus).toBe(409);
+    expect(res.body.status).toBe("conflict");
     expect(rpcCalls).toHaveLength(0);
   });
 
