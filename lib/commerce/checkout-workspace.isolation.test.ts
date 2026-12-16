@@ -777,6 +777,39 @@ describe("remote settled appointments", () => {
     expect(attached.amountMinor).toBe(207000);
   });
 
+  it("does not revive the stale item transaction when hydrate is voided", () => {
+    const items = buildRemoteCommerceWorkspaceItems({
+      candidates: [candidate("apt-void")],
+      transactions: [],
+      locationId: LOC,
+    });
+    const stale = {
+      ...items[0],
+      paid: true,
+      transactionId: "tx-void",
+      transaction: tx({
+        id: "tx-void",
+        customerId: "c-1",
+        appointmentAppId: "apt-void",
+        status: "COMPLETED",
+        total: 207000,
+      }),
+    };
+    const attached = attachRemoteCommerceDraft(
+      stale,
+      draft({ id: "chk-void", customerId: "c-1", total: 207000, status: "OPEN" }),
+      tx({
+        id: "tx-void",
+        customerId: "c-1",
+        appointmentAppId: "apt-void",
+        status: "VOIDED",
+        total: 207000,
+      }),
+    );
+    expect(attached.paid).toBe(false);
+    expect(attached.transaction).toBeNull();
+  });
+
   it("still attaches a completed transaction as settled", () => {
     const items = buildRemoteCommerceWorkspaceItems({
       candidates: [candidate("apt-done")],

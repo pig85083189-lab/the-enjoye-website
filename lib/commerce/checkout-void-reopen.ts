@@ -15,7 +15,14 @@
  * - A COMPLETED draft with no COMPLETED transaction behind it is the
  *   voided attempt: the server reopens it (status OPEN, tender cleared)
  *   before returning the bundle, so save/settle run on an open draft
- *   and produce a new receipt + a new customer confirmation.
+ *   and produce a new receipt + a new customer confirmation. The
+ *   hydrate RPC only returns completed transactions, so after a void
+ *   its transaction is null, not VOIDED (Jun's 2026-12-16 video:
+ *   plan stayed "none", draft stayed COMPLETED, panel showed the
+ *   green 已結帳 with no 原單已作廢 notice). The plan therefore keys
+ *   on "COMPLETED draft, transaction not COMPLETED", and the server
+ *   re-checks the draft's transactions in the DB (a VOIDED row must
+ *   exist, no COMPLETED row may) before reopening anything.
  * - If the draft cannot be reopened, the panel stays read-only with a
  *   plain message instead of letting staff collect against a draft the
  *   settle RPC will reject.
@@ -28,21 +35,30 @@ export type VoidReopenPlan =
    *  the voided transaction stays on the bundle only so the panel can
    *  show the 原單已作廢 notice. It must not settle or supply tender. */
   | "editable_voided_attempt"
-  /** Completed draft whose only transaction is voided: reopen the
-   *  draft server-side, clear its tender, then re-hydrate. */
+  /** Completed draft with no completed transaction (voided receipt;
+   *  hydrate transaction is VOIDED or, normally, null): reopen the
+   *  draft server-side, clear its tender, then re-hydrate. The server
+   *  verifies a VOIDED transaction really exists first. */
   | "reopen_completed_draft";
 
 export function planVoidedHydrateRepair(input: {
   draftStatus: string | null | undefined;
   transactionStatus: string | null | undefined;
 }): VoidReopenPlan {
-  if (input.transactionStatus !== "VOIDED") return "none";
-  if (input.draftStatus === "COMPLETED") return "reopen_completed_draft";
-  if (input.draftStatus === "OPEN" || input.draftStatus === "READY") {
+  if (
+    input.draftStatus === "COMPLETED" &&
+    input.transactionStatus !== "COMPLETED"
+  ) {
+    return "reopen_completed_draft";
+  }
+  if (
+    (input.draftStatus === "OPEN" || input.draftStatus === "READY") &&
+    input.transactionStatus === "VOIDED"
+  ) {
     return "editable_voided_attempt";
   }
-  // Unknown draft state with a voided transaction: do not guess a
-  // repair; the panel guard below keeps it read-only with a message.
+  // Genuinely settled, normally unpaid, or unknown draft state: do
+  // not guess a repair; the panel guard below stays fail-closed.
   return "none";
 }
 
@@ -57,7 +73,18 @@ export function isCheckoutPanelReadOnly(input: {
   kind: string;
   draftStatus: string | null | undefined;
   transactionStatus: string | null | undefined;
+  /** Server confirmed the original receipt was voided and reopened
+   *  the draft; hydrate transaction may be null, so this flag is the
+   *  only void signal the panel gets. */
+  voidedReceipt?: boolean;
 }): boolean {
+  if (
+    (input.voidedReceipt || input.transactionStatus === "VOIDED") &&
+    input.draftStatus !== "COMPLETED" &&
+    input.transactionStatus !== "COMPLETED"
+  ) {
+    return false;
+  }
   if (input.paid || input.kind === "transaction") return true;
   if (input.transactionStatus === "COMPLETED") return true;
   if (input.draftStatus === "COMPLETED") return true;

@@ -39,7 +39,13 @@ function requireClient(): CommerceWriteClient {
   return client;
 }
 
-type CommerceBundle = { draft: CheckoutDraft; transaction: Transaction | null };
+type CommerceBundle = {
+  draft: CheckoutDraft;
+  transaction: Transaction | null;
+  /** 原單已作廢、草稿已重開：hydrate transaction 可能為 null，
+   *  面板靠這個旗標顯示提示並解除唯讀。 */
+  voidedReceipt?: boolean;
+};
 
 /** Checkout completed but no member confirmation was created: warn staff
  *  beside the checkout panel (it listens for this event). Never blocks
@@ -102,7 +108,7 @@ export type CommerceRemoteDraftState =
   | { status: "off" }
   | { status: "idle" }
   | { status: "loading" }
-  | { status: "data"; draft: CheckoutDraft; transaction: Transaction | null }
+  | { status: "data"; draft: CheckoutDraft; transaction: Transaction | null; voidedReceipt?: boolean }
   | { status: "error"; message: string };
 
 export function useCommerceRemoteDraft(input: {
@@ -125,7 +131,7 @@ export function useCommerceRemoteDraft(input: {
         if (cancelled) return;
         setResult({
           key: requestKey,
-          state: { status: "data", draft: bundle.draft, transaction: bundle.transaction },
+          state: { status: "data", draft: bundle.draft, transaction: bundle.transaction, voidedReceipt: bundle.voidedReceipt },
         });
       } catch (error: unknown) {
         if (cancelled) return;

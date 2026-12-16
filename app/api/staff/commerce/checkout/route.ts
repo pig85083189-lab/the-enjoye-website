@@ -102,75 +102,166 @@ async function proxyRpc(fn: string, args: Record<string, unknown>) {
 
 type CommerceBundle = ReturnType<typeof commerceBundleFromRemoteJson>;
 
+/** Hydrate bundle plus the void flag: after a void the hydrate RPC
+ *  returns no transaction (it only returns completed ones), so the
+ *  panel needs this explicit signal to show 原單已作廢 and unlock. */
+type HydrateBundle = CommerceBundle & { voidedReceipt?: boolean };
+
 /**
  * 作廢後重新結帳：voiding flips the transaction to VOIDED but leaves the
  * checkout draft COMPLETED, so hydrate hands back a settled-looking
- * bundle and the panel locks on「已結帳」. When the bundle's only
- * transaction is VOIDED, reopen that draft (tender cleared, staff must
- * re-pick the payment method) and re-hydrate for a fresh revision, so
- * save/settle produce a new receipt and a new customer confirmation.
- * Fail-closed: any doubt (a COMPLETED transaction still exists, a read
- * or write fails) returns the original bundle, and the panel stays
- * read-only with a plain「先不要收款」notice instead of collecting
- * against a draft the settle RPC would reject.
+ * bundle and the panel locks on「已結帳」. The hydrate RPC only returns
+ * completed transactions, so after a void bundle.transaction is null
+ * (not VOIDED) while the draft is still COMPLETED — that shape is the
+ * trigger. Before reopening, verify in the DB that this draft really
+ * has a VOIDED transaction and no COMPLETED one (fail-closed: never
+ * reopen a completed draft with no void record), then reopen it
+ * (tender cleared, staff must re-pick the payment method) and
+ * re-hydrate for a fresh revision, so save/settle produce a new
+ * receipt and a new customer confirmation. Any doubt returns the
+ * original bundle and the panel stays read-only with a plain
+ *「先不要收款」notice instead of collecting against a draft the settle
+ * RPC would reject. Every skip/failure logs a fixed code only — no
+ * identifiers or amounts.
  */
 async function repairVoidedHydrateBundle(
   bundle: CommerceBundle,
   appointmentId: string,
   treatmentId: string,
-): Promise<CommerceBundle> {
+): Promise<HydrateBundle> {
   const plan = planVoidedHydrateRepair({
     draftStatus: bundle.draft.status,
     transactionStatus: bundle.transaction?.status,
   });
   if (plan !== "reopen_completed_draft") return bundle;
   const admin = createServiceRoleClient();
-  if (!admin) return bundle;
+  if (!admin) {
+    console.error("[commerce/checkout] void_repair_skipped_no_admin_client");
+    return bundle;
+  }
   const draftRow = await admin
     .from("checkout_drafts")
     .select("id,status")
     .eq("app_id", bundle.draft.id)
     .maybeSingle();
-  if (draftRow.error || !draftRow.data?.id || draftRow.data.status !== "COMPLETED") {
+  if (draftRow.error) {
+    console.error("[commerce/checkout] void_repair_failed_draft_read");
     return bundle;
   }
-  const completed = await admin
+  if (!draftRow.data?.id || draftRow.data.status !== "COMPLETED") {
+    console.error("[commerce/checkout] void_repair_skipped_draft_not_completed");
+    return bundle;
+  }
+  const transactions = await admin
     .from("transactions")
-    .select("id")
-    .eq("checkout_draft_id", draftRow.data.id)
-    .eq("status", "COMPLETED")
-    .limit(1);
-  if (completed.error || (completed.data?.length ?? 0) > 0) return bundle;
+    .select("status")
+    .eq("checkout_draft_id", draftRow.data.id);
+  if (transactions.error) {
+    console.error("[commerce/checkout] void_repair_failed_transactions_read");
+    return bundle;
+  }
+  const statuses = (transactions.data ?? []).map((row) => row.status);
+  if (statuses.includes("COMPLETED")) {
+    console.error("[commerce/checkout] void_repair_skipped_completed_exists");
+    return bundle;
+  }
+  if (!statuses.includes("VOIDED")) {
+    console.error("[commerce/checkout] void_repair_skipped_no_voided");
+    return bundle;
+  }
+  // From here the void is DB-confirmed: keep voidedReceipt on the
+  // bundle even if reopening fails, so the panel shows「原單已作廢，
+  // 尚不能重新結帳」instead of a misleading green「已結帳」.
+  const voidedBundle: HydrateBundle = { ...bundle, voidedReceipt: true };
   const cleared = await admin
     .from("checkout_payments")
     .delete()
     .eq("checkout_draft_id", draftRow.data.id);
-  if (cleared.error) return bundle;
+  if (cleared.error) {
+    console.error("[commerce/checkout] void_repair_failed_clear_payments");
+    return voidedBundle;
+  }
   const reopened = await admin
     .from("checkout_drafts")
     .update({ status: "OPEN" })
     .eq("id", draftRow.data.id)
     .eq("status", "COMPLETED")
     .select("id");
-  if (reopened.error || !reopened.data?.length) return bundle;
+  if (reopened.error || !reopened.data?.length) {
+    console.error("[commerce/checkout] void_repair_failed_reopen_draft");
+    return voidedBundle;
+  }
   try {
     const fresh = await proxyRpc(COMMERCE_HYDRATE_RPC, {
       p_appointment_app_id: appointmentId,
       p_treatment_app_id: treatmentId,
     });
-    if (fresh.draft.status === "COMPLETED") return bundle;
+    if (fresh.draft.status === "COMPLETED") {
+      console.error("[commerce/checkout] void_repair_failed_fresh_draft_completed");
+      return voidedBundle;
+    }
     return {
       ...fresh,
-      // Keep the voided receipt on the bundle only so the panel can
+      voidedReceipt: true,
+      // Keep a voided receipt on the bundle only so the panel can
       // show「原單已作廢，可以重新結帳」; it never settles the panel.
+      // Normally bundle.transaction is null here and the flag alone
+      // carries the notice.
       transaction:
         fresh.transaction?.status === "COMPLETED"
           ? fresh.transaction
           : bundle.transaction,
     };
   } catch {
-    return bundle;
+    console.error("[commerce/checkout] void_repair_failed_rehydrate");
+    return voidedBundle;
   }
+}
+
+/**
+ * Repair authorization must not depend on the finance checkout source:
+ * a customer missing a member number (客人缺少會員編號) makes
+ * readBookingCheckoutSource return null, which previously skipped the
+ * repair entirely and left the panel locked on「已結帳」. Authorize
+ * against the draft's own organization instead. Fail-closed: any
+ * lookup doubt skips the repair with a fixed log code.
+ */
+async function canRepairVoidedDraft(draftAppId: string): Promise<boolean> {
+  const admin = createServiceRoleClient();
+  if (!admin) {
+    console.error("[commerce/checkout] void_repair_skipped_no_admin_client");
+    return false;
+  }
+  const draftRow = await admin
+    .from("checkout_drafts")
+    .select("organization_id")
+    .eq("app_id", draftAppId)
+    .maybeSingle();
+  if (draftRow.error || !draftRow.data?.organization_id) {
+    console.error("[commerce/checkout] void_repair_skipped_draft_org_not_found");
+    return false;
+  }
+  const organization = await admin
+    .from("organizations")
+    .select("app_id")
+    .eq("id", draftRow.data.organization_id)
+    .maybeSingle();
+  const organizationAppId =
+    typeof organization.data?.app_id === "string"
+      ? organization.data.app_id.trim()
+      : "";
+  if (organization.error || !organizationAppId) {
+    console.error("[commerce/checkout] void_repair_skipped_org_not_found");
+    return false;
+  }
+  const identity = await getAuthenticatedStaffMembership({
+    organizationId: organizationAppId,
+  });
+  if (identity.status !== "ok" || !canCheckout(identity.membership)) {
+    console.error("[commerce/checkout] void_repair_skipped_not_authorized");
+    return false;
+  }
+  return true;
 }
 
 export async function POST(request: Request) {
@@ -195,16 +286,29 @@ export async function POST(request: Request) {
       const appointmentId = typeof body.appointmentId === "string" ? body.appointmentId.trim() : "";
       const treatmentId = typeof body.treatmentId === "string" ? body.treatmentId.trim() : "";
       if (!appointmentId || !treatmentId) return fail(400, "目前無法完成結帳，請稍後再試");
-      let bundle = await proxyRpc(COMMERCE_HYDRATE_RPC, {
+      let bundle: HydrateBundle = await proxyRpc(COMMERCE_HYDRATE_RPC, {
         p_appointment_app_id: appointmentId,
         p_treatment_app_id: treatmentId,
       });
       const actor = await getServerStaffAuthUser();
+      // 作廢後重新結帳 repair is decoupled from the finance source:
+      // authorize by the draft's own organization so a customer
+      // without a member number cannot block re-checkout.
+      const voidPlan = planVoidedHydrateRepair({
+        draftStatus: bundle.draft.status,
+        transactionStatus: bundle.transaction?.status,
+      });
+      if (voidPlan === "reopen_completed_draft") {
+        if (!actor) {
+          console.error("[commerce/checkout] void_repair_skipped_no_actor");
+        } else if (await canRepairVoidedDraft(bundle.draft.id)) {
+          bundle = await repairVoidedHydrateBundle(bundle, appointmentId, treatmentId);
+        }
+      }
       const source = await readBookingCheckoutSource(bundle.draft.id);
       if (actor && source) {
         const identity = await getAuthenticatedStaffMembership({ organizationId: source.organizationAppId });
         if (identity.status === "ok" && canCheckout(identity.membership)) {
-          bundle = await repairVoidedHydrateBundle(bundle, appointmentId, treatmentId);
           try {
             checkoutStage = "open_finance_checkout";
         await callBookingSourceCheckout("open_booking_source_checkout", {
