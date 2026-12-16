@@ -357,15 +357,18 @@ export function attachRemoteCommerceDraft(
 ): CheckoutWorkspaceItem {
   if (!draft && !transaction) return item;
   const paid = Boolean(transaction && transaction.status === "COMPLETED");
+  // A VOIDED receipt never settles the row and must not supply the
+  // amount/transaction for the re-checkout attempt (原單已作廢).
+  const settledTransaction = paid ? transaction : null;
   return {
     ...item,
     draftId: draft?.id ?? item.draftId,
-    transactionId: transaction?.id ?? item.transactionId,
-    amountMinor: transaction?.total ?? draft?.total ?? item.amountMinor,
+    transactionId: settledTransaction?.id ?? item.transactionId,
+    amountMinor: settledTransaction?.total ?? draft?.total ?? item.amountMinor,
     paid,
     status: paid ? { kind: "paid", title: "已結帳" } : item.status,
     draft: draft ?? item.draft,
-    transaction: transaction ?? item.transaction,
+    transaction: settledTransaction ?? item.transaction,
   };
 }
 

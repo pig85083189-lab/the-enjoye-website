@@ -26,6 +26,7 @@ import { getAuthenticatedStaffMembership, getServerStaffAuthUser } from "@/lib/s
 import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { ensureConfirmationForDraft } from "@/lib/customer-confirmation/server";
+import { planVoidedHydrateRepair } from "@/lib/commerce/checkout-void-reopen";
 
 export const dynamic = "force-dynamic";
 
@@ -99,6 +100,79 @@ async function proxyRpc(fn: string, args: Record<string, unknown>) {
   return commerceBundleFromRemoteJson(result.data);
 }
 
+type CommerceBundle = ReturnType<typeof commerceBundleFromRemoteJson>;
+
+/**
+ * 作廢後重新結帳：voiding flips the transaction to VOIDED but leaves the
+ * checkout draft COMPLETED, so hydrate hands back a settled-looking
+ * bundle and the panel locks on「已結帳」. When the bundle's only
+ * transaction is VOIDED, reopen that draft (tender cleared, staff must
+ * re-pick the payment method) and re-hydrate for a fresh revision, so
+ * save/settle produce a new receipt and a new customer confirmation.
+ * Fail-closed: any doubt (a COMPLETED transaction still exists, a read
+ * or write fails) returns the original bundle, and the panel stays
+ * read-only with a plain「先不要收款」notice instead of collecting
+ * against a draft the settle RPC would reject.
+ */
+async function repairVoidedHydrateBundle(
+  bundle: CommerceBundle,
+  appointmentId: string,
+  treatmentId: string,
+): Promise<CommerceBundle> {
+  const plan = planVoidedHydrateRepair({
+    draftStatus: bundle.draft.status,
+    transactionStatus: bundle.transaction?.status,
+  });
+  if (plan !== "reopen_completed_draft") return bundle;
+  const admin = createServiceRoleClient();
+  if (!admin) return bundle;
+  const draftRow = await admin
+    .from("checkout_drafts")
+    .select("id,status")
+    .eq("app_id", bundle.draft.id)
+    .maybeSingle();
+  if (draftRow.error || !draftRow.data?.id || draftRow.data.status !== "COMPLETED") {
+    return bundle;
+  }
+  const completed = await admin
+    .from("transactions")
+    .select("id")
+    .eq("checkout_draft_id", draftRow.data.id)
+    .eq("status", "COMPLETED")
+    .limit(1);
+  if (completed.error || (completed.data?.length ?? 0) > 0) return bundle;
+  const cleared = await admin
+    .from("checkout_payments")
+    .delete()
+    .eq("checkout_draft_id", draftRow.data.id);
+  if (cleared.error) return bundle;
+  const reopened = await admin
+    .from("checkout_drafts")
+    .update({ status: "OPEN" })
+    .eq("id", draftRow.data.id)
+    .eq("status", "COMPLETED")
+    .select("id");
+  if (reopened.error || !reopened.data?.length) return bundle;
+  try {
+    const fresh = await proxyRpc(COMMERCE_HYDRATE_RPC, {
+      p_appointment_app_id: appointmentId,
+      p_treatment_app_id: treatmentId,
+    });
+    if (fresh.draft.status === "COMPLETED") return bundle;
+    return {
+      ...fresh,
+      // Keep the voided receipt on the bundle only so the panel can
+      // show「原單已作廢，可以重新結帳」; it never settles the panel.
+      transaction:
+        fresh.transaction?.status === "COMPLETED"
+          ? fresh.transaction
+          : bundle.transaction,
+    };
+  } catch {
+    return bundle;
+  }
+}
+
 export async function POST(request: Request) {
   if (!isCommerceRemoteWritePilotEnabled()) return fail(403, "目前無法完成結帳，請稍後再試");
   let body: Record<string, unknown>;
@@ -121,7 +195,7 @@ export async function POST(request: Request) {
       const appointmentId = typeof body.appointmentId === "string" ? body.appointmentId.trim() : "";
       const treatmentId = typeof body.treatmentId === "string" ? body.treatmentId.trim() : "";
       if (!appointmentId || !treatmentId) return fail(400, "目前無法完成結帳，請稍後再試");
-      const bundle = await proxyRpc(COMMERCE_HYDRATE_RPC, {
+      let bundle = await proxyRpc(COMMERCE_HYDRATE_RPC, {
         p_appointment_app_id: appointmentId,
         p_treatment_app_id: treatmentId,
       });
@@ -130,6 +204,7 @@ export async function POST(request: Request) {
       if (actor && source) {
         const identity = await getAuthenticatedStaffMembership({ organizationId: source.organizationAppId });
         if (identity.status === "ok" && canCheckout(identity.membership)) {
+          bundle = await repairVoidedHydrateBundle(bundle, appointmentId, treatmentId);
           try {
             checkoutStage = "open_finance_checkout";
         await callBookingSourceCheckout("open_booking_source_checkout", {

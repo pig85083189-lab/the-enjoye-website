@@ -33,6 +33,10 @@ import {
 } from "@/features/checkout/use-commerce-remote-write";
 import { REMOTE_DISABLED_PAYMENT_METHODS } from "@/lib/commerce/commerce-remote-payments";
 import {
+  isCheckoutPanelReadOnly,
+  voidedCheckoutNotice,
+} from "@/lib/commerce/checkout-void-reopen";
+import {
   remoteStoredValueBlockReason,
   remoteStoredValueStatusLabel,
   remoteStoredValueWalletFromBalanceResponse,
@@ -149,11 +153,19 @@ export function CheckoutPanel({
   const transaction = commerceRemoteWrite
     ? remoteTransaction ?? item.transaction
     : item.transaction;
-  const readOnly =
-    item.paid ||
-    item.kind === "transaction" ||
-    liveDraft?.status === "COMPLETED" ||
-    Boolean(transaction);
+  // Only a COMPLETED transaction settles the panel. A VOIDED receipt
+  // (原單已作廢) must not lock re-checkout; a still-COMPLETED draft
+  // behind it stays read-only until the server reopens it.
+  const readOnly = isCheckoutPanelReadOnly({
+    paid: item.paid,
+    kind: item.kind,
+    draftStatus: liveDraft?.status,
+    transactionStatus: transaction?.status,
+  });
+  const voidedNotice = voidedCheckoutNotice({
+    draftStatus: liveDraft?.status,
+    transactionStatus: transaction?.status,
+  });
 
   useEffect(() => {
     if (commerceRemoteRead) return;
@@ -1556,16 +1568,22 @@ export function CheckoutPanel({
             {showCourseBagCheckoutTest && !readOnly && commerceRemoteWrite && liveDraft && !pendingVoucher && !selectedRemotePackageId && (
               <CourseBagCheckoutTest key={`course-bag-test:${liveDraft.id}`} draftId={liveDraft.id} revision={liveDraft.updatedAt} />
             )}
-            {error ? (
-              <p className="mt-3 text-[12px] text-[#B07A4A]" role="alert">
-                {error}
-              </p>
-            ) : null}
+
           </div>
         </div>
 
         <div className="shrink-0 border-t border-border bg-surface px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <div ref={setWalletActionSlot} />
+          {voidedNotice ? (
+            <p role="status" className="mb-2 rounded-xl bg-[#faf5ed] px-3 py-2 text-[13px] font-medium text-text">
+              {voidedNotice}
+            </p>
+          ) : null}
+          {error ? (
+            <p className="mb-2 rounded-xl bg-[#fdf0ec] px-3 py-2 text-[13px] font-medium text-[#9c4a2f]" role="alert">
+              {error}
+            </p>
+          ) : null}
           {ticketPurchaseFeedback && !readOnly ? (
             <p role="status" className="mb-2 rounded-xl bg-[#faf5ed] px-3 py-2 text-[13px] font-medium text-text">
               {ticketPurchaseFeedback}
@@ -1594,7 +1612,9 @@ export function CheckoutPanel({
               }
               className="flex h-[50px] items-center justify-center rounded-2xl bg-[#E7F0EA] text-[15px] font-semibold text-[#5C7F66]"
             >
-              已結帳 {formatTwd(total)}
+              {transaction?.status === "VOIDED"
+                ? "原單已作廢，尚不能重新結帳"
+                : `已結帳 ${formatTwd(total)}`}
             </Link>
           ) : selectedRemotePackageId && commerceRemoteWrite ? (
             <div className="space-y-2">
