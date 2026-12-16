@@ -22,6 +22,14 @@ describe("ticket definitions", () => {
     expect(ticketAwardPolicyHint(course)).toContain("fixed_price");
   });
 
+  it("allows checking many existing courses and summarises the scope", () => {
+    const course = exampleTickets.find((t) => t.sessionPrice === 1240)!;
+    const many = Array.from({ length: 100 }, (_, i) => `課程${i + 1}`);
+    expect(validateTicket({ ...course, appliesTo: many })).toBeNull();
+    expect(validateTicket({ ...course, appliesTo: [...many, ...many, "課程201"] })).toContain("200");
+    expect(ticketSummary({ ...course, appliesTo: many })).toContain("等 100 項");
+  });
+
   it("maps a stored-value ticket to the existing topUpOnly policy", () => {
     expect(ticketAwardPolicyHint(exampleTickets[0])).toContain("topUpOnly");
     expect(ticketAwardPolicyHint(exampleTickets[0])).toContain("amount=15");
