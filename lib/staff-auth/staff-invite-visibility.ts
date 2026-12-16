@@ -109,18 +109,18 @@ export function deriveStaffInviteLifecycle(input: {
 }
 
 export function staffInviteLifecycleLabel(lifecycle: StaffInviteLifecycle): string {
-  if (lifecycle === "activated") return "已啟用";
-  if (lifecycle === "waiting_activation") return "等待啟用";
-  if (lifecycle === "send_failed") return "寄送失敗";
-  if (lifecycle === "expired") return "邀請已過期";
+  if (lifecycle === "activated") return "可登入";
+  if (lifecycle === "waiting_activation") return "等待設定密碼";
+  if (lifecycle === "send_failed") return "建立失敗";
+  if (lifecycle === "expired") return "登入連結已過期";
   return "尚未綁定登入帳號";
 }
 
 export function staffInviteSendButtonLabel(lifecycle: StaffInviteLifecycle): string {
   if (lifecycle === "waiting_activation" || lifecycle === "send_failed") {
-    return "重寄登入邀請";
+    return "重新建立登入帳號";
   }
-  return "寄送登入邀請";
+  return "建立登入帳號";
 }
 
 export function staffInviteSendMode(
@@ -144,8 +144,8 @@ export function loginBindingFromLifecycle(
 export function staffInviteBindingLabel(
   binding: "bound" | "unbound" | "pending",
 ): string {
-  if (binding === "bound") return "已啟用";
-  if (binding === "pending") return "等待啟用";
+  if (binding === "bound") return "可登入";
+  if (binding === "pending") return "等待設定密碼";
   return "尚未綁定登入帳號";
 }
 

@@ -27,7 +27,7 @@ export function validateStaffCreateInviteSelection(input: {
 }): string | null {
   if (!input.sendInvite) return null;
   if (!isValidStaffEmail(input.email)) {
-    return "寄送登入邀請需要有效的 Email";
+    return "建立登入帳號需要有效的 Email";
   }
   return null;
 }
@@ -41,13 +41,13 @@ export function formatStaffCreateInviteNotice(input: {
 }): string {
   if (!input.invite) return "員工已建立";
   if (input.invite.ok) {
-    return `員工已建立。${input.invite.message}`;
+    return `員工已建立，${input.invite.message}`;
   }
   if (input.invite.reason === "invite_send_closed") {
-    return "員工已建立。登入邀請尚未開放，系統沒有寄信或建立登入帳號。";
+    return "員工已建立。登入帳號尚未開放建立。";
   }
   if (input.invite.reason === "pilot_disabled") {
-    return "員工已建立。登入邀請功能尚未啟用，系統沒有寄信或建立登入帳號。";
+    return "員工已建立。登入帳號建立功能尚未開啟。";
   }
   return `員工已建立。${input.invite.message}`;
 }

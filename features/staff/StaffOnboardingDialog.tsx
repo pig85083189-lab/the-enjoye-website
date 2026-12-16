@@ -295,7 +295,7 @@ export function StaffOnboardingDialog({
             scheduleNotice = "七天雲端班表已建立";
           }
         }
-        let notice = "員工已建立於雲端，" + scheduleNotice + "。請確認登入啟用與會員預約時段。";
+        let notice = "員工已建立，" + scheduleNotice + "。";
         if (offerCreateInvite && sendInvite) {
           try {
             const invited = await inviteStaffLoginAction({
@@ -304,9 +304,9 @@ export function StaffOnboardingDialog({
               organizationId,
               mode: "invite",
             });
-            notice = formatStaffCreateInviteNotice({ invite: invited }) + "；" + scheduleNotice + "。請確認登入啟用與會員預約時段。";
+            notice = formatStaffCreateInviteNotice({ invite: invited }) + "。" + scheduleNotice + "。";
           } catch {
-            notice = "員工已建立，" + scheduleNotice + "，但登入邀請寄送失敗。請至員工詳情重新寄送，勿重複新增員工。";
+            notice = "員工已建立，" + scheduleNotice + "，但登入帳號建立失敗。請至員工詳情重試，勿重複新增員工。";
           }
         }
         onCreated({
@@ -388,7 +388,7 @@ export function StaffOnboardingDialog({
           },
           scheduleError: null,
           remote: true,
-          notice: "員工帳號已建立。請驗證登入與雲端班表後再開放會員預約。",
+          notice: "員工已建立，可登入。",
         });
       } catch (err) {
         setPassword("");
@@ -594,8 +594,8 @@ export function StaffOnboardingDialog({
                     {STAFF_HAS_AUTH_ACCOUNT_CREATE
                       ? "將同時建立登入帳號。"
                       : offerCreateInvite
-                        ? "這裡只建立員工資料，不會建立登入帳號或由店長設定密碼。勾選後會另外寄送登入邀請，由員工自行設定密碼。"
-                        : "這裡只建立員工資料，不會建立登入帳號、寄送邀請或設定密碼。邀請登入會在之後另外提供。"}
+                        ? "建立員工資料，並可同時建立登入帳號，由員工自行設定密碼。"
+                        : "這裡只建立員工資料，不會建立登入帳號或設定密碼。"}
                   </p>
                   {offerCreateInvite ? (
                     <label className="flex min-h-10 items-start gap-2 rounded-xl border border-border px-3 py-2 text-[13px] text-text">
@@ -610,9 +610,9 @@ export function StaffOnboardingDialog({
                         }}
                       />
                       <span>
-                        寄送登入邀請
+                        建立登入帳號
                         <span className="mt-0.5 block text-[12px] text-secondary-text">
-                          員工會收到設定密碼的邀請信。店長不會指定初始密碼。
+                          員工可自行設定密碼登入。店長不會指定初始密碼。
                         </span>
                       </span>
                     </label>
@@ -714,11 +714,11 @@ export function StaffOnboardingDialog({
           {step === 3 ? (
             <div className="space-y-3">
               {remoteProvisioning ? (
-                <section className="rounded-2xl border border-[#E9D8DD] bg-[#FCF6F7] px-4 py-3" aria-label="員工啟用說明">
+                <section className="rounded-2xl border border-[#E9D8DD] bg-[#FCF6F7] px-4 py-3" aria-label="員工建立說明">
                   <h3 className="text-[14px] font-semibold text-[#89586A]">建立後的上線步驟</h3>
                   <ol className="mt-2 list-inside list-decimal space-y-2 text-[12px] leading-relaxed text-secondary-text">
                     <li>建立雲端員工資料與所屬分店</li>
-                    <li>{offerCreateInvite && sendInvite ? "寄送登入邀請，由員工完成驗證與密碼設定" : "確認登入帳號已啟用，必要時另行邀請"}</li>
+                    <li>{offerCreateInvite && sendInvite ? "建立登入帳號，由員工自行設定密碼" : "登入帳號可稍後再建立"}</li>
                     <li>選擇套用基本班表時，建立員工後會立即儲存七天雲端班表；也可選擇稍後設定</li>
                     <li>確認會員預約正確排除休假與休息時間後，才開放預約</li>
                   </ol>
@@ -894,8 +894,8 @@ export function StaffOnboardingDialog({
                   </div>
                   {offerCreateInvite ? (
                     <div className="flex justify-between gap-3">
-                      <dt className="text-secondary-text">登入邀請</dt>
-                      <dd>{sendInvite ? "建立後寄送" : "稍後再寄"}</dd>
+                      <dt className="text-secondary-text">登入帳號</dt>
+                      <dd>{sendInvite ? "建立後可登入" : "稍後建立"}</dd>
                     </div>
                   ) : null}
                 </dl>
@@ -951,7 +951,7 @@ export function StaffOnboardingDialog({
                 disabled={!canManage || busy || formLocked}
                 onClick={() => void submit()}
               >
-                {busy ? "建立中…" : remoteProvisioning ? "建立員工並開始啟用" : "建立員工"}
+                {busy ? "建立中…" : "建立員工"}
               </Button>
             )}
           </div>

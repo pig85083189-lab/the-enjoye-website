@@ -111,7 +111,7 @@ describe("staff invite final: Owner create checkbox", () => {
     ).toBeNull();
     expect(
       validateStaffCreateInviteSelection({ sendInvite: true, email: "" }),
-    ).toBe("寄送登入邀請需要有效的 Email");
+    ).toBe("建立登入帳號需要有效的 Email");
     expect(
       validateStaffCreateInviteSelection({
         sendInvite: true,
@@ -126,16 +126,16 @@ describe("staff invite final: Owner create checkbox", () => {
       formatStaffCreateInviteNotice({
         invite: { ok: true, message: staffInviteDeliverySuccessMessage() },
       }),
-    ).toMatch(/^員工已建立。/);
+    ).toBe("員工已建立，已可登入");
     expect(
       formatStaffCreateInviteNotice({
         invite: {
           ok: false,
           reason: "invite_send_closed",
-          message: "邀請寄送尚未開放",
+          message: "登入帳號建立尚未開放",
         },
       }),
-    ).toBe("員工已建立。登入邀請尚未開放，系統沒有寄信或建立登入帳號。");
+    ).toBe("員工已建立。登入帳號尚未開放建立。");
     expect(
       formatStaffCreateInviteNotice({
         invite: {
@@ -147,9 +147,9 @@ describe("staff invite final: Owner create checkbox", () => {
     ).toBe("員工已建立。這個 Email 已經有登入帳號");
     expect(
       formatStaffCreateInviteNotice({
-        invite: { ok: false, reason: "error", message: "邀請信寄送失敗" },
+        invite: { ok: false, reason: "error", message: "登入帳號建立失敗" },
       }),
-    ).toBe("員工已建立。邀請信寄送失敗");
+    ).toBe("員工已建立。登入帳號建立失敗");
     expect(
       formatStaffCreateInviteNotice({
         invite: {
@@ -177,36 +177,36 @@ describe("staff invite final: lifecycle labels", () => {
           invite: pendingInvite(),
         }),
       ),
-    ).toBe("已啟用");
+    ).toBe("可登入");
     expect(
       deriveStaffInviteLifecycle({
         authUserId: null,
         invite: pendingInvite(),
       }),
     ).toBe("waiting_activation");
-    expect(staffInviteLifecycleLabel("waiting_activation")).toBe("等待啟用");
+    expect(staffInviteLifecycleLabel("waiting_activation")).toBe("等待設定密碼");
     expect(
       deriveStaffInviteLifecycle({
         authUserId: null,
         invite: pendingInvite({ invitedAuthUserId: null }),
       }),
     ).toBe("send_failed");
-    expect(staffInviteLifecycleLabel("send_failed")).toBe("寄送失敗");
+    expect(staffInviteLifecycleLabel("send_failed")).toBe("建立失敗");
     expect(
       deriveStaffInviteLifecycle({
         authUserId: null,
         invite: pendingInvite({ expiresAt: "2020-01-01T00:00:00.000Z" }),
       }),
     ).toBe("expired");
-    expect(staffInviteLifecycleLabel("expired")).toBe("邀請已過期");
+    expect(staffInviteLifecycleLabel("expired")).toBe("登入連結已過期");
     expect(
       deriveStaffInviteLifecycle({ authUserId: null, invite: null }),
     ).toBe("unbound");
-    expect(staffInviteSendButtonLabel("unbound")).toBe("寄送登入邀請");
-    expect(staffInviteSendButtonLabel("waiting_activation")).toBe("重寄登入邀請");
+    expect(staffInviteSendButtonLabel("unbound")).toBe("建立登入帳號");
+    expect(staffInviteSendButtonLabel("waiting_activation")).toBe("重新建立登入帳號");
     expect(staffInviteSendMode("send_failed")).toBe("resend");
     expect(staffInviteSendMode("expired")).toBe("invite");
-    expect(staffInviteAuthLinkExpiredMessage()).toMatch(/請店長重寄/);
+    expect(staffInviteAuthLinkExpiredMessage()).toMatch(/請店長重新建立登入帳號/);
   });
 
   it("surfaces lifecycle on workspace rows without duplicating memberships", () => {
@@ -335,7 +335,7 @@ describe("staff invite final: Owner / STAFF permissions", () => {
     });
     expect(sendFailed.ok).toBe(false);
     if (!sendFailed.ok) {
-      expect(sendFailed.message).toMatch(/邀請信寄送失敗/);
+      expect(sendFailed.message).toMatch(/登入帳號建立失敗/);
     }
   });
 });
@@ -346,7 +346,7 @@ describe("staff invite final: source contracts stay closed", () => {
     expect(STAFF_HAS_AUTH_ACCOUNT_CREATE).toBe(false);
     const dialog = source("features/staff/StaffOnboardingDialog.tsx");
     expect(dialog).toMatch(/data-staff-create-invite/);
-    expect(dialog).toMatch(/寄送登入邀請/);
+    expect(dialog).toMatch(/建立登入帳號/);
     expect(dialog).toMatch(/不會建立登入帳號/);
     expect(dialog).toMatch(/submitStaffOperationalCreate/);
     expect(dialog).toMatch(/inviteStaffLoginAction/);
@@ -355,7 +355,7 @@ describe("staff invite final: source contracts stay closed", () => {
     );
     expect(dialog).not.toMatch(/inviteUserByEmail/);
     expect(dialog).not.toMatch(/admin\.createUser/);
-    expect(source("features/staff/StaffInvitePanel.tsx")).toMatch(/寄送登入邀請/);
+    expect(source("features/staff/StaffInvitePanel.tsx")).toMatch(/建立登入帳號/);
     expect(source("lib/staff-auth/staff-invite-flag.ts")).toMatch(
       /STAFF_INVITE_SEND_OPEN = false/,
     );
@@ -368,7 +368,7 @@ describe("staff invite final: source contracts stay closed", () => {
     expect(adapter).not.toMatch(/bind_invited_staff_auth_user/);
     expect(source("lib/staff-auth/actions.ts")).not.toMatch(/inviteUserByEmail/);
     expect(source("lib/staff-auth/staff-invite-reconciliation.ts")).toMatch(
-      /請店長重寄/,
+      /請店長重新建立登入帳號/,
     );
     expect(source("lib/staff-auth/staff-auth-callback.ts")).toMatch(
       /staffInviteAuthLinkExpiredMessage/,

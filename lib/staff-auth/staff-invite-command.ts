@@ -93,7 +93,7 @@ export function evaluateStaffInviteRequest(input: {
   now?: Date;
 }): StaffInviteRequestDecision {
   if (!input.invitePilotEnabled) {
-    return refuse("pilot_disabled", "登入邀請功能尚未啟用");
+    return refuse("pilot_disabled", "登入帳號建立功能尚未開啟");
   }
   if (!input.organizationId || !input.membershipId) {
     return refuse("unauthorized", "缺少員工或分店識別，無法邀請");
@@ -161,7 +161,7 @@ export function evaluateStaffInviteRequest(input: {
     requestedMode === "invite" && samePending ? "resend" : requestedMode;
   if (mode === "resend") {
     if (!existing || existing.status !== "pending") {
-      return refuse("invalid_invite", "沒有可重寄的邀請");
+      return refuse("invalid_invite", "找不到待處理的登入帳號");
     }
     if (existing.membershipId !== input.membershipId) {
       return refuse("unauthorized", "找不到員工");
@@ -181,7 +181,7 @@ export function evaluateStaffInviteRequest(input: {
     }
   }
   if (!input.inviteSendOpen && !input.canarySendAllowed) {
-    return refuse("invite_send_closed", "邀請寄送尚未開放");
+    return refuse("invite_send_closed", "登入帳號建立尚未開放");
   }
   return { ok: true, email, mode };
 }
@@ -255,7 +255,7 @@ export function evaluateStaffInviteRevoke(input: {
   now?: Date;
 }): StaffInviteRevokeDecision {
   if (!input.invitePilotEnabled) {
-    return refuse("pilot_disabled", "登入邀請功能尚未啟用");
+    return refuse("pilot_disabled", "登入帳號建立功能尚未開啟");
   }
   if (!input.actor.authUserId || !isAuthUuid(input.actor.authUserId)) {
     return refuse("unauthorized", "請先登入後再撤銷邀請");
@@ -317,5 +317,5 @@ export function interpretStaffInviteSendFailure(message: string): {
   if (/invalid.*(email|user)/i.test(text)) {
     return { reason: "invalid_email", message: "請輸入有效的 Email" };
   }
-  return { reason: "error", message: "邀請信寄送失敗" };
+  return { reason: "error", message: "登入帳號建立失敗" };
 }
