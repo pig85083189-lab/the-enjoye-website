@@ -161,6 +161,47 @@ export async function submitCommerceRemoteSaveDraft(input: {
   return postCommerceCheckout({action:"save",...input});
 }
 
+export type ChangeServiceOption = {
+  id: string;
+  appId: string;
+  name: string;
+  durationMinutes: number;
+  priceMinor: number;
+};
+
+/** 課程清單只含啟用中、已設定價格，且（一般員工）美容師有資格的課程。 */
+export async function fetchCommerceChangeServices(
+  draftId: string,
+): Promise<ChangeServiceOption[]> {
+  const response = await fetch("/api/staff/commerce/checkout", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    cache: "no-store",
+    body: JSON.stringify({ action: "list_change_services", draftId }),
+  });
+  const payload = (await response.json().catch(() => null)) as {
+    services?: ChangeServiceOption[];
+    message?: string;
+  } | null;
+  if (!response.ok || !Array.isArray(payload?.services)) {
+    throw new Error(payload?.message || "課程清單載入失敗，請稍後再試");
+  }
+  return payload.services;
+}
+
+/**
+ * 換課程品項：伺服器換掉主課程並清空付款／折扣／套票核銷選擇，
+ * 回傳新草稿。失敗時草稿不變，錯誤訊息顯示在按鈕旁。
+ */
+export async function submitCommerceRemoteChangeService(input: {
+  draftId: string;
+  expectedUpdatedAt: string;
+  serviceId: string;
+}) {
+  return postCommerceCheckout({ action: "change_service", ...input });
+}
+
 export async function submitCommerceRemoteSettle(input: {
   draftId: string;
   expectedUpdatedAt: string;

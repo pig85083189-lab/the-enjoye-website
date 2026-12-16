@@ -27,10 +27,17 @@ import {
   updateCheckoutItemQuantity,
 } from "@/lib/commerce/checkout-store";
 import {
+  fetchCommerceChangeServices,
+  submitCommerceRemoteChangeService,
   submitCommerceRemoteSaveDraft,
   submitCommerceRemoteSettle,
   submitCommerceRemotePackagePurchaseByAppId,
+  type ChangeServiceOption,
 } from "@/features/checkout/use-commerce-remote-write";
+import {
+  checkoutChangeServiceEligibility,
+  filterChangeServiceOptions,
+} from "@/lib/commerce/checkout-change-service";
 import { REMOTE_DISABLED_PAYMENT_METHODS } from "@/lib/commerce/commerce-remote-payments";
 import {
   isCheckoutPanelReadOnly,
@@ -266,6 +273,21 @@ export function CheckoutPanel({
       window.removeEventListener("customer-confirmation-outcome", onConfirmationOutcome);
   }, []);
   const [addOpen, setAddOpen] = useState(false);
+  const [changeServiceOpen, setChangeServiceOpen] = useState(false);
+  const [changeServiceOptions, setChangeServiceOptions] = useState<ChangeServiceOption[] | null>(null);
+  const [changeServiceQuery, setChangeServiceQuery] = useState("");
+  const [changeServiceSelected, setChangeServiceSelected] = useState("");
+  const [changeServiceBusy, setChangeServiceBusy] = useState(false);
+  const [changeServiceMessage, setChangeServiceMessage] = useState("");
+  const changeServiceDraftId = liveDraft?.id ?? "";
+  useEffect(() => {
+    // 換一張結帳單就重載課程清單，避免用到上一位美容師的資格清單。
+    setChangeServiceOpen(false);
+    setChangeServiceOptions(null);
+    setChangeServiceSelected("");
+    setChangeServiceQuery("");
+    setChangeServiceMessage("");
+  }, [changeServiceDraftId]);
   const [discountType, setDiscountType] = useState<DiscountType>("ORDER_FIXED");
   const [discountValue, setDiscountValue] = useState("");
   const [mixedOpen, setMixedOpen] = useState(false);
@@ -612,6 +634,66 @@ export function CheckoutPanel({
     return next.draft;
   }
 
+  const changeServiceEligibility = checkoutChangeServiceEligibility(liveDraft);
+  const canChangeService =
+    commerceRemoteWrite && !readOnly && changeServiceEligibility.ok;
+
+  async function openChangeService() {
+    if (!liveDraft || changeServiceBusy) return;
+    setChangeServiceOpen(true);
+    setChangeServiceMessage("");
+    setChangeServiceSelected("");
+    setChangeServiceQuery("");
+    if (changeServiceOptions) return;
+    setChangeServiceBusy(true);
+    try {
+      setChangeServiceOptions(await fetchCommerceChangeServices(liveDraft.id));
+    } catch (err: unknown) {
+      setChangeServiceMessage(
+        err instanceof Error ? err.message : "課程清單載入失敗，請稍後再試",
+      );
+    } finally {
+      setChangeServiceBusy(false);
+    }
+  }
+
+  async function submitChangeService() {
+    if (!liveDraft || !changeServiceSelected || changeServiceBusy) return;
+    const chosen = changeServiceOptions?.find(
+      (option) => option.id === changeServiceSelected,
+    );
+    setChangeServiceBusy(true);
+    setChangeServiceMessage("");
+    try {
+      const bundle = await submitCommerceRemoteChangeService({
+        draftId: liveDraft.id,
+        expectedUpdatedAt: liveDraft.updatedAt,
+        serviceId: changeServiceSelected,
+      });
+      setEditedRemoteDraft(bundle.draft);
+      // 價格已變：舊折扣／付款／票券與套票選擇全部作廢，重新確認。
+      setTicketChoice(null);
+      setTicketAppliedKey("");
+      setVoucherSelection({ key: "", ids: [] });
+      setSelectedRemotePackageId(null);
+      setDiscountValue("");
+      setMixedCash("");
+      setMixedCard("");
+      setMixedTransfer("");
+      setMixedOther("");
+      setMixedStored("");
+      setError("");
+      setChangeServiceOpen(false);
+      setChangeServiceMessage(
+        `已換成${chosen ? `「${chosen.name}」` : "新課程"}，請重新確認金額與付款方式。`,
+      );
+    } catch (err: unknown) {
+      setChangeServiceMessage(toCommerceUserMessage(err));
+    } finally {
+      setChangeServiceBusy(false);
+    }
+  }
+
   function applySinglePayment(method: PaymentMethod) {
     if (!liveDraft || readOnly) return;
     setCombinedPaymentMethod(method);
@@ -910,6 +992,114 @@ export function CheckoutPanel({
                     ))}
                   </ul>
                 )}
+
+                {canChangeService ? (
+                  <div className="rounded-xl border border-border px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[12px] font-medium text-secondary-text">
+                        課程品項
+                      </p>
+                      <button
+                        type="button"
+                        disabled={changeServiceBusy}
+                        className="h-9 min-h-9 rounded-xl border border-[#7a1f2b] px-3 text-[13px] font-semibold text-[#7a1f2b] disabled:opacity-50"
+                        onClick={() => {
+                          if (changeServiceOpen) {
+                            setChangeServiceOpen(false);
+                          } else {
+                            void openChangeService();
+                          }
+                        }}
+                      >
+                        {changeServiceOpen ? "收合" : "換課程"}
+                      </button>
+                    </div>
+                    {changeServiceOpen ? (
+                      <div className="mt-2 space-y-2">
+                        <input
+                          className="h-10 w-full rounded-xl border border-border px-3 text-[13px]"
+                          value={changeServiceQuery}
+                          onChange={(event) => setChangeServiceQuery(event.target.value)}
+                          placeholder="搜尋課程名稱"
+                          aria-label="搜尋課程名稱"
+                        />
+                        {changeServiceBusy && !changeServiceOptions ? (
+                          <p className="text-[13px] text-secondary-text">課程載入中…</p>
+                        ) : changeServiceOptions ? (
+                          <div className="max-h-56 space-y-1 overflow-y-auto">
+                            {filterChangeServiceOptions(
+                              changeServiceOptions,
+                              changeServiceQuery,
+                            ).map((option) => {
+                              const isCurrent =
+                                option.appId === primaryService?.referenceId ||
+                                option.id === primaryService?.referenceId;
+                              const selected = changeServiceSelected === option.id;
+                              return (
+                                <button
+                                  key={option.id}
+                                  type="button"
+                                  disabled={changeServiceBusy || isCurrent}
+                                  aria-pressed={selected}
+                                  className={cn(
+                                    "flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-[13px] disabled:opacity-50",
+                                    selected
+                                      ? "border-[#7a1f2b] bg-[#7a1f2b]/5 font-semibold text-[#7a1f2b]"
+                                      : "border-border text-text",
+                                  )}
+                                  onClick={() => setChangeServiceSelected(option.id)}
+                                >
+                                  <span className="min-w-0">
+                                    {option.name}
+                                    {isCurrent ? "（目前課程）" : ""}
+                                    <span className="block text-[12px] font-normal text-secondary-text">
+                                      {option.durationMinutes} 分鐘
+                                    </span>
+                                  </span>
+                                  <span className="shrink-0 tabular-nums">
+                                    {formatTwd(option.priceMinor)}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                            {filterChangeServiceOptions(
+                              changeServiceOptions,
+                              changeServiceQuery,
+                            ).length === 0 ? (
+                              <p className="text-[13px] text-secondary-text">
+                                沒有符合的課程。
+                              </p>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        <p className="text-[12px] text-secondary-text">
+                          換課後金額跟著新課程，付款與折扣會清空，請重新確認。
+                        </p>
+                        <button
+                          type="button"
+                          disabled={!changeServiceSelected || changeServiceBusy}
+                          className="flex h-11 w-full items-center justify-center rounded-xl bg-[#7a1f2b] text-[14px] font-semibold text-white disabled:opacity-50"
+                          onClick={() => void submitChangeService()}
+                        >
+                          {changeServiceBusy ? "換課程中…" : "換成這堂課"}
+                        </button>
+                      </div>
+                    ) : null}
+                    {changeServiceMessage ? (
+                      <p role="status" className="mt-2 text-[13px] text-[#7a1f2b]">
+                        {changeServiceMessage}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : commerceRemoteWrite &&
+                  !readOnly &&
+                  liveDraft &&
+                  !changeServiceEligibility.ok &&
+                  liveDraft.items.some((row) => row.type === "SERVICE") ? (
+                  <p className="text-[12px] text-secondary-text">
+                    {changeServiceEligibility.reason}
+                  </p>
+                ) : null}
 
                 {redemptionSummary ? (
                   <div
