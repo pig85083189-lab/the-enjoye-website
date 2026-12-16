@@ -203,6 +203,60 @@ describe("2B-2 pre-canary: existing Auth user resend is not assumed", () => {
       reason: "conflict",
       inviteId: "inv-persist-first",
     });
+    // Mail-delivery failure but the Auth account exists: attach + success,
+    // not the red 登入帳號建立失敗 notice (Jun verified login works).
+    const persistedIds: Array<string | null> = [];
+    const recovered = await executeRecoverableStaffInviteDelivery({
+      mode: "invite",
+      plan: {
+        ok: true,
+        persistFirst: true,
+        sendEmail: true,
+        reuseInviteId: null,
+        attachAuthUserId: null,
+        sendMethod: "invite_new",
+        allowInviteExistingAuthUser: false,
+      },
+      persist: async ({ invitedAuthUserId }) => {
+        persistedIds.push(invitedAuthUserId);
+        return { ok: true, inviteId: "inv-persist-first" };
+      },
+      sendInviteEmail: async () => ({
+        ok: false,
+        alreadyRegistered: false,
+        message: "email_address_not_authorized",
+      }),
+      lookupExistingAuthUserId: async () => AUTH_INVITEE,
+    });
+    expect(recovered).toMatchObject({
+      ok: true,
+      authUserId: AUTH_INVITEE,
+      inviteId: "inv-persist-first",
+    });
+    expect(persistedIds).toEqual([null, AUTH_INVITEE]);
+
+    // No account on recheck: keep the honest failure.
+    const stillFailed = await executeRecoverableStaffInviteDelivery({
+      mode: "invite",
+      plan: {
+        ok: true,
+        persistFirst: true,
+        sendEmail: true,
+        reuseInviteId: null,
+        attachAuthUserId: null,
+        sendMethod: "invite_new",
+        allowInviteExistingAuthUser: false,
+      },
+      persist: async () => ({ ok: true, inviteId: "inv-persist-first" }),
+      sendInviteEmail: async () => ({
+        ok: false,
+        alreadyRegistered: false,
+        message: "SMTP timeout",
+      }),
+      lookupExistingAuthUserId: async () => null,
+    });
+    expect(stillFailed).toMatchObject({ ok: false, reason: "error" });
+
     const adapter = source("lib/staff-auth/staff-invite-send-adapter.ts");
     expect(adapter).toMatch(/inviteUserByEmail/);
     expect(adapter).not.toMatch(/generateLink/);

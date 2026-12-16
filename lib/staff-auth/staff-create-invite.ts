@@ -49,5 +49,11 @@ export function formatStaffCreateInviteNotice(input: {
   if (input.invite.reason === "pilot_disabled") {
     return "員工已建立。登入帳號建立功能尚未開啟。";
   }
+  if (
+    input.invite.reason === "conflict" &&
+    /已經有登入帳號|已經綁定登入帳號|已接受登入邀請/.test(input.invite.message)
+  ) {
+    return "員工已建立，已可登入";
+  }
   return `員工已建立。${input.invite.message}`;
 }

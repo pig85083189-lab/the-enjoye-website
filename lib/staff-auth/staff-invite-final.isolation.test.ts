@@ -144,7 +144,7 @@ describe("staff invite final: Owner create checkbox", () => {
           message: "這個 Email 已經有登入帳號",
         },
       }),
-    ).toBe("員工已建立。這個 Email 已經有登入帳號");
+    ).toBe("員工已建立，已可登入");
     expect(
       formatStaffCreateInviteNotice({
         invite: { ok: false, reason: "error", message: "登入帳號建立失敗" },
