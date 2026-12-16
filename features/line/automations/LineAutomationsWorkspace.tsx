@@ -16,6 +16,8 @@ import { LINE_AUTOMATION_CATALOG, lineAutomationById } from "@/lib/line/automati
 import {
   LINE_AUTOMATION_ENABLED_COUNT,
   LINE_AUTOMATION_HISTORY_ENTRY,
+  LINE_AUTOMATION_LOAD_FAILED_HINT,
+  LINE_AUTOMATION_TOGGLE_FAILED_HINT,
   LINE_AUTOMATION_LAB_ENTRY,
   LINE_AUTOMATION_NOT_LIVE_HINT,
   LINE_AUTOMATION_OWNER_ONLY,
@@ -42,6 +44,8 @@ export function LineAutomationsWorkspace() {
   const allowed = canShowLineAutomations(membership);
   const [drafts, setDrafts] = useState(createDefaultLineAutomationDrafts);
   const [editingId, setEditingId] = useState<LineAutomationId | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [toggleMessage, setToggleMessage] = useState<string | null>(null);
   const previousOrganizationId = useRef<string | null>(null);
   const activeOrganizationId = useRef(organization.id);
   const pendingToggle = useRef<LineAutomationId | null>(null);
@@ -86,7 +90,12 @@ export function LineAutomationsWorkspace() {
     let cancelled = false;
     void loadLineAutomationRules(requestOrganizationId).then((result) => {
       if (cancelled) return;
-      if (!result.ok || !result.data) return;
+      if (!result.ok || !result.data) {
+        // Never present defaults as if they were the saved rules.
+        setLoadFailed(true);
+        return;
+      }
+      setLoadFailed(false);
       applyIfCurrentOrganization(requestOrganizationId, result.data.drafts, "drafts");
     });
     return () => {
@@ -115,7 +124,11 @@ export function LineAutomationsWorkspace() {
       enabled,
     });
     if (pendingToggle.current === id) pendingToggle.current = null;
-    if (!result.ok || !result.data) return;
+    if (!result.ok || !result.data) {
+      setToggleMessage(LINE_AUTOMATION_TOGGLE_FAILED_HINT);
+      return;
+    }
+    setToggleMessage(result.message);
     applyIfCurrentOrganization(requestOrganizationId, result.data, "draft");
   }
 
@@ -140,6 +153,19 @@ export function LineAutomationsWorkspace() {
       </header>
 
       <p className="text-[13px] leading-relaxed text-secondary-text">{LINE_AUTOMATION_NOT_LIVE_HINT}</p>
+      {loadFailed ? (
+        <p
+          data-line-automation-load-failed
+          className="rounded-2xl border border-[#E8D0CE] bg-white px-4 py-3 text-[13px] leading-relaxed text-primary"
+        >
+          {LINE_AUTOMATION_LOAD_FAILED_HINT}
+        </p>
+      ) : null}
+      {toggleMessage ? (
+        <p data-line-automation-toggle-message className="text-[13px] leading-relaxed text-secondary-text">
+          {toggleMessage}
+        </p>
+      ) : null}
 
       <section className="grid grid-cols-2 gap-3" data-line-automation-hero-stats>
         <Card padding="md">

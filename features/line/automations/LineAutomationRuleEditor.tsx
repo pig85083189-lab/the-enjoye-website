@@ -19,6 +19,7 @@ import {
   shouldApplyLineAutomationClientResult,
 } from "@/lib/line/automations/rules";
 import type { LineAutomationDefinition, LineAutomationDraft } from "@/lib/line/automations/types";
+import { previewLineAutomationTemplate } from "@/lib/line/automations/template-variables";
 import {
   APPOINTMENT_REMINDER_PREVIEW_VARS, APPOINTMENT_REMINDER_QUESTION,
   APPOINTMENT_REMINDER_TEMPLATE_VARIABLES,
@@ -190,6 +191,13 @@ export function LineAutomationRuleEditor({
             />
           </div>
 
+          <p
+            data-line-automation-setup-hint
+            className="mt-4 rounded-2xl border border-[#E8D0CE] bg-white px-4 py-3 text-[13px] leading-relaxed text-secondary-text"
+          >
+            {definition.setupHint}
+          </p>
+
           <div className="mt-5 space-y-2">
             <p className="text-[13px] font-medium text-text">{LINE_AUTOMATION_TIMING_LABEL}</p>
             <div className="flex flex-wrap gap-2">
@@ -233,6 +241,35 @@ export function LineAutomationRuleEditor({
               className="min-h-32 w-full rounded-2xl border border-border bg-white px-4 py-3 text-[14px] leading-relaxed text-text outline-none"
             />
           </label>
+          {definition.id !== "appointment_reminder" &&
+          definition.templateVariables.length > 0 ? (
+            <div className="mt-3 min-w-0" data-line-automation-template-variables>
+              <p className="text-[12px] leading-relaxed text-secondary-text">
+                可用變數（點選插入；正式發送時自動帶入每位客人本人的資料，查不到時整行不顯示；右側預覽是範例）：
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {definition.templateVariables.map((variable) => (
+                  <button
+                    key={variable.token}
+                    type="button"
+                    title={variable.label}
+                    onClick={() =>
+                      setLocalDraft((current) => ({
+                        ...current,
+                        template: current.template + variable.token,
+                      }))
+                    }
+                    className="max-w-full break-all rounded-full border border-[#E8D0CE] bg-white px-2.5 py-1 text-[12px] text-primary"
+                  >
+                    {variable.token}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-2 text-[12px] leading-relaxed text-secondary-text">
+                預覽下方的按鈕目前只是示意，客人點選還不會自動記錄；正式發送開啟前會再確認回覆收集方式。
+              </p>
+            </div>
+          ) : null}
           {definition.id === "appointment_reminder" ? (
             <div className="mt-3 min-w-0" data-line-automation-template-variables>
               <p className="text-[12px] leading-relaxed text-secondary-text">
@@ -274,7 +311,11 @@ export function LineAutomationRuleEditor({
                         ...APPOINTMENT_REMINDER_PREVIEW_VARS,
                         storeName: officialName,
                       })
-                    : localDraft.template
+                    : previewLineAutomationTemplate(
+                        definition,
+                        localDraft.template,
+                        officialName,
+                      )
                 }
                 quickReplies={definition.quickReplies}
                 selectedId={definition.id}
@@ -290,6 +331,14 @@ export function LineAutomationRuleEditor({
         </div>
 
         <div className="flex shrink-0 flex-col gap-2 border-t border-border/70 bg-[#FFFCFB] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:flex-row-reverse sm:px-5">
+          {statusMessage ? (
+            <p
+              data-line-automation-save-status
+              className="self-center text-[13px] leading-relaxed text-secondary-text"
+            >
+              {statusMessage}
+            </p>
+          ) : null}
           <Button fullWidth disabled={!canSave} data-line-automation-save onClick={handleSave}>
             {LINE_AUTOMATION_SAVE_LABEL}
           </Button>

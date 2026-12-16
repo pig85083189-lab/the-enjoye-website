@@ -1,9 +1,7 @@
 import { LineAutomationIcon } from "@/features/line/automations/LineAutomationIcons";
 import { LineAutomationSwitch } from "@/features/line/automations/LineAutomationSwitch";
-import {
-  LINE_AUTOMATION_LOCAL_ONLY_BADGE,
-  LINE_AUTOMATION_SETTINGS_LABEL,
-} from "@/lib/line/automations/copy";
+import { LINE_AUTOMATION_SETTINGS_LABEL } from "@/lib/line/automations/copy";
+import { lineAutomationStatusLabel } from "@/lib/line/automations/template-variables";
 import type { LineAutomationDefinition, LineAutomationDraft } from "@/lib/line/automations/types";
 
 export function LineAutomationCard({
@@ -34,11 +32,25 @@ export function LineAutomationCard({
             <p className="mt-1 text-[13px] leading-relaxed text-secondary-text">
               {definition.description}
             </p>
+            <p className="mt-1 text-[12px] leading-relaxed text-secondary-text">
+              {[...definition.timings, ...draft.customTimings]
+                .filter((timing) => draft.selectedTimingIds.includes(timing.id))
+                .map((timing) => timing.label)
+                .join("、") || "尚未選擇發送時間"}
+            </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="text-[12px] text-secondary-text">{LINE_AUTOMATION_LOCAL_ONLY_BADGE}</span>
+            <span
+              data-line-automation-status={draft.enabled ? "on" : "off"}
+              className="text-[12px] text-secondary-text"
+            >
+              {lineAutomationStatusLabel({
+                enabled: draft.enabled,
+                sendLive: definition.sendLive,
+              })}
+            </span>
             <LineAutomationSwitch
               checked={draft.enabled}
               label={`${definition.title}自動發送`}

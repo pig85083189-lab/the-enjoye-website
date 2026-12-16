@@ -172,7 +172,10 @@ export async function saveLineAutomationRule(input: {
     }
     return {
       ok: true,
-      message: "設定已儲存。尚未發送 LINE。",
+      message:
+        validated.draft.id === "appointment_reminder"
+          ? "設定已儲存。"
+          : "設定已儲存到雲端。目前尚未發送 LINE，等確認後才開啟正式發送。",
       data: stored,
     };
   } catch {
@@ -219,7 +222,11 @@ export async function setLineAutomationEnabled(input: {
     }
     return {
       ok: true,
-      message: input.enabled ? "已標記為啟用。尚未發送 LINE。" : "已停用此通知。",
+      message: !input.enabled
+        ? "已關閉此通知。"
+        : input.automationType === "appointment_reminder"
+          ? "已開啟預約提醒。"
+          : "已開啟，設定已儲存。目前尚未發送 LINE，等確認後才開啟正式發送。",
       data: stored,
     };
   } catch {
