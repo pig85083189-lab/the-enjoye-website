@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   BOOKING_SUPABASE_ORIGIN,
   buildDetailSnapshot,
+  employeeServiceStats,
+  employeeServiceStatsTotal,
   isConfirmationOutcomeFailure,
   isValidYm,
   parseCustomerConfirmationEnabled,
   resolveBookingServiceRoleConfig,
   summarizeBeauticianPerformance,
   taipeiMonthBoundsUtc,
+  taipeiYmdOfInstant,
   type ConfirmationSourceTransaction,
   type ConsumptionConfirmation,
 } from "./domain";
@@ -384,5 +387,50 @@ describe("作廢後換課程重新結帳產生新待確認", () => {
     ).toEqual({ action: "skip", reason: "missing_customer_id" });
     expect(isConfirmationOutcomeFailure("recreated")).toBe(false);
     expect(isConfirmationOutcomeFailure("missing_customer_id")).toBe(true);
+  });
+});
+
+describe("結帳員工服務消費統計（只算客人已確認）", () => {
+  it("依員工筆數/總額只算 CONFIRMED，待確認/有問題/作廢不計", () => {
+    const other = row("CONFIRMED", 3000);
+    other.detail.beauticianStaffId = "staff-b";
+    other.detail.beauticianName = "琪琪";
+    const stats = employeeServiceStats([
+      row("CONFIRMED", 2500),
+      row("CONFIRMED", 1500),
+      row("PENDING", 9999),
+      row("ISSUE", 8888),
+      row("CONFIRMED", 7777, 0, true),
+      other,
+    ]);
+    expect(stats).toEqual([
+      expect.objectContaining({
+        beauticianName: "宜欣",
+        confirmedCount: 2,
+        confirmedAmountMinor: 4000,
+        confirmedCourseAmountMinor: 4000,
+      }),
+      expect.objectContaining({
+        beauticianName: "琪琪",
+        confirmedCount: 1,
+        confirmedAmountMinor: 3000,
+      }),
+    ]);
+    expect(employeeServiceStatsTotal(stats)).toEqual({
+      count: 3,
+      amountMinor: 7000,
+      courseAmountMinor: 7000,
+    });
+  });
+
+  it("可縮到單日（台北日期），跨日不算", () => {
+    const nextDay = row("CONFIRMED", 5000);
+    // 2026-12-16T16:30Z = 台北 2026-12-17 00:30
+    nextDay.detail.completedAt = "2026-12-16T16:30:00.000Z";
+    expect(taipeiYmdOfInstant(nextDay.detail.completedAt)).toBe("2026-12-17");
+    const rows = [row("CONFIRMED", 2500), nextDay];
+    expect(employeeServiceStats(rows, "2026-12-16")[0]?.confirmedAmountMinor).toBe(2500);
+    expect(employeeServiceStats(rows, "2026-12-17")[0]?.confirmedAmountMinor).toBe(5000);
+    expect(employeeServiceStats(rows, "2026-12-18")).toEqual([]);
   });
 });

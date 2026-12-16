@@ -241,6 +241,66 @@ export function summarizeBeauticianPerformance(
   );
 }
 
+export interface EmployeeServiceStat {
+  key: string;
+  beauticianStaffId: string;
+  beauticianName: string;
+  /** 只算客人已確認的服務筆數。 */
+  confirmedCount: number;
+  /** 只算客人已確認的消費總額。 */
+  confirmedAmountMinor: number;
+  /** 已確認中的課程金額（薪水依據）。 */
+  confirmedCourseAmountMinor: number;
+}
+
+/** Taipei calendar date (YYYY-MM-DD) of an instant; Taipei is UTC+8 year-round. */
+export function taipeiYmdOfInstant(iso: string): string {
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return "";
+  return new Date(time + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * Checkout employee service stats: per-employee confirmed count/total for a
+ * month, optionally narrowed to one Taipei date. Pending/issue/voided never
+ * count (summarizeBeauticianPerformance already separates them); employees
+ * with no confirmed record in the period are omitted.
+ */
+export function employeeServiceStats(
+  rows: readonly ConsumptionConfirmation[],
+  taipeiDate: string | null = null,
+): EmployeeServiceStat[] {
+  const scoped = taipeiDate
+    ? rows.filter(
+        (row) => taipeiYmdOfInstant(row.detail.completedAt) === taipeiDate,
+      )
+    : rows;
+  return summarizeBeauticianPerformance(scoped)
+    .filter((entry) => entry.confirmedCount > 0)
+    .map((entry) => ({
+      key: entry.beauticianStaffId || entry.beauticianName,
+      beauticianStaffId: entry.beauticianStaffId,
+      beauticianName: entry.beauticianName,
+      confirmedCount: entry.confirmedCount,
+      confirmedAmountMinor: entry.confirmedAmountMinor,
+      confirmedCourseAmountMinor: entry.confirmedCourseAmountMinor,
+    }));
+}
+
+export function employeeServiceStatsTotal(
+  stats: readonly EmployeeServiceStat[],
+): { count: number; amountMinor: number; courseAmountMinor: number } {
+  return stats.reduce(
+    (total, entry) => ({
+      count: total.count + entry.confirmedCount,
+      amountMinor: total.amountMinor + entry.confirmedAmountMinor,
+      courseAmountMinor:
+        total.courseAmountMinor + entry.confirmedCourseAmountMinor,
+    }),
+    { count: 0, amountMinor: 0, courseAmountMinor: 0 },
+  );
+}
+
 const YM = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 export function isValidYm(ym: string): boolean {
