@@ -68,6 +68,7 @@ describe("booking approval domain", () => {
     });
     expect(msg).toContain("王小明");
     expect(msg).toContain("https://example.test/staff/calendar");
+    expect(msg).not.toContain("員工已確認");
   });
 });
 

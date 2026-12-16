@@ -6,7 +6,6 @@ type Appt = {
   serviceName: string; startsAt: string; endsAt: string; status: string;
   customerNote: string | null; approvalStatus: string | null; requestedAt: string;
   overdue: boolean; rejectionReason: string | null;
-  staffAckStatus: string | null; staffAckAt: string | null;
 };
 type Notif = {
   id: string; appointment_id: string; kind: string; recipient_staff_id: string;
@@ -140,11 +139,6 @@ export function BookingApprovalCenter() {
               <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs">
                 {a.approvalStatus === "APPROVED" ? "已通過・預約成立" : "已拒絕・時段釋放"}
               </span>
-              {a.approvalStatus === "APPROVED" && (
-                <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs text-sky-900">
-                  {a.staffAckStatus === "ACKNOWLEDGED" ? "員工已確認" : "員工未確認"}
-                </span>
-              )}
             </div>
             <p className="mt-2 text-sm">{when(a)}・{a.serviceName}・員工 {a.staffName}</p>
             {a.rejectionReason && <p className="mt-1 text-sm opacity-80">拒絕原因：{a.rejectionReason}</p>}
@@ -159,10 +153,6 @@ export function BookingApprovalCenter() {
                 )}
               </div>
             ))}
-            {a.approvalStatus === "APPROVED" && a.staffAckStatus !== "ACKNOWLEDGED" && (
-              <button disabled={busy === a.id} onClick={() => void act({ action: "ack", appointmentId: a.id }, a.id)}
-                className="mt-3 min-h-11 rounded-xl border px-4 font-semibold disabled:opacity-50">員工已確認</button>
-            )}
           </article>
         ))}
       </section>

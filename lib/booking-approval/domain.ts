@@ -109,7 +109,6 @@ export function buildStaffApprovedMessage(input: {
     `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
     `課程：${input.serviceName || "（未填）"}`,
     `行事曆：${calendarHref(input.appUrl)}`,
-    "請到後台「預約審核」按「員工已確認」。",
   ].join("\n");
 }
 
