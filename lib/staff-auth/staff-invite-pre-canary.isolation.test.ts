@@ -273,17 +273,18 @@ describe("2B-2 pre-canary: send / RPC / expire / double-submit / redirect", () =
     ).toMatchObject({ ok: false, reason: "expired" });
   });
 
-  it("documents that Auth email links expire far sooner than the 7-day invite row", () => {
+  it("keeps the success message short without mail wording", () => {
     expect(STAFF_INVITE_ROW_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
     expect(SUPABASE_AUTH_EMAIL_LINK_TTL_DEFAULT_SECONDS).toBe(3600);
     expect(STAFF_INVITE_ROW_TTL_MS).toBeGreaterThan(
       SUPABASE_AUTH_EMAIL_LINK_TTL_DEFAULT_SECONDS * 1000,
     );
-    expect(staffInviteDeliverySuccessMessage()).toMatch(/1 小時/);
-    expect(staffInviteDeliverySuccessMessage()).toMatch(/不是 7 天/);
-    expect(staffInviteDeliverySuccessMessage()).not.toMatch(/已啟用工作台/);
+    expect(staffInviteDeliverySuccessMessage()).toBe("已可登入");
+    expect(staffInviteDeliverySuccessMessage()).not.toMatch(
+      /邀請信|OTP|重寄|啟用/,
+    );
     expect(source("lib/staff-auth/staff-invite-reconciliation.ts")).toMatch(
-      /請店長重寄/,
+      /請店長重新建立登入帳號/,
     );
     expect(source("lib/staff-auth/staff-auth-callback.ts")).toMatch(
       /staffInviteAuthLinkExpiredMessage/,

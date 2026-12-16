@@ -165,7 +165,7 @@ describe("2B-2 invite states: pending / accepted / revoked / expired", () => {
     });
     expect(interpretStaffInviteSendFailure("SMTP timeout")).toEqual({
       reason: "error",
-      message: "邀請信寄送失敗",
+      message: "登入帳號建立失敗",
     });
     expect(interpretStaffInviteSendFailure("invalid email")).toMatchObject({
       reason: "invalid_email",
@@ -339,7 +339,7 @@ describe("2B-2 Owner invite UI stays hidden by default", () => {
         invite: pendingInvite(),
       }),
     ).toBe(true);
-    expect(staffInviteBindingLabel("pending")).toBe("等待啟用");
+    expect(staffInviteBindingLabel("pending")).toBe("等待設定密碼");
     expect(
       pendingInviteMembershipIds([pendingInvite(), pendingInvite({ status: "revoked" })]),
     ).toEqual([YIXIN.id]);

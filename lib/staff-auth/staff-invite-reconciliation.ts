@@ -37,18 +37,15 @@ export const AUTH_USER_LIST_MAX_PAGES = 50;
 /** Owner resend / bind window on staff_login_invites.expires_at. */
 export const STAFF_INVITE_ROW_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-/**
- * Supabase Auth invite/recovery/magic links share Email OTP Expiration.
- * Hosted default is 3600s. This is not the 7-day invite row.
- */
+/** Hosted default link TTL is 3600s. This is not the 7-day invite row. */
 export const SUPABASE_AUTH_EMAIL_LINK_TTL_DEFAULT_SECONDS = 3600;
 
 export function staffInviteDeliverySuccessMessage(): string {
-  return "邀請信已寄出。信件連結效期依 Supabase Email OTP Expiration（預設約 1 小時），不是 7 天。若連結過期，請重寄，不要當成已啟用。";
+  return "已可登入";
 }
 
 export function staffInviteAuthLinkExpiredMessage(): string {
-  return "邀請信件連結已過期。系統邀請列可能仍有效，請店長重寄以取得新連結。";
+  return "登入連結已過期，請店長重新建立登入帳號。";
 }
 
 export function canAttachLookedUpAuthUserToPendingInvite(input: {
@@ -257,7 +254,7 @@ export function planStaffInviteDelivery(input: {
         now: input.now,
       })
     ) {
-      return { ok: false, reason: "invalid_invite", message: "沒有可重寄的邀請" };
+      return { ok: false, reason: "invalid_invite", message: "找不到待處理的登入帳號" };
     }
     return {
       ok: true,
@@ -275,7 +272,7 @@ export function planStaffInviteDelivery(input: {
   }
 
   if (input.mode === "resend" && !pendingId) {
-    return { ok: false, reason: "invalid_invite", message: "沒有可重寄的邀請" };
+    return { ok: false, reason: "invalid_invite", message: "找不到待處理的登入帳號" };
   }
 
   return {
@@ -311,7 +308,7 @@ export function interpretInviteRowAfterSend(input: {
     return {
       ok: false,
       reason: "mapping_failed",
-      message: "邀請信已寄出，但邀請紀錄寫入失敗。請重試以接上既有帳號，不要再建立新帳號。",
+      message: "登入帳號已建立，但紀錄寫入失敗。請重試以接上既有帳號，不要再建立新帳號。",
       authUserId: input.authUserId,
       inviteId: input.inviteId ?? undefined,
     };
@@ -320,12 +317,12 @@ export function interpretInviteRowAfterSend(input: {
     return {
       ok: false,
       reason: "error",
-      message: "邀請紀錄已建立，但邀請信寄送失敗。請重試，系統不會再建立第二筆邀請。",
+      message: "登入紀錄已建立，但登入帳號建立失敗。請重試，系統不會再建立第二筆紀錄。",
       inviteId: input.inviteId,
       authUserId: input.authUserId ?? undefined,
     };
   }
-  return { ok: false, reason: "error", message: "邀請信寄送失敗" };
+  return { ok: false, reason: "error", message: "登入帳號建立失敗" };
 }
 
 export function evaluateStaffPasswordSetup(input: {
@@ -377,6 +374,6 @@ export function interpretPasswordSetupCompletion(input: {
   return {
     complete: false,
     showActivated: false,
-    message: "目前無法完成啟用",
+    message: "目前無法完成登入設定",
   };
 }

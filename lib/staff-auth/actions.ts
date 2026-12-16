@@ -202,7 +202,7 @@ export async function inviteStaffLoginAction(input: {
     return {
       ok: false,
       reason: "pilot_disabled",
-      message: "登入邀請功能尚未啟用",
+      message: "登入帳號建立功能尚未開啟",
     };
   }
 
@@ -308,7 +308,7 @@ export async function inviteStaffLoginAction(input: {
     return {
       ok: false,
       reason: "invite_send_closed",
-      message: "邀請寄送尚未開放",
+      message: "登入帳號建立尚未開放",
     };
   }
 

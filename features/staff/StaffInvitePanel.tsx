@@ -92,20 +92,20 @@ export function StaffInvitePanel({
       data-staff-invite-lifecycle={lifecycle}
       className="space-y-2 rounded-2xl border border-border px-3.5 py-3.5"
     >
-      <p className="text-[13px] font-medium text-text">登入邀請</p>
+      <p className="text-[13px] font-medium text-text">登入帳號</p>
       <p className="text-[12px] text-secondary-text" data-staff-login-binding>
         {staffInviteLifecycleLabel(lifecycle)}
       </p>
       {target.email ? (
         <p className="truncate text-[12px] text-secondary-text">{target.email}</p>
       ) : (
-        <p className="text-[12px] text-secondary-text">這位員工沒有可邀請的 Email</p>
+        <p className="text-[12px] text-secondary-text">這位員工沒有 Email，無法建立登入帳號</p>
       )}
       {showInvite ? (
         <>
           {!inviteSendOpen ? (
             <p className="text-[11px] text-secondary-text">
-              目前不會寄出信件（寄送尚未開放）。
+              登入帳號建立尚未開放。
             </p>
           ) : null}
           <Button
@@ -121,7 +121,7 @@ export function StaffInvitePanel({
         <p className="text-[11px] text-secondary-text">這位員工已可登入工作台。</p>
       ) : (
         <p className="text-[11px] text-secondary-text">
-          僅店長可為未綁定員工寄送登入邀請。
+          僅店長可為未綁定員工建立登入帳號。
         </p>
       )}
       {showRevoke && invite ? (
