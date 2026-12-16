@@ -14,6 +14,21 @@ const MAX_BODY_BYTES = 16384;
  * any such fields in the request are ignored. The response contains only
  * a status and optional error_code, never a plaintext LINE user id.
  */
+/**
+ * Read-only reachability probe for the member site. Returns no data
+ * and writes nothing; reaching this handler at all proves Vercel
+ * Deployment Protection (SSO) let the server-to-server call through
+ * (a blocked call gets a 401 HTML page before routing). The member
+ * profile uses it to show "system not connected (backend_sso_blocked)"
+ * instead of silently failing every login.
+ */
+export async function GET() {
+  return NextResponse.json(
+    { ok: true, status: "ready", service: "line-customer-auto-binding" },
+    { status: 200, headers },
+  );
+}
+
 export async function POST(req: NextRequest) {
   const raw = await req.text().catch(() => "");
   if (!raw || raw.length > MAX_BODY_BYTES) {

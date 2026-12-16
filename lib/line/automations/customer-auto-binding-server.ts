@@ -174,7 +174,15 @@ export async function handleLineCustomerAutoBinding(
     };
   }
   try {
-    return await runLineCustomerAutoBinding(rawInput, buildDeps(db));
+    const result = await runLineCustomerAutoBinding(rawInput, buildDeps(db));
+    // Non-secret diagnostic for Vercel runtime logs: status + error
+    // code only. Never log tokens or the plaintext LINE user id.
+    console.info("LINE customer auto binding outcome", {
+      status: result.body.status,
+      error_code: result.body.error_code ?? null,
+      httpStatus: result.httpStatus,
+    });
+    return result;
   } catch {
     return {
       httpStatus: 503,
