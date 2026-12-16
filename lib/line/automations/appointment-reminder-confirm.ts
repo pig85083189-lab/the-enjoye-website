@@ -30,7 +30,55 @@ export const APPOINTMENT_REMINDER_TEMPLATE_VARIABLES = [
 { token: "{{課程}}", label: "課程"},
 { token: "{{美容師}}", label: "美容師（沒有時整行不顯示）"},
 { token: "{{店名}}", label: "店名（沒有時整行不顯示）"},
+{ token: "{{儲值餘額}}", label: "儲值餘額（客人本人；查不到時整行不顯示）"},
+{ token: "{{套票剩餘堂數}}", label: "套票剩餘堂數（客人本人；查不到時整行不顯示）"},
+{ token: "{{優惠券張數}}", label: "優惠券張數（客人本人未使用票券；查不到時整行不顯示）"},
 ] as const;
+
+/** Balance variables read Finance at send time; only queried when used. */
+export const APPOINTMENT_REMINDER_BALANCE_VARIABLE_TOKENS = [
+"{{儲值餘額}}", "{{套票剩餘堂數}}", "{{優惠券張數}}",
+"{{stored_value_balance}}", "{{package_sessions_remaining}}",
+"{{coupon_count}}",
+] as const;
+
+export function templateUsesReminderBalances(template: string): boolean {
+return /\{\{\s*(儲值餘額|套票剩餘堂數|優惠券張數|stored_value_balance|package_sessions_remaining|coupon_count)\s*\}\}/.test(template);
+}
+
+/**
+* One customer's own balances, resolved server-side from Finance.
+* null = unknown (identity unresolved / query failed / truncated):
+* the template line is dropped, never shown as a fake 0.
+* A known zero is 0 and renders as NT$0 / 0 堂 / 0 張.
+*/
+export type AppointmentReminderBalances = {
+storedValueBalanceMinor: number | null;
+packageSessionsRemaining: number | null;
+couponCount: number | null;
+};
+
+export const UNKNOWN_REMINDER_BALANCES: AppointmentReminderBalances = {
+storedValueBalanceMinor: null,
+packageSessionsRemaining: null,
+couponCount: null,
+};
+
+export function formatStoredValueBalance(minor: number | null): string {
+if (minor == null || !Number.isSafeInteger(minor)) return "";
+const sign = minor < 0 ? "-" : "";
+return `${sign}NT$${Math.abs(minor).toLocaleString("en-US")}`;
+}
+
+export function formatPackageSessionsRemaining(sessions: number | null): string {
+if (sessions == null || !Number.isSafeInteger(sessions) || sessions < 0) return "";
+return `${sessions.toLocaleString("en-US")} 堂`;
+}
+
+export function formatCouponCount(count: number | null): string {
+if (count == null || !Number.isSafeInteger(count) || count < 0) return "";
+return `${count.toLocaleString("en-US")} 張`;
+}
 
 export const APPOINTMENT_REMINDER_DEFAULT_TEMPLATE = [
 "{{顧客姓名}}您好😊",
@@ -39,6 +87,9 @@ export const APPOINTMENT_REMINDER_DEFAULT_TEMPLATE = [
 "📅預約時間：{{預約日期}} {{預約時間}}",
 "📍課程項目：{{課程}}",
 "💆美容師：{{美容師}}",
+"💰儲值餘額：{{儲值餘額}}",
+"🎟️套票剩餘：{{套票剩餘堂數}}",
+"🎁優惠券：{{優惠券張數}}",
 "{{店名}}",
 "",
 "請按下方「方便前來」或「不方便，需改期」回覆我們，謝謝❤️",
@@ -52,6 +103,9 @@ appointmentTime: string;
 serviceName: string;
 staffName: string;
 storeName: string;
+storedValueBalance: string;
+packageSessionsRemaining: string;
+couponCount: string;
 };
 
 const VARIABLE_ALIASES: Record<string, keyof AppointmentReminderTemplateVars> = {
@@ -69,6 +123,12 @@ service_name: "serviceName",
 staff_name: "staffName",
 "店名": "storeName",
 store_name: "storeName",
+"儲值餘額": "storedValueBalance",
+stored_value_balance: "storedValueBalance",
+"套票剩餘堂數": "packageSessionsRemaining",
+package_sessions_remaining: "packageSessionsRemaining",
+"優惠券張數": "couponCount",
+coupon_count: "couponCount",
 };
 
 /**
@@ -140,6 +200,7 @@ staffName: string;
 storeName: string;
 startsAt: string;
 now?: Date;
+balances?: AppointmentReminderBalances;
 }): AppointmentReminderTemplateVars {
 return {
 customerName: input.customerName.trim() || "您好",
@@ -149,6 +210,11 @@ appointmentTime: formatReminderTime(input.startsAt),
 serviceName: input.serviceName.trim(),
 staffName: input.staffName.trim(),
 storeName: input.storeName.trim(),
+storedValueBalance: formatStoredValueBalance(
+input.balances?.storedValueBalanceMinor ?? null),
+packageSessionsRemaining: formatPackageSessionsRemaining(
+input.balances?.packageSessionsRemaining ?? null),
+couponCount: formatCouponCount(input.balances?.couponCount ?? null),
 };
 }
 
@@ -161,6 +227,10 @@ appointmentTime: "16:00",
 serviceName: "美胸 SPA",
 staffName: "宜欣",
 storeName: "THE ENJOYE",
+// Sample numbers for the settings preview only; real sends read Finance.
+storedValueBalance: "NT$6,600",
+packageSessionsRemaining: "8 堂",
+couponCount: "3 張",
 };
 
 // ---------------------------------------------------------------------------
