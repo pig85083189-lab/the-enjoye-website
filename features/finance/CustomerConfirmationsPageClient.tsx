@@ -33,7 +33,7 @@ type Payload = {
 };
 
 const TABS: { id: ConfirmationStatus; label: string }[] = [
-  { id: "PENDING", label: "未確認" },
+  { id: "PENDING", label: "待確認" },
   { id: "CONFIRMED", label: "已確認" },
   { id: "ISSUE", label: "有問題" },
 ];
@@ -85,7 +85,10 @@ export function CustomerConfirmationsPageClient() {
                 : ""),
           );
         } else if (action === "reopen") {
-          setFeedback("已改回未確認，客人可以重新確認。");
+          setTab("PENDING");
+          setFeedback(
+            "已改回待確認，客人會員首頁會再出現這筆，可以重新確認。",
+          );
         } else {
           setFeedback("");
         }
@@ -119,7 +122,7 @@ export function CustomerConfirmationsPageClient() {
     <div className="space-y-5 overflow-x-hidden">
       <PageHeader
         title="客人消費確認"
-        description="員工結帳完成後產生待客人確認紀錄；月底美容師績效只算客人已確認，未確認與有問題另外列。"
+        description="員工結帳完成後產生待客人確認紀錄；月底美容師績效只算客人已確認，待確認與有問題另外列。客人退回有問題的，在「有問題」分頁可改回待確認讓客人重新確認，不用作廢重開單。"
       />
 
       <Card padding="md">
@@ -210,7 +213,7 @@ export function CustomerConfirmationsPageClient() {
               美容師月底彙總（績效只算已確認）
             </h2>
             <p className="mb-3 text-sm text-secondary-text">
-              已確認金額／堂數才是薪水與績效依據；未確認、有問題另外列，不計入。
+              已確認金額／堂數才是薪水與績效依據；待確認、有問題另外列，不計入。
             </p>
             {summary.length === 0 ? (
               <p className="text-sm text-secondary-text">本月還沒有確認紀錄。</p>
@@ -221,7 +224,7 @@ export function CustomerConfirmationsPageClient() {
                     <tr className="border-b border-border text-secondary-text">
                       <th className="py-2 pr-3 font-medium">美容師</th>
                       <th className="py-2 pr-3 font-medium">已確認（計績效）</th>
-                      <th className="py-2 pr-3 font-medium">未確認（不計）</th>
+                      <th className="py-2 pr-3 font-medium">待確認（不計）</th>
                       <th className="py-2 font-medium">有問題（不計）</th>
                     </tr>
                   </thead>
@@ -263,6 +266,16 @@ export function CustomerConfirmationsPageClient() {
               </div>
             )}
           </Card>
+
+          {counts.ISSUE > 0 && tab !== "ISSUE" ? (
+            <button
+              type="button"
+              onClick={() => setTab("ISSUE")}
+              className="min-h-11 w-full rounded-lg border border-[#7a1f2b] bg-surface px-4 text-left text-sm font-semibold text-[#7a1f2b]"
+            >
+              有 {counts.ISSUE} 筆客人退回「有問題」，點這裡查看，可改回待確認讓客人重新確認。
+            </button>
+          ) : null}
 
           <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="確認狀態">
             {TABS.map((item) => (
@@ -349,15 +362,26 @@ export function CustomerConfirmationsPageClient() {
                     ) : null}
                   </ul>
                 </details>
-                {canWrite && row.status === "ISSUE" && !row.transactionVoided ? (
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void load("reopen", row.id)}
-                    className="mt-2 min-h-11 rounded-lg border border-border bg-surface px-4 text-sm font-semibold text-text disabled:opacity-50"
-                  >
-                    已處理，改回未確認
-                  </button>
+                {row.status === "ISSUE" && !row.transactionVoided ? (
+                  <div className="mt-3">
+                    <p className="mb-2 text-sm text-secondary-text">
+                      客人退回有問題。處理好後改回待確認，客人會員首頁會再出現這筆，可重新確認；不用作廢原單、不用重新結帳。
+                    </p>
+                    {canWrite ? (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void load("reopen", row.id)}
+                        className="min-h-11 w-full rounded-lg bg-[#7a1f2b] px-4 text-sm font-semibold text-white disabled:opacity-50 sm:w-auto"
+                      >
+                        改回待確認，讓客人重新確認
+                      </button>
+                    ) : (
+                      <p className="text-sm text-secondary-text">
+                        改回待確認限店主／店長操作。
+                      </p>
+                    )}
+                  </div>
                 ) : null}
               </Card>
             ))

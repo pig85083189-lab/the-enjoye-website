@@ -107,7 +107,7 @@ describe("客人消費確認明細快照", () => {
 });
 
 describe("月底美容師績效只算客人已確認", () => {
-  it("未確認/有問題另外列、不進績效；作廢完全不計", () => {
+  it("待確認/有問題另外列、不進績效；作廢完全不計", () => {
     const [summary] = summarizeBeauticianPerformance([
       row("CONFIRMED", 2500, 1),
       row("CONFIRMED", 1000),

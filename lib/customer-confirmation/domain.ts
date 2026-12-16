@@ -28,7 +28,7 @@ export const CUSTOMER_CONFIRMATION_UNAVAILABLE_MESSAGE =
 export type ConfirmationStatus = "PENDING" | "CONFIRMED" | "ISSUE";
 
 export const CONFIRMATION_STATUS_LABEL: Record<ConfirmationStatus, string> = {
-  PENDING: "未確認",
+  PENDING: "待確認",
   CONFIRMED: "已確認",
   ISSUE: "有問題",
 };
