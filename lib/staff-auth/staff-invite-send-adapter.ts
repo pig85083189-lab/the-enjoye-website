@@ -126,6 +126,7 @@ export async function executeRecoverableStaffInviteDelivery(input: {
   mode: StaffInviteRequestMode;
   persist: RecoverableInvitePersistFn;
   sendInviteEmail: RecoverableInviteSendFn;
+  lookupExistingAuthUserId?: () => Promise<string | null>;
   skipPersist?: boolean;
 }): Promise<StaffInviteSendResult> {
   let inviteId: string;
@@ -177,6 +178,36 @@ export async function executeRecoverableStaffInviteDelivery(input: {
         inviteId,
       };
     } else {
+      // inviteUserByEmail can fail on mail delivery after the Auth account
+      // already exists (or was just created). If the account is really
+      // there, attach it and report 已可登入 instead of a false failure.
+      const existingAuthUserId = input.lookupExistingAuthUserId
+        ? await input.lookupExistingAuthUserId().catch(() => null)
+        : null;
+      if (existingAuthUserId) {
+        const attached = input.skipPersist
+          ? { ok: true as const, inviteId }
+          : await input.persist({
+              invitedAuthUserId: existingAuthUserId,
+              existingInviteId: inviteId,
+            });
+        if (attached.ok) {
+          return {
+            ok: true,
+            authUserId: existingAuthUserId,
+            inviteId,
+            mode: input.mode,
+          };
+        }
+        return {
+          ok: false,
+          reason: "mapping_failed",
+          message:
+            "登入帳號已建立，但紀錄寫入失敗。請重試以接上既有帳號，不要再建立新帳號。",
+          authUserId: existingAuthUserId,
+          inviteId,
+        };
+      }
       const mapped = interpretStaffInviteSendFailure(sent.message);
       const outcome = interpretInviteRowAfterSend({
         sendOk: false,
@@ -330,6 +361,10 @@ export async function deliverStaffLoginInvite(input: {
   return executeRecoverableStaffInviteDelivery({
     plan,
     mode: input.mode,
+    lookupExistingAuthUserId: async () => {
+      const recheck = await lookupAuthUserIdForStaffEmail(input.email);
+      return recheck.ok ? recheck.authUserId : null;
+    },
     persist: ({ invitedAuthUserId, existingInviteId }) =>
       persistStaffLoginInviteRow({
         membershipId: input.membershipId,
