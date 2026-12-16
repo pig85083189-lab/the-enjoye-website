@@ -416,11 +416,16 @@ describe("結帳員工服務消費統計（只算客人已確認）", () => {
         confirmedAmountMinor: 3000,
       }),
     ]);
-    expect(employeeServiceStatsTotal(stats)).toEqual({
-      count: 3,
-      amountMinor: 7000,
-      courseAmountMinor: 7000,
-    });
+    expect(employeeServiceStatsTotal(stats)).toEqual(
+      expect.objectContaining({
+        count: 3,
+        amountMinor: 7000,
+        courseAmountMinor: 7000,
+        totalCount: 3,
+        totalAmountMinor: 7000,
+        pendingCheckoutCount: 0,
+      }),
+    );
   });
 
   it("可縮到單日（台北日期），跨日不算", () => {
@@ -432,5 +437,94 @@ describe("結帳員工服務消費統計（只算客人已確認）", () => {
     expect(employeeServiceStats(rows, "2026-12-16")[0]?.confirmedAmountMinor).toBe(2500);
     expect(employeeServiceStats(rows, "2026-12-17")[0]?.confirmedAmountMinor).toBe(5000);
     expect(employeeServiceStats(rows, "2026-12-18")).toEqual([]);
+  });
+
+  it("現有員工自動全部列出，零筆也顯示；分類與未結帳分開算", () => {
+    const stats = employeeServiceStats(
+      [row("CONFIRMED", 2500)],
+      null,
+      [
+        { staffId: "staff-a", displayName: "宜欣", role: "MANAGER" },
+        { staffId: "staff-zero", displayName: "琪琪", role: "STAFF" },
+      ],
+      [
+        {
+          staffId: "staff-a",
+          category: "PRODUCT",
+          amountMinor: 1200,
+          completedAt: "2026-12-16T06:00:00.000Z",
+        },
+        {
+          staffId: "staff-zero",
+          category: "STORED_VALUE",
+          amountMinor: 6600,
+          completedAt: "2026-12-16T06:00:00.000Z",
+        },
+        {
+          staffId: "staff-zero",
+          category: "PACKAGE",
+          amountMinor: 12000,
+          completedAt: "2026-12-16T06:00:00.000Z",
+        },
+      ],
+      [
+        { staffId: "staff-a", staffName: "宜欣", count: 2 },
+        { staffId: "staff-zero", staffName: "琪琪", count: 1 },
+      ],
+    );
+    expect(stats).toHaveLength(2);
+    expect(stats.find((entry) => entry.beauticianName === "宜欣")).toEqual(
+      expect.objectContaining({
+        confirmedCount: 1,
+        productCount: 1,
+        productAmountMinor: 1200,
+        pendingCheckoutCount: 2,
+        totalCount: 2,
+        totalAmountMinor: 3700,
+      }),
+    );
+    expect(stats.find((entry) => entry.beauticianName === "琪琪")).toEqual(
+      expect.objectContaining({
+        confirmedCount: 0,
+        storedValueAmountMinor: 6600,
+        packageAmountMinor: 12000,
+        pendingCheckoutCount: 1,
+        totalAmountMinor: 18600,
+      }),
+    );
+    expect(employeeServiceStatsTotal(stats)).toEqual(
+      expect.objectContaining({
+        productAmountMinor: 1200,
+        storedValueAmountMinor: 6600,
+        packageAmountMinor: 12000,
+        pendingCheckoutCount: 3,
+        totalAmountMinor: 22300,
+      }),
+    );
+  });
+
+  it("單日篩選保留零筆員工，分類只算當日，未結帳是目前筆數", () => {
+    const stats = employeeServiceStats(
+      [],
+      "2026-12-17",
+      [{ staffId: "staff-zero", displayName: "琪琪", role: "STAFF" }],
+      [
+        {
+          staffId: "staff-zero",
+          category: "PRODUCT",
+          amountMinor: 1200,
+          completedAt: "2026-12-16T06:00:00.000Z",
+        },
+      ],
+      [{ staffId: "staff-zero", staffName: "琪琪", count: 3 }],
+    );
+    expect(stats).toEqual([
+      expect.objectContaining({
+        beauticianName: "琪琪",
+        productCount: 0,
+        pendingCheckoutCount: 3,
+        totalAmountMinor: 0,
+      }),
+    ]);
   });
 });

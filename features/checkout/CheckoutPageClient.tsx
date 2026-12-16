@@ -59,6 +59,7 @@ import {
   buildRemoteCommerceWorkspaceItems,
   checkoutRowId,
   countCheckoutSummary,
+  countPendingCheckoutsByEmployee,
   countRemoteCommerceCheckoutSummary,
   filterCheckoutItems,
   isCheckoutRowKeyboardActivation,
@@ -515,6 +516,7 @@ export function CheckoutPageClient({
         locationId={locationId}
         role={membership?.role}
         refreshKey={refreshKey}
+        pendingCheckouts={countPendingCheckoutsByEmployee(items)}
       />
 
       <div
