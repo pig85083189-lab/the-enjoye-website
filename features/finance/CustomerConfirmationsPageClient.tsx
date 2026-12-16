@@ -26,7 +26,8 @@ type Payload = {
     scanned: number;
     created: number;
     existing: number;
-    skippedMissingCustomerAppId?: number;
+    recreated?: number;
+    skippedMissingCustomerId?: number;
     repairedCustomerAppId?: number;
   } | null;
   error?: string;
@@ -77,8 +78,11 @@ export function CustomerConfirmationsPageClient() {
         if (action === "backfill" && data.backfill) {
           setFeedback(
             `補產生完成：本月完成結帳 ${data.backfill.scanned} 筆，新產生待確認 ${data.backfill.created} 筆，已有紀錄 ${data.backfill.existing} 筆（不會重複產生）。` +
-              (data.backfill.skippedMissingCustomerAppId
-                ? ` 有 ${data.backfill.skippedMissingCustomerAppId} 筆客人缺少會員編號（app_id），客人看不到、未產生，請先補客人資料再補產生。`
+              (data.backfill.recreated
+                ? ` 有 ${data.backfill.recreated} 筆作廢後重新結帳，已重新產生待確認。`
+                : "") +
+              (data.backfill.skippedMissingCustomerId
+                ? ` 有 ${data.backfill.skippedMissingCustomerId} 筆交易缺少顧客編號，無法產生，請通知主管核對。`
                 : "") +
               (data.backfill.repairedCustomerAppId
                 ? ` 已修復 ${data.backfill.repairedCustomerAppId} 筆舊紀錄的會員編號。`
@@ -213,7 +217,7 @@ export function CustomerConfirmationsPageClient() {
                     {row.detail.customerName}・{formatTwd(row.detail.totalMinor)}
                     {row.transactionVoided ? "（交易已作廢，不計績效）" : ""}
                     {!row.customerAppId
-                      ? "（客人缺少會員編號，客人看不到，請補資料後按補產生修復）"
+                      ? "（客人缺少會員編號，會員站以顧客編號對應顯示）"
                       : ""}
                   </p>
                   <p className="text-sm text-secondary-text">

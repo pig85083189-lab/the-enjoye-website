@@ -38,6 +38,7 @@ export async function POST(request: Request) {
   const log = { outcome: outcome.code, errorCode: outcome.errorCode ?? null };
   if (
     outcome.code === "created" ||
+    outcome.code === "recreated" ||
     outcome.code === "existing" ||
     outcome.code === "disabled"
   ) {

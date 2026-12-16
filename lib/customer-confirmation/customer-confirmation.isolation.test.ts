@@ -212,3 +212,177 @@ describe("產生開關與 outcome 代碼", () => {
     expect(isConfirmationOutcomeFailure("no_transaction")).toBe(true);
   });
 });
+
+import {
+  isPendingConfirmationVisibleToMember,
+  planConfirmationGeneration,
+  type ExistingConfirmationState,
+} from "./domain";
+
+describe("作廢後換課程重新結帳產生新待確認", () => {
+  const oldDetail = buildDetailSnapshot(tx, null, "");
+  // 重新結帳：新交易（新收據、新課程、新金額、新完成時間），
+  // 客人 app_id 為空（缺少會員編號），customer_id 仍對得上。
+  const recheckoutTx: ConfirmationSourceTransaction = {
+    ...tx,
+    id: "tx-2",
+    transaction_number: "R-1002",
+    total_minor: 2070,
+    subtotal_minor: 2070,
+    discount_total_minor: 0,
+    completed_at: "2026-12-16T08:30:00.000Z",
+    customer: { app_id: null, full_name: "杜宜欣" },
+    items: [
+      {
+        type: "SERVICE",
+        name_snapshot: "新課程",
+        quantity: 1,
+        unit_price_minor: 2070,
+        line_total_minor: 2070,
+        sort_order: 0,
+      },
+    ],
+    payments: [{ method: "CASH", amount_minor: 2070 }],
+  };
+  const newDetail = buildDetailSnapshot(recheckoutTx, null, "");
+
+  it("新交易必產生新待確認，空 app_id 不擋（customer_id 對得上）", () => {
+    expect(
+      planConfirmationGeneration({
+        transactionStatus: "COMPLETED",
+        customerId: "customer-db-1",
+        detail: newDetail,
+        existing: null,
+      }),
+    ).toEqual({ action: "create" });
+  });
+
+  it("舊 ISSUE 紀錄不擋新單：舊單屬舊交易，新交易照樣 create", () => {
+    // 舊紀錄 source_transaction_id = tx-1（已作廢），新交易 tx-2
+    // 查不到既有紀錄（existing=null），舊 ISSUE 不進績效也不擋。
+    const plan = planConfirmationGeneration({
+      transactionStatus: recheckoutTx.status,
+      customerId: "customer-db-1",
+      detail: newDetail,
+      existing: null,
+    });
+    expect(plan.action).toBe("create");
+    const [summary] = summarizeBeauticianPerformance([
+      { ...row("ISSUE", 2500), transactionVoided: true },
+      {
+        ...row("PENDING", 2070),
+        id: "new-pending",
+        customerAppId: "",
+        detail: newDetail,
+      },
+    ]);
+    expect(summary.confirmedCount).toBe(0);
+    expect(summary.issueCount).toBe(0);
+    expect(summary.pendingCount).toBe(1);
+    expect(summary.pendingAmountMinor).toBe(2070);
+  });
+
+  it("同交易列作廢後重新完成（換課程）：舊 ISSUE 刷新為新待確認", () => {
+    const existing: ExistingConfirmationState = {
+      status: "ISSUE",
+      customerAppId: "",
+      completedAt: oldDetail.completedAt,
+      detail: oldDetail,
+    };
+    expect(
+      planConfirmationGeneration({
+        transactionStatus: "COMPLETED",
+        customerId: "customer-db-1",
+        detail: newDetail,
+        existing,
+      }),
+    ).toEqual({ action: "recreate", reason: "recompleted_after_answer" });
+  });
+
+  it("customer_app_id 空但 customer_id 對得上，會員站仍顯示待確認", () => {
+    expect(
+      isPendingConfirmationVisibleToMember(
+        {
+          status: "PENDING",
+          customerId: "customer-db-1",
+          customerAppId: "",
+          sourceTransactionStatus: "COMPLETED",
+        },
+        { bookingCustomerId: "customer-db-1", customerAppId: null },
+      ),
+    ).toBe(true);
+    // 別人的紀錄不顯示；已作廢來源不顯示；已回覆不顯示。
+    expect(
+      isPendingConfirmationVisibleToMember(
+        {
+          status: "PENDING",
+          customerId: "customer-db-2",
+          customerAppId: "",
+          sourceTransactionStatus: "COMPLETED",
+        },
+        { bookingCustomerId: "customer-db-1", customerAppId: null },
+      ),
+    ).toBe(false);
+    expect(
+      isPendingConfirmationVisibleToMember(
+        {
+          status: "PENDING",
+          customerId: "customer-db-1",
+          customerAppId: "",
+          sourceTransactionStatus: "VOIDED",
+        },
+        { bookingCustomerId: "customer-db-1", customerAppId: null },
+      ),
+    ).toBe(false);
+    expect(
+      isPendingConfirmationVisibleToMember(
+        {
+          status: "ISSUE",
+          customerId: "customer-db-1",
+          customerAppId: "",
+          sourceTransactionStatus: "COMPLETED",
+        },
+        { bookingCustomerId: "customer-db-1", customerAppId: null },
+      ),
+    ).toBe(false);
+  });
+
+  it("重複 settle / 補產生不重複產生，也不重置已回覆狀態", () => {
+    const answered: ExistingConfirmationState = {
+      status: "CONFIRMED",
+      customerAppId: "cust-1",
+      // DB timestamptz 格式（+00:00）與快照 Z 格式同一瞬間。
+      completedAt: "2026-12-16T06:00:00+00:00",
+      detail: oldDetail,
+    };
+    expect(
+      planConfirmationGeneration({
+        transactionStatus: "COMPLETED",
+        customerId: "customer-db-1",
+        detail: buildDetailSnapshot(tx, null, ""),
+        existing: answered,
+      }),
+    ).toEqual({ action: "existing" });
+  });
+
+  it("作廢交易不產生；完全沒有顧客編號才 skip 並回代碼", () => {
+    expect(
+      planConfirmationGeneration({
+        transactionStatus: "VOIDED",
+        customerId: "customer-db-1",
+        detail: oldDetail,
+        existing: null,
+      }),
+    ).toEqual({ action: "skip", reason: "transaction_not_completed" });
+    expect(
+      planConfirmationGeneration({
+        transactionStatus: "COMPLETED",
+        customerId: "  ",
+        detail: newDetail,
+        existing: null,
+      }),
+    ).toEqual({ action: "skip", reason: "missing_customer_id" });
+    expect(isConfirmationOutcomeFailure("recreated")).toBe(false);
+    expect(isConfirmationOutcomeFailure("missing_customer_id")).toBe(true);
+  });
+});

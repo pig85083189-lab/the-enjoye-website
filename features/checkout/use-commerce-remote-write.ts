@@ -57,7 +57,7 @@ export function warnCustomerConfirmationOutcome(payload: unknown) {
           .customerConfirmation?.outcome
       : undefined;
   if (typeof outcome !== "string") return;
-  if (["created", "existing", "disabled"].includes(outcome)) return;
+  if (["created", "recreated", "existing", "disabled"].includes(outcome)) return;
   console.warn("[customer-confirmation] outcome", outcome);
   window.setTimeout(() => {
     window.dispatchEvent(

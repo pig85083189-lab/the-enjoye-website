@@ -391,13 +391,138 @@ export function resolveBookingServiceRoleConfig(
   };
 }
 
+/**
+ * Generation planning (writer side, back office).
+ *
+ * The member site (the-enjoye-member bc0a669e) shows a PENDING record
+ * when customer_id matches the signed-in Booking customer OR
+ * customer_app_id matches, and the source transaction is COMPLETED.
+ * The writer must use the same identity rule: an empty
+ * customers.app_id （客人缺少會員編號） is NOT a reason to skip
+ * generation — the record is still visible via customer_id. The old
+ * writer skipped those customers, so after void + change service +
+ * re-checkout no new PENDING record existed and the member homepage
+ * showed nothing (the earlier record, created before that guard with
+ * an empty customer_app_id, had been visible via customer_id).
+ *
+ * Re-checkout after a void normally creates a NEW transaction, hence
+ * a new confirmation; the old ISSUE/voided record stays for audit and
+ * never counts toward performance. If a settle path ever reuses the
+ * same transaction row (void flips it back to COMPLETED with a new
+ * completion/course/amount), the existing answered record must not
+ * block the new consumption through the unique source_transaction_id:
+ * a snapshot that no longer matches the completed transaction is
+ * recreated as a fresh PENDING. An identical snapshot (duplicate
+ * settle / backfill retry) is "existing" and never resets an answer.
+ */
+export interface ExistingConfirmationState {
+  status: ConfirmationStatus;
+  customerAppId: string;
+  /** customer_consumption_confirmations.completed_at */
+  completedAt: string;
+  detail: Pick<
+    ConsumptionDetailSnapshot,
+    "transactionNumber" | "completedAt" | "totalMinor" | "items"
+  > | null;
+}
+
+export type ConfirmationGenerationPlan =
+  | { action: "create" }
+  | { action: "existing" }
+  | {
+      action: "recreate";
+      reason: "recompleted_after_answer" | "snapshot_stale";
+    }
+  | {
+      action: "skip";
+      reason: "transaction_not_completed" | "missing_customer_id";
+    };
+
+function sameInstant(a: string, b: string): boolean {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) return ta === tb;
+  return a === b;
+}
+
+function itemsSignature(
+  items: readonly ConfirmationItemSnapshot[],
+): string {
+  return items
+    .map((item) => `${item.name}|${item.quantity}|${item.lineTotalMinor}`)
+    .join(";");
+}
+
+export function planConfirmationGeneration(input: {
+  transactionStatus: string;
+  /** Booking customers.id — the identity key the member site matches. */
+  customerId: string | null | undefined;
+  /** Snapshot built from the current completed transaction. */
+  detail: ConsumptionDetailSnapshot;
+  existing: ExistingConfirmationState | null;
+}): ConfirmationGenerationPlan {
+  if (input.transactionStatus !== "COMPLETED") {
+    return { action: "skip", reason: "transaction_not_completed" };
+  }
+  if (!input.customerId?.trim()) {
+    return { action: "skip", reason: "missing_customer_id" };
+  }
+  const existing = input.existing;
+  if (!existing) return { action: "create" };
+  const old = existing.detail;
+  const snapshotMatches =
+    old !== null &&
+    sameInstant(existing.completedAt, input.detail.completedAt) &&
+    sameInstant(old.completedAt, input.detail.completedAt) &&
+    old.transactionNumber === input.detail.transactionNumber &&
+    old.totalMinor === input.detail.totalMinor &&
+    itemsSignature(old.items) === itemsSignature(input.detail.items);
+  if (snapshotMatches) return { action: "existing" };
+  return {
+    action: "recreate",
+    reason:
+      existing.status !== "PENDING"
+        ? "recompleted_after_answer"
+        : "snapshot_stale",
+  };
+}
+
+/**
+ * Member-site visibility rule, mirrored from the-enjoye-member
+ * readPendingConsumptions (bc0a669e) so writer/reader stay aligned:
+ * PENDING + source transaction COMPLETED + (customer_id match OR
+ * non-empty customer_app_id match). An empty customer_app_id still
+ * shows when customer_id matches.
+ */
+export function isPendingConfirmationVisibleToMember(
+  row: {
+    status: string;
+    customerId: string;
+    customerAppId: string;
+    sourceTransactionStatus: string;
+  },
+  member: { bookingCustomerId: string; customerAppId: string | null },
+): boolean {
+  if (row.status !== "PENDING") return false;
+  if (row.sourceTransactionStatus !== "COMPLETED") return false;
+  if (row.customerId && row.customerId === member.bookingCustomerId) {
+    return true;
+  }
+  const rowAppId = row.customerAppId.trim();
+  const memberAppId = member.customerAppId?.trim() ?? "";
+  return Boolean(rowAppId && memberAppId && rowAppId === memberAppId);
+}
+
 /** Fixed outcome codes for one ensure attempt; logged on every settle. */
 export type ConfirmationEnsureOutcomeCode =
   | "disabled"
   | "created"
+  | "recreated"
   | "existing"
   | "no_draft"
   | "no_transaction"
+  | "missing_customer_id"
+  /** Legacy code, no longer emitted: empty app_id no longer blocks. */
   | "missing_customer_app_id"
   | "client_unavailable"
   | "draft_lookup_failed"
@@ -418,10 +543,12 @@ export const CONFIRMATION_OUTCOME_LABEL: Record<
 > = {
   disabled: "自動產生開關未開啟",
   created: "已產生待客人確認",
+  recreated: "作廢後重新結帳，已重新產生待客人確認",
   existing: "已有確認紀錄",
   no_draft: "找不到結帳單",
   no_transaction: "找不到完成交易",
-  missing_customer_app_id: "客人缺少會員編號（app_id），客人看不到",
+  missing_customer_id: "交易缺少顧客編號，無法產生客人確認",
+  missing_customer_app_id: "客人缺少會員編號（app_id）",
   client_unavailable: "Booking 連線未設定",
   draft_lookup_failed: "讀取結帳單失敗",
   transaction_lookup_failed: "讀取交易失敗",
@@ -434,7 +561,12 @@ export const CONFIRMATION_OUTCOME_LABEL: Record<
 export function isConfirmationOutcomeFailure(
   code: ConfirmationEnsureOutcomeCode,
 ): boolean {
-  return code !== "created" && code !== "existing" && code !== "disabled";
+  return (
+    code !== "created" &&
+    code !== "recreated" &&
+    code !== "existing" &&
+    code !== "disabled"
+  );
 }
 
 export interface CustomerConfirmationDiagnostics {
