@@ -54,7 +54,15 @@ function row(
       beauticianName: "宜欣",
       beauticianSource: "APPOINTMENT",
       appointmentAppId: "appt-1",
-      items: [],
+      items: [
+        {
+          name: "臉部保養",
+          type: "SERVICE",
+          quantity: 1,
+          unitPriceMinor: totalMinor,
+          lineTotalMinor: totalMinor,
+        },
+      ],
       payments: [],
       subtotalMinor: totalMinor,
       discountMinor: 0,
@@ -105,6 +113,7 @@ describe("月底美容師績效只算客人已確認", () => {
     ]);
     expect(summary.confirmedCount).toBe(2);
     expect(summary.confirmedAmountMinor).toBe(3500);
+    expect(summary.confirmedCourseAmountMinor).toBe(3500);
     expect(summary.confirmedSessions).toBe(1);
     expect(summary.pendingCount).toBe(1);
     expect(summary.pendingAmountMinor).toBe(3000);

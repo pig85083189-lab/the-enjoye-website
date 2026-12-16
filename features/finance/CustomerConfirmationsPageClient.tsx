@@ -181,7 +181,8 @@ export function CustomerConfirmationsPageClient() {
                           {entry.beauticianName}
                         </td>
                         <td className="py-2 pr-3 text-text">
-                          {entry.confirmedCount} 筆・{formatTwd(entry.confirmedAmountMinor)}
+                          {entry.confirmedCount} 筆・消費 {formatTwd(entry.confirmedAmountMinor)}
+                          ・課程計薪 {formatTwd(entry.confirmedCourseAmountMinor)}
                           {entry.confirmedSessions > 0
                             ? `・扣堂 ${entry.confirmedSessions} 堂`
                             : ""}

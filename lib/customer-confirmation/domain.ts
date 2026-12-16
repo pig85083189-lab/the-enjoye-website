@@ -171,6 +171,8 @@ export interface BeauticianConfirmationSummary {
   /** 績效/薪水依據：只算客人已確認。 */
   confirmedCount: number;
   confirmedAmountMinor: number;
+  /** 薪水依據：已確認紀錄中的課程（SERVICE）金額，不含商品/套票購買等。 */
+  confirmedCourseAmountMinor: number;
   confirmedSessions: number;
   confirmedStoredValueMinor: number;
   /** 未確認：另外列，不進績效。 */
@@ -202,6 +204,7 @@ export function summarizeBeauticianPerformance(
         beauticianName: row.detail.beauticianName,
         confirmedCount: 0,
         confirmedAmountMinor: 0,
+        confirmedCourseAmountMinor: 0,
         confirmedSessions: 0,
         confirmedStoredValueMinor: 0,
         pendingCount: 0,
@@ -216,6 +219,9 @@ export function summarizeBeauticianPerformance(
     if (row.status === "CONFIRMED") {
       entry.confirmedCount += 1;
       entry.confirmedAmountMinor += row.detail.totalMinor;
+      entry.confirmedCourseAmountMinor += row.detail.items
+        .filter((item) => item.type === "SERVICE")
+        .reduce((sum, item) => sum + item.lineTotalMinor, 0);
       entry.confirmedSessions += row.detail.packageSessions;
       entry.confirmedStoredValueMinor += row.detail.storedValueMinor;
     } else if (row.status === "ISSUE") {
