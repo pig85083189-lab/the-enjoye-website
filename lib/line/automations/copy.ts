@@ -2,7 +2,7 @@ export const LINE_AUTOMATION_PAGE_TITLE = "LINE 自動通知";
 export const LINE_AUTOMATION_PAGE_SUBTITLE = "輕鬆管理顧客通知與關懷";
 
 export const LINE_AUTOMATION_NOT_LIVE_HINT =
-  "生日祝福、節慶祝福、滿意度調查、優惠券到期提醒：現在可以先設定好，設定會儲存到雲端，但還不會發送 LINE，等確認後才開啟正式發送。預約提醒已接上正式發送，依下方開關與正式發送設定運作。";
+  "生日祝福、節慶祝福、滿意度調查、優惠券到期提醒與預約提醒都已接上正式發送：依下方各項開關與店家正式發送設定運作，只發已綁定 LINE 的客人。優惠券沒有到期日不會提醒；滿意度回覆收集待確認，請客人直接回覆訊息。";
 export const LINE_AUTOMATION_LOCAL_DRAFT_HINT =
   "開關與規則僅本機預覽，不會寫入資料庫，也不會建立排程。";
 export const LINE_AUTOMATION_STATS_EMPTY_HINT =
@@ -36,7 +36,7 @@ export const LINE_AUTOMATION_TIMING_LABEL = "發送時間";
 export const LINE_AUTOMATION_TEMPLATE_LABEL = "訊息範本";
 export const LINE_AUTOMATION_OWNER_ONLY = "只有店長可以使用 LINE 自動通知";
 export const LINE_AUTOMATION_EDITOR_WARNING =
-  "設定會儲存到雲端（重新整理還在）。生日／節慶／滿意度／優惠券目前不會發送 LINE，等確認後才開啟正式發送。";
+  "設定會儲存到雲端（重新整理還在）。開關開啟後，依店家正式發送設定發送 LINE，只發已綁定 LINE 的客人。";
 export const LINE_AUTOMATION_REMINDER_DEV_TITLE = "預約提醒開發狀態";
 export const LINE_AUTOMATION_REMINDER_DEV_HINT =
   "Phase 3A：先完成測試 LINE。本機可預覽排程，不會寫入正式資料庫，也不會發送 LINE。";

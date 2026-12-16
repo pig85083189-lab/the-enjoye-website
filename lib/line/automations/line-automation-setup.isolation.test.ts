@@ -24,10 +24,12 @@ const FOUR = [
 ] as const;
 
 describe("four customer-care automations setup defaults", () => {
-  it("keeps real sending closed and only appointment reminder live", () => {
+  it("keeps the legacy send flag closed; all five have gated senders", () => {
+    // LINE_AUTOMATION_SEND_OPEN is the legacy phase-3 flag and stays
+    // false; real sending is gated per sender by env + rule switch.
     expect(LINE_AUTOMATION_SEND_OPEN).toBe(false);
     for (const definition of LINE_AUTOMATION_CATALOG) {
-      expect(definition.sendLive).toBe(definition.id === "appointment_reminder");
+      expect(definition.sendLive).toBe(true);
     }
   });
 
@@ -41,7 +43,7 @@ describe("four customer-care automations setup defaults", () => {
       for (const timingId of draft.selectedTimingIds) {
         expect(definition.timings.map((timing) => timing.id)).toContain(timingId);
       }
-      expect(definition.setupHint).toContain("不會發送");
+      expect(definition.setupHint).toContain("正式發送");
       expect(definition.templateVariables.length).toBeGreaterThan(0);
       // Default templates only use declared variables.
       expect(
@@ -86,7 +88,8 @@ describe("four customer-care automations setup defaults", () => {
         onOpenSettings: () => undefined,
       }),
     );
-    expect(on).toContain("已開啟（尚未發送）");
+    expect(on).toContain("已開啟");
+    expect(on).not.toContain("尚未發送");
     expect(on).toContain("生日當天早上 10:00");
     expect(on).not.toContain("尚未啟用");
 

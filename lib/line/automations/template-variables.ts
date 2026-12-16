@@ -7,11 +7,11 @@ import type {
  * Template variables for the four customer-care automations
  * (birthday / holiday / satisfaction / coupon expiry).
  *
- * Nothing sends these yet: LINE_AUTOMATION_SEND_OPEN stays false and
- * there is no cron sender for these four types. This module only
- * (a) lets the editor preview a template with example values and
- * (b) gives the future sender one shared, tested renderer so a raw
- * "{{顧客姓名}}" can never be pushed to a customer by accident.
+ * The cron sender (customer-care-server) renders through this module
+ * behind its own env gate + rule switches; LINE_AUTOMATION_SEND_OPEN
+ * stays false. This module (a) lets the editor preview a template
+ * with example values and (b) gives the sender one shared, tested
+ * renderer so a raw "{{顧客姓名}}" can never be pushed by accident.
  *
  * Rendering rules (same spirit as the appointment reminder):
  * - A known variable with a value is replaced by that value.

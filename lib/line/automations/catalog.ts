@@ -89,12 +89,12 @@ export const LINE_AUTOMATION_CATALOG: readonly LineAutomationDefinition[] = [
       { id: "contact", label: "聯絡我們" },
     ],
     setupHint:
-      "資料來源：顧客資料裡的生日（沒有填生日的客人不會收到）。目前只儲存設定、不會發送；正式發送開啟前會先確認生日資料完整度。",
+      "資料來源：顧客資料裡的生日（沒有填生日或未綁定 LINE 的客人不會收到）。已接上正式發送：開關開啟後，依店家正式發送設定在生日當天早上 10:00 發送。",
     templateVariables: [
       { token: "{{顧客姓名}}", label: "顧客姓名", previewValue: "小美" },
       { token: "{{店名}}", label: "店名", previewValue: "THE ENJOYE" },
     ],
-    sendLive: false,
+    sendLive: true,
   },
   {
     id: "holiday_greeting",
@@ -124,13 +124,13 @@ export const LINE_AUTOMATION_CATALOG: readonly LineAutomationDefinition[] = [
       { id: "thanks", label: "謝謝" },
     ],
     setupHint:
-      "預設只開春節，避免同一份範本在每個節日重複打擾客人；可自行加選中秋、聖誕。節日日期（尤其農曆春節）需逐年確認，目前只儲存設定、不會發送。",
+      "預設只開春節，避免同一份範本在每個節日重複打擾客人；可自行加選中秋、聖誕。已接上正式發送：節日日期由系統日期表維護（農曆逐年更新），缺日期該年不發；只發已綁定 LINE 的客人。",
     templateVariables: [
       { token: "{{顧客姓名}}", label: "顧客姓名", previewValue: "小美" },
       { token: "{{節日名稱}}", label: "節日名稱", previewValue: "新年" },
       { token: "{{店名}}", label: "店名", previewValue: "THE ENJOYE" },
     ],
-    sendLive: false,
+    sendLive: true,
   },
   {
     id: "satisfaction_survey",
@@ -160,12 +160,12 @@ export const LINE_AUTOMATION_CATALOG: readonly LineAutomationDefinition[] = [
       { id: "contact", label: "聯絡我們" },
     ],
     setupHint:
-      "預設只在療程完成後2小時問一次，不會隔天再問第二次。客人回覆目前還不會自動收集統計（資料不足／待確認），先請客人直接回覆訊息；目前只儲存設定、不會發送。",
+      "預設只在療程完成後2小時問一次，不會隔天再問第二次。已接上正式發送（只發已綁定 LINE 的客人）；客人回覆目前還不會自動收集統計（待確認），先請客人直接回覆訊息。",
     templateVariables: [
       { token: "{{顧客姓名}}", label: "顧客姓名", previewValue: "小美" },
       { token: "{{店名}}", label: "店名", previewValue: "THE ENJOYE" },
     ],
-    sendLive: false,
+    sendLive: true,
   },
   {
     id: "coupon_expiry",
@@ -197,13 +197,13 @@ export const LINE_AUTOMATION_CATALOG: readonly LineAutomationDefinition[] = [
       { id: "contact", label: "聯絡我們" },
     ],
     setupHint:
-      "預設到期前7天與前1天各提醒一次。優惠券到期日來自票券資料，正式發送前需先確認每張券都有到期日；目前只儲存設定、不會發送。",
+      "預設到期前7天與前1天各提醒一次。已接上正式發送：到期日來自票券資料，沒有到期日的券不會提醒、也不會假造日期；只發已綁定 LINE 的客人。",
     templateVariables: [
       { token: "{{顧客姓名}}", label: "顧客姓名", previewValue: "小美" },
       { token: "{{優惠券到期日}}", label: "優惠券到期日", previewValue: "2027-01-31" },
       { token: "{{店名}}", label: "店名", previewValue: "THE ENJOYE" },
     ],
-    sendLive: false,
+    sendLive: true,
   },
 ];
 
