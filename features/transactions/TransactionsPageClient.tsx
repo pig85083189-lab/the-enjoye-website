@@ -145,10 +145,16 @@ function TransactionsInner({
   );
 
   const staffId = membership?.userId ?? "";
-  const canVoid =
-    !commerceRemoteReadPilot &&
-    Boolean(staffId) &&
-    canActorVoidTransaction(organization.id, staffId);
+  // Production reads merged Booking + Finance receipts
+  // (commerceRemoteReadPilot). Voiding there goes through
+  // POST /api/staff/transactions/void, OWNER/MANAGER only; the old
+  // !commerceRemoteReadPilot gate hid the button from everyone in
+  // Production. Local prototype mode keeps the local-store check.
+  const voidRole = membership?.role?.trim().toUpperCase();
+  const canVoidRole = voidRole === "OWNER" || voidRole === "MANAGER";
+  const canVoid = commerceRemoteReadPilot
+    ? canVoidRole
+    : Boolean(staffId) && canActorVoidTransaction(organization.id, staffId);
 
   const [filters, setFilters] = useState<{
     status: TransactionListStatusFilter;
@@ -172,6 +178,11 @@ function TransactionsInner({
   const [now] = useState(() => new Date());
   const [voidBusy, setVoidBusy] = useState(false);
   const [voidError, setVoidError] = useState("");
+  // Receipts voided in this session: applied over the paged rows so the
+  // list and detail flip to 已作廢 immediately, before the next refetch.
+  const [voidedOverrides, setVoidedOverrides] = useState<
+    Record<string, { reason: string; at: string }>
+  >({});
 
   // Paged receipt search (STEP 2). The old hook pulled the whole history in
   // one response; this one reads the merged, paged receipt search
@@ -226,9 +237,21 @@ function TransactionsInner({
     if (commerceRemoteReadPilot) {
       if (pagedState.status !== "data") return [];
       const merged = pagedState.transactions.map((row) => enriched[row.id] ?? row);
-      return deepLinked && !merged.some((row) => row.id === deepLinked.id)
-        ? [deepLinked, ...merged]
-        : merged;
+      const withDeepLink =
+        deepLinked && !merged.some((row) => row.id === deepLinked.id)
+          ? [deepLinked, ...merged]
+          : merged;
+      return withDeepLink.map((row) => {
+        const override = voidedOverrides[row.id];
+        return override && row.status !== "VOIDED"
+          ? {
+              ...row,
+              status: "VOIDED" as const,
+              voidedAt: override.at,
+              voidReason: override.reason,
+            }
+          : row;
+      });
     }
     return listTransactions(organization.id);
   }, [
@@ -239,6 +262,7 @@ function TransactionsInner({
     isClient,
     organization.id,
     pagedState,
+    voidedOverrides,
   ]);
 
   const remoteCustomers = useMemo(
@@ -470,27 +494,62 @@ function TransactionsInner({
   }
 
   function confirmVoid(reason: string) {
-    if (!selectedRow) return;
-    if (commerceRemoteReadPilot) {
-      setVoidError("此交易目前無法作廢");
-      return;
-    }
+    if (!selectedRow || voidBusy) return;
+    const transactionId = selectedRow.transactionId;
     setVoidBusy(true);
     setVoidError("");
-    try {
-      voidTransaction(organization.id, selectedRow.transactionId, {
-        actorStaffId: staffId,
-        reason,
-      });
-    } catch (err) {
-      setVoidError(err instanceof Error ? err.message : "作廢失敗");
-    } finally {
-      setVoidBusy(false);
+    if (!commerceRemoteReadPilot) {
+      try {
+        voidTransaction(organization.id, transactionId, {
+          actorStaffId: staffId,
+          reason,
+        });
+      } catch (err) {
+        setVoidError(err instanceof Error ? err.message : "作廢失敗");
+      } finally {
+        setVoidBusy(false);
+      }
+      return;
     }
+    void (async () => {
+      try {
+        const response = await fetch("/api/staff/transactions/void", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({
+            organizationId: organization.id,
+            transactionId,
+            reason,
+          }),
+        });
+        const payload = (await response.json().catch(() => null)) as
+          | { ok?: boolean; error?: string }
+          | null;
+        if (!response.ok || !payload?.ok) {
+          throw new Error(payload?.error ?? "作廢失敗，請重新載入後再試");
+        }
+        setVoidedOverrides((previous) => ({
+          ...previous,
+          [transactionId]: { reason, at: new Date().toISOString() },
+        }));
+      } catch (err) {
+        setVoidError(err instanceof Error ? err.message : "作廢失敗");
+      } finally {
+        setVoidBusy(false);
+      }
+    })();
   }
 
   const loaded = isClient && (!commerceRemoteReadPilot || pagedState.status === "data");
   const canRefund = membership?.role === "OWNER" || membership?.role === "MANAGER";
+  const selectedLedgerOnly = Boolean(selectedRow?.transaction.ledgerOnly);
+  const canVoidSelected = canVoid && !selectedLedgerOnly;
+  const voidUnavailableReason = selectedLedgerOnly
+    ? "這是儲值／套票帳務紀錄，不能直接作廢，請作廢原交易。"
+    : !canVoid
+      ? "只有店主／店長可以作廢，請請主管登入後操作。"
+      : undefined;
   const hasActiveFilter =
     statusFilter !== "all" || dateFilter !== "all" || paymentFilter !== "all" ||
     query.trim() !== "" || branch !== "";
@@ -782,7 +841,8 @@ function TransactionsInner({
               profileId={commerceRemoteReadPilot ? selectedRow.transaction.bookingCustomerAppId ?? null : undefined}
               ledgerOnly={selectedRow.transaction.ledgerOnly}
               refundReceipt={canRefund && selectedRow.transaction.financePackageRefund && selectedRow.status.kind==="COMPLETED" ? selectedRow.transactionNumber : undefined}
-              canVoid={canVoid}
+              canVoid={canVoidSelected}
+              voidUnavailableReason={voidUnavailableReason}
               voidBusy={voidBusy}
               voidError={voidError}
               onClose={closeQuickView}
@@ -800,7 +860,8 @@ function TransactionsInner({
               profileId={commerceRemoteReadPilot ? selectedRow.transaction.bookingCustomerAppId ?? null : undefined}
               ledgerOnly={selectedRow.transaction.ledgerOnly}
               refundReceipt={canRefund && selectedRow.transaction.financePackageRefund && selectedRow.status.kind==="COMPLETED" ? selectedRow.transactionNumber : undefined}
-            canVoid={canVoid}
+            canVoid={canVoidSelected}
+            voidUnavailableReason={voidUnavailableReason}
             voidBusy={voidBusy}
             voidError={voidError}
             onClose={closeQuickView}
