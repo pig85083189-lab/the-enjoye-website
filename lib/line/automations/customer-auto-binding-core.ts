@@ -16,6 +16,11 @@ import { createHash } from "node:crypto";
  *   3. Customer + organization come only from an existing verified
  *      member_line_customer_links row matched by sha256(subject). No
  *      verified link means identity_unmapped; name/phone are never used.
+ *      A verified link pointing at an archived/missing customer is also
+ *      identity_unmapped (never guessed onto a same-name active record):
+ *      the store re-binds the active customer with its in-store code, and
+ *      that store-confirmed binding then wins over the stale archived
+ *      link on later logins (already_bound, still no overwrite).
  *   4. Friendship is verified with the organization's own Messaging
  *      channel access token (bot profile lookup), not a member-site claim.
  *   5. The plaintext user id exists only in this server flow. It is
@@ -47,6 +52,8 @@ export type AutoBindingLink = {
   verifiedAt: string | null;
 };
 
+export type AutoBindingCustomerState = "active" | "inactive" | "missing";
+
 export type AutoBindingBindingState = {
   verified: boolean;
   status: string | null;
@@ -69,10 +76,15 @@ export type LineAutoBindingDeps = {
   fetchAccessTokenUserId(accessToken: string): Promise<string | null>;
   loadLinks(subjectHash: string): Promise<AutoBindingLink[] | null>;
   loadOrganizationAppId(organizationUuid: string): Promise<string | null>;
-  loadCustomerActive(
+  /**
+   * Customer lifecycle in the organization: "active" (status ACTIVE),
+   * "inactive" (row exists, e.g. ARCHIVED), "missing" (no such row), or
+   * null when the lookup itself failed.
+   */
+  loadCustomerState(
     organizationUuid: string,
     customerId: string,
-  ): Promise<boolean | null>;
+  ): Promise<AutoBindingCustomerState | null>;
   loadBindings(
     subjectHash: string,
   ): Promise<AutoBindingBindingState[] | null>;
@@ -191,17 +203,32 @@ function isCurrentVerifiedBinding(row: AutoBindingBindingState): boolean {
 type Decision =
   | { action: "already_bound" }
   | { action: "bind"; customerId: string }
-  | { action: "identity_unmapped" }
+  | {
+      action: "identity_unmapped";
+      reason: "no_link" | "customer_inactive" | "customer_missing";
+    }
   | { action: "conflict" };
+
+export function currentVerifiedBindings(
+  bindings: AutoBindingBindingState[],
+): AutoBindingBindingState[] {
+  return bindings.filter(isCurrentVerifiedBinding);
+}
 
 export function decideCustomerAutoBinding(input: {
   organizationUuid: string;
   organizationAppId: string;
   links: AutoBindingLink[];
   bindings: AutoBindingBindingState[];
-  customerActive: boolean | null;
+  /** State of the verified link's customer; null = lookup failed. */
+  customerState: AutoBindingCustomerState | null;
+  /**
+   * State of the current binding's customer when it differs from the
+   * link's customer; null = lookup failed or not applicable.
+   */
+  bindingCustomerState: AutoBindingCustomerState | null;
 }): Decision {
-  const current = input.bindings.filter(isCurrentVerifiedBinding);
+  const current = currentVerifiedBindings(input.bindings);
   const verifiedLinks = input.links.filter((link) => Boolean(link.verifiedAt));
   if (verifiedLinks.length > 1) return { action: "conflict" };
   const link = verifiedLinks.length === 1 ? verifiedLinks[0]! : null;
@@ -220,12 +247,36 @@ export function decideCustomerAutoBinding(input: {
     ) {
       return { action: "conflict" };
     }
-    if (link && link.customerId !== binding.customerUuid) {
+    if (link && link.customerId === binding.customerUuid) {
+      if (input.customerState === "active") return { action: "already_bound" };
+      if (input.customerState === "inactive") {
+        return { action: "identity_unmapped", reason: "customer_inactive" };
+      }
+      if (input.customerState === "missing") {
+        return { action: "identity_unmapped", reason: "customer_missing" };
+      }
+      return { action: "conflict" };
+    }
+    if (link) {
+      // The verified link points at a different customer than the current
+      // store-confirmed binding. Only a stale link to an archived/missing
+      // record may yield to a binding on an ACTIVE customer (the in-store
+      // code re-bind path); two live identities stay a conflict and are
+      // never overwritten or merged by name/phone/email guessing.
+      if (
+        (input.customerState === "inactive" ||
+          input.customerState === "missing") &&
+        input.bindingCustomerState === "active"
+      ) {
+        return { action: "already_bound" };
+      }
       return { action: "conflict" };
     }
     return { action: "already_bound" };
   }
-  if (!link || !link.customerId) return { action: "identity_unmapped" };
+  if (!link || !link.customerId) {
+    return { action: "identity_unmapped", reason: "no_link" };
+  }
   if (
     input.bindings.some(
       (row) => Boolean(row.blockedAt) || row.status === "blocked",
@@ -233,7 +284,13 @@ export function decideCustomerAutoBinding(input: {
   ) {
     return { action: "conflict" };
   }
-  if (input.customerActive !== true) return { action: "conflict" };
+  if (input.customerState === "inactive") {
+    return { action: "identity_unmapped", reason: "customer_inactive" };
+  }
+  if (input.customerState === "missing") {
+    return { action: "identity_unmapped", reason: "customer_missing" };
+  }
+  if (input.customerState !== "active") return { action: "conflict" };
   return { action: "bind", customerId: link.customerId };
 }
 
@@ -296,21 +353,49 @@ export async function runLineCustomerAutoBinding(
   const bindings = await deps.loadBindings(subjectHash);
   if (!bindings) return result(503, "unavailable", "identity_lookup_failed");
   const customerId = verifiedLinks[0]!.customerId;
-  const customerActive = customerId
-    ? await deps.loadCustomerActive(organizationUuid, customerId)
+  const customerState = customerId
+    ? await deps.loadCustomerState(organizationUuid, customerId)
     : null;
+  if (customerId && customerState === null) {
+    return result(503, "unavailable", "identity_lookup_failed");
+  }
+  const current = currentVerifiedBindings(bindings);
+  const bindingCustomerUuid =
+    current.length === 1 ? current[0]!.customerUuid : null;
+  let bindingCustomerState: AutoBindingCustomerState | null = null;
+  if (bindingCustomerUuid && bindingCustomerUuid !== customerId) {
+    bindingCustomerState = await deps.loadCustomerState(
+      organizationUuid,
+      bindingCustomerUuid,
+    );
+    if (bindingCustomerState === null) {
+      return result(503, "unavailable", "identity_lookup_failed");
+    }
+  }
   const decision = decideCustomerAutoBinding({
     organizationUuid,
     organizationAppId,
     links,
     bindings,
-    customerActive,
+    customerState,
+    bindingCustomerState,
   });
   if (decision.action === "already_bound") {
     return result(200, "already_bound");
   }
   if (decision.action === "identity_unmapped") {
-    return result(200, "identity_unmapped");
+    // Explicit store-code guidance trigger: the member site shows the
+    // in-store binding code flow for identity_unmapped. The error_code
+    // only distinguishes a stale archived/missing link for diagnosis.
+    return decision.reason === "no_link"
+      ? result(200, "identity_unmapped")
+      : result(
+          200,
+          "identity_unmapped",
+          decision.reason === "customer_inactive"
+            ? "identity_customer_inactive"
+            : "identity_customer_missing",
+        );
   }
   if (decision.action === "conflict") {
     return result(409, "conflict", "identity_conflict");

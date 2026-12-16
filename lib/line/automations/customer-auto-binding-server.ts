@@ -21,6 +21,22 @@ const LINE_TIMEOUT_MS = 3000;
 
 type Db = NonNullable<ReturnType<typeof createServiceRoleClient>>;
 
+/**
+ * Non-secret step diagnostic: which identity lookup failed and the
+ * PostgREST/Postgres error code only (e.g. 42703 undefined column,
+ * 42501 insufficient privilege). Never log row data, hashes or tokens,
+ * so the next identity_lookup_failed is attributable from runtime logs.
+ */
+function logLookupFailure(
+  step: string,
+  error: { code?: string } | null,
+): void {
+  console.error("LINE auto binding lookup failed", {
+    step,
+    code: error?.code ?? null,
+  });
+}
+
 async function fetchJson(
   url: string,
   init: RequestInit,
@@ -68,7 +84,10 @@ function buildDeps(db: Db): LineAutoBindingDeps {
         .select("organization_id,customer_id,verified_at")
         .eq("line_subject_hash", subjectHash)
         .limit(21);
-      if (error || !data || data.length > 20) return null;
+      if (error || !data || data.length > 20) {
+        logLookupFailure("loadLinks", error);
+        return null;
+      }
       return data.map((row) => ({
         organizationId: (row.organization_id as string | null) ?? null,
         customerId: (row.customer_id as string | null) ?? null,
@@ -81,38 +100,53 @@ function buildDeps(db: Db): LineAutoBindingDeps {
         .select("id,app_id")
         .eq("id", organizationUuid)
         .limit(2);
-      if (error || !data || data.length !== 1) return null;
+      if (error || !data || data.length !== 1) {
+        logLookupFailure("loadOrganizationAppId", error);
+        return null;
+      }
       const appId = data[0]!.app_id;
       return typeof appId === "string" && appId.startsWith("org-")
         ? appId
         : null;
     },
-    async loadCustomerActive(organizationUuid, customerId) {
+    async loadCustomerState(organizationUuid, customerId) {
       const { data, error } = await db
         .from("customers")
         .select("id,organization_id,status")
         .eq("id", customerId)
         .eq("organization_id", organizationUuid)
         .limit(2);
-      if (error || !data) return null;
-      return data.length === 1 && data[0]!.status === "ACTIVE";
+      if (error || !data || data.length > 1) {
+        logLookupFailure("loadCustomerState", error);
+        return null;
+      }
+      if (data.length === 0) return "missing";
+      return data[0]!.status === "ACTIVE" ? "active" : "inactive";
     },
     async loadBindings(subjectHash) {
+      // Booking line_customer_bindings (migration 20261017160000) has no
+      // blocked_at column and its status check allows only
+      // pending/active/unbound; blocked_at exists only in the Finance
+      // shape. Selecting it made every lookup fail with 42703, surfaced
+      // as identity_lookup_failed before the archived-customer check.
       const { data, error } = await db
         .from("line_customer_bindings")
         .select(
-          "organization_id,customer_uuid,verified,status,confirmed_at,bound_at,unbound_at,blocked_at",
+          "organization_id,customer_uuid,verified,status,confirmed_at,bound_at,unbound_at",
         )
         .eq("line_user_id_hash", subjectHash)
         .limit(51);
-      if (error || !data || data.length > 50) return null;
+      if (error || !data || data.length > 50) {
+        logLookupFailure("loadBindings", error);
+        return null;
+      }
       return data.map((row) => ({
         verified: row.verified === true,
         status: (row.status as string | null) ?? null,
         confirmedAt: (row.confirmed_at as string | null) ?? null,
         boundAt: (row.bound_at as string | null) ?? null,
         unboundAt: (row.unbound_at as string | null) ?? null,
-        blockedAt: (row.blocked_at as string | null) ?? null,
+        blockedAt: null,
         customerUuid: (row.customer_uuid as string | null) ?? null,
         organizationAppId: (row.organization_id as string | null) ?? null,
       }));
@@ -129,7 +163,10 @@ function buildDeps(db: Db): LineAutoBindingDeps {
       const cipher =
         (data as { channel_access_token_cipher?: string } | null)
           ?.channel_access_token_cipher ?? "";
-      if (error || !cipher.startsWith("v1.")) return null;
+      if (error || !cipher.startsWith("v1.")) {
+        if (error) logLookupFailure("loadOfficialAccountSecret", error);
+        return null;
+      }
       const token = decryptLineCredential(cipher);
       if (!token.ok) return null;
       const res = await fetchJson(
