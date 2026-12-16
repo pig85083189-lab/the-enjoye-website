@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  BOOKING_SUPABASE_ORIGIN,
   buildDetailSnapshot,
+  isConfirmationOutcomeFailure,
   isValidYm,
+  parseCustomerConfirmationEnabled,
+  resolveBookingServiceRoleConfig,
   summarizeBeauticianPerformance,
   taipeiMonthBoundsUtc,
   type ConfirmationSourceTransaction,
@@ -130,5 +134,81 @@ describe("月份邊界（Asia/Taipei）", () => {
     });
     expect(isValidYm("2026-13")).toBe(false);
     expect(isValidYm("2026-12")).toBe(true);
+  });
+});
+
+
+const SERVICE_JWT = "header.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature";
+const ANON_JWT = "header.eyJyb2xlIjoiYW5vbiJ9.signature";
+
+describe("Booking client env 解析（Production fallback）", () => {
+  it("主要 env 只在 Preview 時，用 COURSE_CMS_BOOKING_* 配對", () => {
+    const config = resolveBookingServiceRoleConfig({
+      COURSE_CMS_BOOKING_SUPABASE_URL: BOOKING_SUPABASE_ORIGIN,
+      COURSE_CMS_BOOKING_SUPABASE_KEY: SERVICE_JWT,
+    });
+    expect(config.configured).toBe(true);
+    expect(config.source).toBe("course_cms_booking");
+    expect(config.reason).toBe("ok");
+  });
+
+  it("主要配對可用時優先用主要配對，不需要 publishable key", () => {
+    const config = resolveBookingServiceRoleConfig({
+      NEXT_PUBLIC_SUPABASE_URL: `${BOOKING_SUPABASE_ORIGIN}/`,
+      SUPABASE_SERVICE_ROLE_KEY: "sb_secret_test",
+      COURSE_CMS_BOOKING_SUPABASE_URL: BOOKING_SUPABASE_ORIGIN,
+      COURSE_CMS_BOOKING_SUPABASE_KEY: SERVICE_JWT,
+    });
+    expect(config.configured).toBe(true);
+    expect(config.source).toBe("primary");
+  });
+
+  it("origin 不是 Booking 專案時拒絕（不寫錯專案）", () => {
+    const config = resolveBookingServiceRoleConfig({
+      COURSE_CMS_BOOKING_SUPABASE_URL:
+        "https://bfzquejrtgqzzarhkiya.supabase.co",
+      COURSE_CMS_BOOKING_SUPABASE_KEY: SERVICE_JWT,
+    });
+    expect(config.configured).toBe(false);
+    expect(config.reason).toBe("origin_mismatch");
+    expect(config.key).toBeNull();
+  });
+
+  it("key 不是 service_role 時拒絕並回固定代碼", () => {
+    const config = resolveBookingServiceRoleConfig({
+      COURSE_CMS_BOOKING_SUPABASE_URL: BOOKING_SUPABASE_ORIGIN,
+      COURSE_CMS_BOOKING_SUPABASE_KEY: ANON_JWT,
+    });
+    expect(config.configured).toBe(false);
+    expect(config.reason).toBe("key_not_service_role");
+  });
+
+  it("完全沒設定時 missing_env，只回名稱不回值", () => {
+    const config = resolveBookingServiceRoleConfig({
+      COURSE_CMS_BOOKING_SUPABASE_URL: BOOKING_SUPABASE_ORIGIN,
+    });
+    expect(config.configured).toBe(false);
+    expect(config.reason).toBe("missing_env");
+    expect(config.presentEnvNames).toEqual([
+      "COURSE_CMS_BOOKING_SUPABASE_URL",
+    ]);
+  });
+});
+
+describe("產生開關與 outcome 代碼", () => {
+  it("1 / true（含空白）開啟，其他值關閉", () => {
+    expect(parseCustomerConfirmationEnabled("1")).toBe(true);
+    expect(parseCustomerConfirmationEnabled(" true ")).toBe(true);
+    expect(parseCustomerConfirmationEnabled("0")).toBe(false);
+    expect(parseCustomerConfirmationEnabled(undefined)).toBe(false);
+  });
+
+  it("只有失敗代碼需要提示員工", () => {
+    expect(isConfirmationOutcomeFailure("created")).toBe(false);
+    expect(isConfirmationOutcomeFailure("existing")).toBe(false);
+    expect(isConfirmationOutcomeFailure("disabled")).toBe(false);
+    expect(isConfirmationOutcomeFailure("client_unavailable")).toBe(true);
+    expect(isConfirmationOutcomeFailure("missing_customer_app_id")).toBe(true);
+    expect(isConfirmationOutcomeFailure("no_transaction")).toBe(true);
   });
 });

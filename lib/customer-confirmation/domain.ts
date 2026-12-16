@@ -274,3 +274,176 @@ export const MEMBER_CONFIRMATION_RPC = {
 } as const;
 
 export type MemberConfirmationResponse = "CONFIRMED" | "ISSUE";
+
+/** Booking Supabase project origin; a fallback key for any other project
+ * must never be used to write confirmations. */
+export const BOOKING_SUPABASE_ORIGIN =
+  "https://knccefcxncglgpmvgqlp.supabase.co";
+
+export function parseCustomerConfirmationEnabled(
+  value: string | undefined,
+): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+}
+
+export type BookingServiceRoleSource = "primary" | "course_cms_booking";
+export type BookingServiceRoleReason =
+  | "ok"
+  | "missing_env"
+  | "origin_mismatch"
+  | "key_not_service_role";
+
+export interface BookingServiceRoleConfig {
+  configured: boolean;
+  source: BookingServiceRoleSource | null;
+  reason: BookingServiceRoleReason;
+  /** Env names that are present (names only, never values). */
+  presentEnvNames: string[];
+  url: string | null;
+  key: string | null;
+}
+
+function supabaseKeyRole(key: string): string {
+  if (key.startsWith("sb_secret_")) return "service_role";
+  if (key.startsWith("sb_publishable_")) return "anon";
+  const parts = key.split(".");
+  if (parts.length !== 3) return "unknown";
+  try {
+    const payload = JSON.parse(
+      atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")),
+    ) as { role?: unknown };
+    return typeof payload.role === "string" ? payload.role : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * Resolve the Booking service_role client config.
+ *
+ * Production may not carry NEXT_PUBLIC_SUPABASE_URL /
+ * SUPABASE_SERVICE_ROLE_KEY (they can exist only on Preview) while
+ * COURSE_CMS_BOOKING_SUPABASE_URL / COURSE_CMS_BOOKING_SUPABASE_KEY do
+ * exist on Production. The old client required the primary pair plus a
+ * publishable key and silently returned null, so no confirmation was
+ * created. Accept either pair, but only when the URL origin is exactly
+ * the Booking project and the key really is a service_role key — an
+ * anon/publishable key must fail closed with a fixed reason code.
+ */
+export function resolveBookingServiceRoleConfig(
+  env: Record<string, string | undefined>,
+): BookingServiceRoleConfig {
+  const pairs: {
+    source: BookingServiceRoleSource;
+    urlName: string;
+    keyName: string;
+  }[] = [
+    {
+      source: "primary",
+      urlName: "NEXT_PUBLIC_SUPABASE_URL",
+      keyName: "SUPABASE_SERVICE_ROLE_KEY",
+    },
+    {
+      source: "course_cms_booking",
+      urlName: "COURSE_CMS_BOOKING_SUPABASE_URL",
+      keyName: "COURSE_CMS_BOOKING_SUPABASE_KEY",
+    },
+  ];
+  const presentEnvNames = pairs.flatMap((pair) =>
+    [pair.urlName, pair.keyName].filter((name) => Boolean(env[name]?.trim())),
+  );
+  let reason: BookingServiceRoleReason = "missing_env";
+  for (const pair of pairs) {
+    const url = env[pair.urlName]?.trim().replace(/\/$/, "");
+    const key = env[pair.keyName]?.trim();
+    if (!url || !key) continue;
+    let origin = "";
+    try {
+      origin = new URL(url).origin;
+    } catch {
+      origin = "";
+    }
+    if (origin !== BOOKING_SUPABASE_ORIGIN) {
+      reason = "origin_mismatch";
+      continue;
+    }
+    if (supabaseKeyRole(key) !== "service_role") {
+      if (reason === "missing_env") reason = "key_not_service_role";
+      continue;
+    }
+    return {
+      configured: true,
+      source: pair.source,
+      reason: "ok",
+      presentEnvNames,
+      url,
+      key,
+    };
+  }
+  return {
+    configured: false,
+    source: null,
+    reason,
+    presentEnvNames,
+    url: null,
+    key: null,
+  };
+}
+
+/** Fixed outcome codes for one ensure attempt; logged on every settle. */
+export type ConfirmationEnsureOutcomeCode =
+  | "disabled"
+  | "created"
+  | "existing"
+  | "no_draft"
+  | "no_transaction"
+  | "missing_customer_app_id"
+  | "client_unavailable"
+  | "draft_lookup_failed"
+  | "transaction_lookup_failed"
+  | "insert_failed"
+  | "forbidden"
+  | "failed";
+
+export interface ConfirmationEnsureOutcome {
+  code: ConfirmationEnsureOutcomeCode;
+  /** Database error code only (e.g. 42501), never a raw message. */
+  errorCode?: string;
+}
+
+export const CONFIRMATION_OUTCOME_LABEL: Record<
+  ConfirmationEnsureOutcomeCode,
+  string
+> = {
+  disabled: "自動產生開關未開啟",
+  created: "已產生待客人確認",
+  existing: "已有確認紀錄",
+  no_draft: "找不到結帳單",
+  no_transaction: "找不到完成交易",
+  missing_customer_app_id: "客人缺少會員編號（app_id），客人看不到",
+  client_unavailable: "Booking 連線未設定",
+  draft_lookup_failed: "讀取結帳單失敗",
+  transaction_lookup_failed: "讀取交易失敗",
+  insert_failed: "產生確認紀錄失敗",
+  forbidden: "目前帳號沒有結帳權限",
+  failed: "產生確認紀錄失敗",
+};
+
+/** Outcomes staff should be warned about after a completed checkout. */
+export function isConfirmationOutcomeFailure(
+  code: ConfirmationEnsureOutcomeCode,
+): boolean {
+  return code !== "created" && code !== "existing" && code !== "disabled";
+}
+
+export interface CustomerConfirmationDiagnostics {
+  generationEnabled: boolean;
+  envState: "enabled" | "missing" | "not_enabled_value";
+  clientConfigured: boolean;
+  clientSource: BookingServiceRoleSource | null;
+  clientReason: BookingServiceRoleReason;
+  presentEnvNames: string[];
+  latestConfirmationAt: string | null;
+  pendingCount: number | null;
+}

@@ -42,12 +42,44 @@ function fail(status: number, message: string) {
  * Best-effort — confirmation failure never fails a completed checkout;
  * the back-office month backfill is the safety net.
  */
-async function withCustomerConfirmation<T>(response: T, draftId: string): Promise<T> {
+async function withCustomerConfirmation(
+  response: Response,
+  draftId: string,
+): Promise<Response> {
   const outcome = await ensureConfirmationForDraft(draftId);
-  if (outcome === "failed") {
-    console.error("[commerce/checkout] customer_confirmation_failed");
+  // Every outcome is logged with a fixed code (no identifiers/messages)
+  // so a missing member card can be traced to disabled / client /
+  // no_transaction / missing_customer_app_id instead of silence.
+  const log = { outcome: outcome.code, errorCode: outcome.errorCode ?? null };
+  if (
+    outcome.code === "created" ||
+    outcome.code === "existing" ||
+    outcome.code === "disabled"
+  ) {
+    console.log("[commerce/checkout] customer_confirmation_outcome", log);
+  } else {
+    console.error("[commerce/checkout] customer_confirmation_outcome", log);
   }
-  return response;
+  try {
+    const payload: unknown = await response.clone().json();
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return response;
+    }
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    return NextResponse.json(
+      {
+        ...(payload as Record<string, unknown>),
+        customerConfirmation: {
+          outcome: outcome.code,
+          errorCode: outcome.errorCode ?? null,
+        },
+      },
+      { status: response.status, headers },
+    );
+  } catch {
+    return response;
+  }
 }
 
 function storedValueAmount(payments: PaymentInput[]): number | null {

@@ -41,6 +41,47 @@ function requireClient(): CommerceWriteClient {
 
 type CommerceBundle = { draft: CheckoutDraft; transaction: Transaction | null };
 
+/** Checkout completed but no member confirmation was created: warn staff
+ *  beside the checkout panel (it listens for this event). Never blocks
+ *  or retries payment. */
+export function warnCustomerConfirmationOutcome(payload: unknown) {
+  const outcome =
+    payload && typeof payload === "object" && "customerConfirmation" in payload
+      ? (payload as { customerConfirmation?: { outcome?: unknown } })
+          .customerConfirmation?.outcome
+      : undefined;
+  if (typeof outcome !== "string") return;
+  if (["created", "existing", "disabled"].includes(outcome)) return;
+  console.warn("[customer-confirmation] outcome", outcome);
+  window.setTimeout(() => {
+    window.dispatchEvent(
+      new CustomEvent("customer-confirmation-outcome", {
+        detail: {
+          message:
+            `結帳已完成，但客人消費確認未產生（代碼 ${outcome}）。` +
+            "請到「客人消費確認」頁看診斷並按補產生，客人目前看不到待確認卡。",
+        },
+      }),
+    );
+  }, 0);
+}
+
+async function notifyCustomerConfirmation(draftId: string) {
+  try {
+    const response = await fetch("/api/staff/customer-confirmations/ensure", {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ draftId }),
+      signal: AbortSignal.timeout(5000),
+    });
+    warnCustomerConfirmationOutcome(await response.json().catch(() => null));
+  } catch {
+    console.warn("[customer-confirmation] ensure_notification_pending");
+  }
+}
+
 async function postCommerceCheckout(body: Record<string, unknown>): Promise<CommerceBundle> {
   const response = await fetch("/api/staff/commerce/checkout", {
     method: "POST",
@@ -53,6 +94,7 @@ async function postCommerceCheckout(body: Record<string, unknown>): Promise<Comm
   if (!response.ok || !payload.bundle) {
     throw new Error(payload.message || "目前無法完成結帳，請稍後再試");
   }
+  if (body.action === "settle") warnCustomerConfirmationOutcome(payload);
   return payload.bundle;
 }
 
@@ -172,6 +214,7 @@ export async function submitCommerceRemotePackagePurchaseByAppId(input: {
       signal:AbortSignal.timeout(5000),
     });
   } catch { console.warn("[lucky-draw] purchase_notification_pending"); }
+  await notifyCustomerConfirmation(input.draftId);
   return result;
 }
 
@@ -183,7 +226,9 @@ export async function submitCommerceRemotePackageRedemptionByAppId(input: {
   customerPackageAppId: string;
   serviceAppId: string;
 }) {
-  return runAuthenticatedPackageRedemptionByAppId(requireClient(), input, commerceWritePilotEnv());
+  const result = await runAuthenticatedPackageRedemptionByAppId(requireClient(), input, commerceWritePilotEnv());
+  await notifyCustomerConfirmation(input.draftId);
+  return result;
 }
 
 /** Create a real Supabase checkout draft before navigating to payment. */

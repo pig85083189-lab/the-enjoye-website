@@ -9,6 +9,7 @@ import {
   CONFIRMATION_STATUS_LABEL,
   type BeauticianConfirmationSummary,
   type ConfirmationStatus,
+  type CustomerConfirmationDiagnostics,
   type ConsumptionConfirmation,
 } from "@/lib/customer-confirmation/domain";
 import { taipeiYmdFromInstant } from "@/lib/finance/period";
@@ -18,9 +19,16 @@ type Payload = {
   availability: "ready" | "unavailable";
   message?: string;
   generationEnabled?: boolean;
+  diagnostics?: CustomerConfirmationDiagnostics;
   rows?: ConsumptionConfirmation[];
   summary?: BeauticianConfirmationSummary[];
-  backfill?: { scanned: number; created: number; existing: number } | null;
+  backfill?: {
+    scanned: number;
+    created: number;
+    existing: number;
+    skippedMissingCustomerAppId?: number;
+    repairedCustomerAppId?: number;
+  } | null;
   error?: string;
 };
 
@@ -68,7 +76,13 @@ export function CustomerConfirmationsPageClient() {
         setPayload(data);
         if (action === "backfill" && data.backfill) {
           setFeedback(
-            `補產生完成：本月完成結帳 ${data.backfill.scanned} 筆，新產生待確認 ${data.backfill.created} 筆，已有紀錄 ${data.backfill.existing} 筆（不會重複產生）。`,
+            `補產生完成：本月完成結帳 ${data.backfill.scanned} 筆，新產生待確認 ${data.backfill.created} 筆，已有紀錄 ${data.backfill.existing} 筆（不會重複產生）。` +
+              (data.backfill.skippedMissingCustomerAppId
+                ? ` 有 ${data.backfill.skippedMissingCustomerAppId} 筆客人缺少會員編號（app_id），客人看不到、未產生，請先補客人資料再補產生。`
+                : "") +
+              (data.backfill.repairedCustomerAppId
+                ? ` 已修復 ${data.backfill.repairedCustomerAppId} 筆舊紀錄的會員編號。`
+                : ""),
           );
         } else if (action === "reopen") {
           setFeedback("已改回未確認，客人可以重新確認。");
@@ -142,6 +156,46 @@ export function CustomerConfirmationsPageClient() {
         ) : null}
         {loading ? <p className="mt-3 text-sm text-secondary-text">載入中…</p> : null}
       </Card>
+
+      {payload?.diagnostics ? (
+        <Card padding="md">
+          <h2 className="mb-2 text-base font-semibold text-text">產生狀態診斷</h2>
+          <ul className="space-y-1 text-sm text-secondary-text">
+            <li>
+              自動產生開關：
+              {payload.diagnostics.generationEnabled
+                ? "已開啟"
+                : payload.diagnostics.envState === "missing"
+                  ? "未開啟（env 未設定）"
+                  : "未開啟（env 值不是 1）"}
+            </li>
+            <li>
+              Booking 連線：
+              {payload.diagnostics.clientConfigured
+                ? `可用（來源 ${
+                    payload.diagnostics.clientSource === "course_cms_booking"
+                      ? "COURSE_CMS_BOOKING_*"
+                      : "主要 env"
+                  }）`
+                : `不可用（代碼 ${payload.diagnostics.clientReason}；已設定名稱：${
+                    payload.diagnostics.presentEnvNames.join("、") || "無"
+                  }）`}
+            </li>
+            <li>
+              最近產生：
+              {payload.diagnostics.latestConfirmationAt
+                ? new Date(payload.diagnostics.latestConfirmationAt).toLocaleString(
+                    "zh-TW",
+                    { timeZone: "Asia/Taipei" },
+                  )
+                : "尚無紀錄"}
+              {payload.diagnostics.pendingCount !== null
+                ? `・目前待確認 ${payload.diagnostics.pendingCount} 筆`
+                : ""}
+            </li>
+          </ul>
+        </Card>
+      ) : null}
 
       {payload?.availability === "unavailable" ? (
         <Card padding="md">
@@ -242,6 +296,9 @@ export function CustomerConfirmationsPageClient() {
                   <p className="font-semibold text-text">
                     {row.detail.customerName}・{formatTwd(row.detail.totalMinor)}
                     {row.transactionVoided ? "（交易已作廢，不計績效）" : ""}
+                    {!row.customerAppId
+                      ? "（客人缺少會員編號，客人看不到，請補資料後按補產生修復）"
+                      : ""}
                   </p>
                   <p className="text-sm text-secondary-text">
                     {new Date(row.detail.completedAt).toLocaleString("zh-TW", {

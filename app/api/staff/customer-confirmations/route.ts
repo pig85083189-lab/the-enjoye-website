@@ -1,5 +1,4 @@
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
-import { createServiceRoleClient } from "@/lib/supabase/admin";
 import {
   CUSTOMER_CONFIRMATION_UNAVAILABLE_MESSAGE,
   isValidYm,
@@ -7,6 +6,8 @@ import {
 } from "@/lib/customer-confirmation/domain";
 import {
   backfillConfirmations,
+  createBookingConfirmationClient,
+  getCustomerConfirmationDiagnostics,
   isCustomerConfirmationEnabled,
   isMissingConfirmationTableError,
   listConfirmations,
@@ -101,10 +102,14 @@ export async function POST(request: Request) {
     );
   }
 
-  const db = createServiceRoleClient();
+  const db = createBookingConfirmationClient();
   if (!db) {
     return Response.json(
-      { availability: "unavailable", message: CUSTOMER_CONFIRMATION_UNAVAILABLE_MESSAGE },
+      {
+        availability: "unavailable",
+        message: CUSTOMER_CONFIRMATION_UNAVAILABLE_MESSAGE,
+        diagnostics: await getCustomerConfirmationDiagnostics(null),
+      },
       { headers },
     );
   }
@@ -121,12 +126,16 @@ export async function POST(request: Request) {
       );
     }
 
-    let backfill: { scanned: number; created: number; existing: number } | null =
+    let backfill: Awaited<ReturnType<typeof backfillConfirmations>> | null =
       null;
     if (action === "backfill") {
       if (!isCustomerConfirmationEnabled()) {
         return Response.json(
-          { availability: "unavailable", message: CUSTOMER_CONFIRMATION_UNAVAILABLE_MESSAGE },
+          {
+            availability: "unavailable",
+            message: CUSTOMER_CONFIRMATION_UNAVAILABLE_MESSAGE,
+            diagnostics: await getCustomerConfirmationDiagnostics(db, scope),
+          },
           { headers },
         );
       }
@@ -155,6 +164,7 @@ export async function POST(request: Request) {
       {
         availability: "ready",
         generationEnabled: isCustomerConfirmationEnabled(),
+        diagnostics: await getCustomerConfirmationDiagnostics(db, scope),
         month,
         rows,
         summary: summarizeBeauticianPerformance(rows),
@@ -165,7 +175,11 @@ export async function POST(request: Request) {
   } catch (error) {
     if (isMissingConfirmationTableError(error)) {
       return Response.json(
-        { availability: "unavailable", message: CUSTOMER_CONFIRMATION_UNAVAILABLE_MESSAGE },
+        {
+          availability: "unavailable",
+          message: CUSTOMER_CONFIRMATION_UNAVAILABLE_MESSAGE,
+          diagnostics: await getCustomerConfirmationDiagnostics(db),
+        },
         { headers },
       );
     }
