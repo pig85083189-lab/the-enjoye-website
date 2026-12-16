@@ -122,8 +122,39 @@ export function CustomerConfirmationsPageClient() {
     <div className="space-y-5 overflow-x-hidden">
       <PageHeader
         title="客人消費確認"
-        description="員工結帳完成後產生待客人確認紀錄；月底美容師績效只算客人已確認，待確認與有問題另外列。客人退回有問題的，在「有問題」分頁可改回待確認讓客人重新確認，不用作廢重開單。"
+        description="先點上方「待確認／已確認／有問題」查看。客人退回的在「有問題」可改回待確認，不用作廢重開單。"
       />
+
+      <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="確認狀態">
+        {TABS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.id}
+            onClick={() => setTab(item.id)}
+            className={
+              tab === item.id
+                ? "min-h-12 rounded-lg bg-[#7a1f2b] px-2 text-base font-bold text-white"
+                : item.id === "PENDING"
+                  ? "min-h-12 rounded-lg border-2 border-[#7a1f2b] bg-surface px-2 text-base font-bold text-[#7a1f2b]"
+                  : "min-h-12 rounded-lg border border-border bg-surface px-2 text-base font-semibold text-text"
+            }
+          >
+            {item.label}（{counts[item.id]}）
+          </button>
+        ))}
+      </div>
+
+      {counts.ISSUE > 0 && tab !== "ISSUE" ? (
+        <button
+          type="button"
+          onClick={() => setTab("ISSUE")}
+          className="min-h-11 w-full rounded-lg border border-[#7a1f2b] bg-surface px-4 text-left text-sm font-semibold text-[#7a1f2b]"
+        >
+          有 {counts.ISSUE} 筆客人退回「有問題」，點這裡查看，可改回待確認讓客人重新確認。
+        </button>
+      ) : null}
 
       <Card padding="md">
         <div className="flex flex-wrap items-end gap-3">
@@ -160,46 +191,6 @@ export function CustomerConfirmationsPageClient() {
         {loading ? <p className="mt-3 text-sm text-secondary-text">載入中…</p> : null}
       </Card>
 
-      {payload?.diagnostics ? (
-        <Card padding="md">
-          <h2 className="mb-2 text-base font-semibold text-text">產生狀態診斷</h2>
-          <ul className="space-y-1 text-sm text-secondary-text">
-            <li>
-              自動產生開關：
-              {payload.diagnostics.generationEnabled
-                ? "已開啟"
-                : payload.diagnostics.envState === "missing"
-                  ? "未開啟（env 未設定）"
-                  : "未開啟（env 值不是 1）"}
-            </li>
-            <li>
-              Booking 連線：
-              {payload.diagnostics.clientConfigured
-                ? `可用（來源 ${
-                    payload.diagnostics.clientSource === "course_cms_booking"
-                      ? "COURSE_CMS_BOOKING_*"
-                      : "主要 env"
-                  }）`
-                : `不可用（代碼 ${payload.diagnostics.clientReason}；已設定名稱：${
-                    payload.diagnostics.presentEnvNames.join("、") || "無"
-                  }）`}
-            </li>
-            <li>
-              最近產生：
-              {payload.diagnostics.latestConfirmationAt
-                ? new Date(payload.diagnostics.latestConfirmationAt).toLocaleString(
-                    "zh-TW",
-                    { timeZone: "Asia/Taipei" },
-                  )
-                : "尚無紀錄"}
-              {payload.diagnostics.pendingCount !== null
-                ? `・目前待確認 ${payload.diagnostics.pendingCount} 筆`
-                : ""}
-            </li>
-          </ul>
-        </Card>
-      ) : null}
-
       {payload?.availability === "unavailable" ? (
         <Card padding="md">
           <p className="text-sm text-secondary-text">{payload.message}</p>
@@ -208,94 +199,6 @@ export function CustomerConfirmationsPageClient() {
 
       {payload?.availability === "ready" ? (
         <>
-          <Card padding="md">
-            <h2 className="mb-1 text-base font-semibold text-text">
-              美容師月底彙總（績效只算已確認）
-            </h2>
-            <p className="mb-3 text-sm text-secondary-text">
-              已確認金額／堂數才是薪水與績效依據；待確認、有問題另外列，不計入。
-            </p>
-            {summary.length === 0 ? (
-              <p className="text-sm text-secondary-text">本月還沒有確認紀錄。</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[640px] text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-secondary-text">
-                      <th className="py-2 pr-3 font-medium">美容師</th>
-                      <th className="py-2 pr-3 font-medium">已確認（計績效）</th>
-                      <th className="py-2 pr-3 font-medium">待確認（不計）</th>
-                      <th className="py-2 font-medium">有問題（不計）</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {summary.map((entry) => (
-                      <tr
-                        key={entry.beauticianStaffId || entry.beauticianName}
-                        className="border-b border-border last:border-0"
-                      >
-                        <td className="py-2 pr-3 font-medium text-text">
-                          {entry.beauticianName}
-                        </td>
-                        <td className="py-2 pr-3 text-text">
-                          {entry.confirmedCount} 筆・消費 {formatTwd(entry.confirmedAmountMinor)}
-                          ・課程計薪 {formatTwd(entry.confirmedCourseAmountMinor)}
-                          {entry.confirmedSessions > 0
-                            ? `・扣堂 ${entry.confirmedSessions} 堂`
-                            : ""}
-                          {entry.confirmedStoredValueMinor > 0
-                            ? `・儲值支付 ${formatTwd(entry.confirmedStoredValueMinor)}`
-                            : ""}
-                        </td>
-                        <td className="py-2 pr-3 text-secondary-text">
-                          {entry.pendingCount} 筆・{formatTwd(entry.pendingAmountMinor)}
-                          {entry.pendingSessions > 0
-                            ? `・扣堂 ${entry.pendingSessions} 堂`
-                            : ""}
-                        </td>
-                        <td className="py-2 text-secondary-text">
-                          {entry.issueCount} 筆・{formatTwd(entry.issueAmountMinor)}
-                          {entry.issueSessions > 0
-                            ? `・扣堂 ${entry.issueSessions} 堂`
-                            : ""}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-
-          {counts.ISSUE > 0 && tab !== "ISSUE" ? (
-            <button
-              type="button"
-              onClick={() => setTab("ISSUE")}
-              className="min-h-11 w-full rounded-lg border border-[#7a1f2b] bg-surface px-4 text-left text-sm font-semibold text-[#7a1f2b]"
-            >
-              有 {counts.ISSUE} 筆客人退回「有問題」，點這裡查看，可改回待確認讓客人重新確認。
-            </button>
-          ) : null}
-
-          <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="確認狀態">
-            {TABS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={tab === item.id}
-                onClick={() => setTab(item.id)}
-                className={
-                  tab === item.id
-                    ? "min-h-11 rounded-lg bg-primary px-2 text-sm font-semibold text-white"
-                    : "min-h-11 rounded-lg border border-border bg-surface px-2 text-sm text-text"
-                }
-              >
-                {item.label}（{counts[item.id]}）
-              </button>
-            ))}
-          </div>
-
           {visible.length === 0 ? (
             <Card padding="md">
               <p className="text-sm text-secondary-text">
@@ -386,7 +289,117 @@ export function CustomerConfirmationsPageClient() {
               </Card>
             ))
           )}
+
         </>
+      ) : payload ? null : (
+        <Card padding="md">
+          <p className="text-sm text-secondary-text">載入中…</p>
+        </Card>
+      )}
+
+      {payload?.availability === "ready" ? (
+          <Card padding="md">
+            <h2 className="mb-1 text-base font-semibold text-text">
+              美容師月底彙總（績效只算已確認）
+            </h2>
+            <p className="mb-3 text-sm text-secondary-text">
+              已確認金額／堂數才是薪水與績效依據；待確認、有問題另外列，不計入。
+            </p>
+            {summary.length === 0 ? (
+              <p className="text-sm text-secondary-text">本月還沒有確認紀錄。</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[640px] text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-secondary-text">
+                      <th className="py-2 pr-3 font-medium">美容師</th>
+                      <th className="py-2 pr-3 font-medium">已確認（計績效）</th>
+                      <th className="py-2 pr-3 font-medium">待確認（不計）</th>
+                      <th className="py-2 font-medium">有問題（不計）</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summary.map((entry) => (
+                      <tr
+                        key={entry.beauticianStaffId || entry.beauticianName}
+                        className="border-b border-border last:border-0"
+                      >
+                        <td className="py-2 pr-3 font-medium text-text">
+                          {entry.beauticianName}
+                        </td>
+                        <td className="py-2 pr-3 text-text">
+                          {entry.confirmedCount} 筆・消費 {formatTwd(entry.confirmedAmountMinor)}
+                          ・課程計薪 {formatTwd(entry.confirmedCourseAmountMinor)}
+                          {entry.confirmedSessions > 0
+                            ? `・扣堂 ${entry.confirmedSessions} 堂`
+                            : ""}
+                          {entry.confirmedStoredValueMinor > 0
+                            ? `・儲值支付 ${formatTwd(entry.confirmedStoredValueMinor)}`
+                            : ""}
+                        </td>
+                        <td className="py-2 pr-3 text-secondary-text">
+                          {entry.pendingCount} 筆・{formatTwd(entry.pendingAmountMinor)}
+                          {entry.pendingSessions > 0
+                            ? `・扣堂 ${entry.pendingSessions} 堂`
+                            : ""}
+                        </td>
+                        <td className="py-2 text-secondary-text">
+                          {entry.issueCount} 筆・{formatTwd(entry.issueAmountMinor)}
+                          {entry.issueSessions > 0
+                            ? `・扣堂 ${entry.issueSessions} 堂`
+                            : ""}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+      ) : null}
+
+      {payload?.diagnostics ? (
+        <Card padding="md">
+          <details>
+            <summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold text-text">
+              產生狀態診斷（一般不用看）
+            </summary>
+            <ul className="space-y-1 text-sm text-secondary-text">
+              <li>
+                自動產生開關：
+                {payload.diagnostics.generationEnabled
+                  ? "已開啟"
+                  : payload.diagnostics.envState === "missing"
+                    ? "未開啟（env 未設定）"
+                    : "未開啟（env 值不是 1）"}
+              </li>
+              <li>
+                Booking 連線：
+                {payload.diagnostics.clientConfigured
+                  ? `可用（來源 ${
+                      payload.diagnostics.clientSource === "course_cms_booking"
+                        ? "COURSE_CMS_BOOKING_*"
+                        : "主要 env"
+                    }）`
+                  : `不可用（代碼 ${payload.diagnostics.clientReason}；已設定名稱：${
+                      payload.diagnostics.presentEnvNames.join("、") || "無"
+                    }）`}
+              </li>
+              <li>
+                最近產生：
+                {payload.diagnostics.latestConfirmationAt
+                  ? new Date(payload.diagnostics.latestConfirmationAt).toLocaleString(
+                      "zh-TW",
+                      { timeZone: "Asia/Taipei" },
+                    )
+                  : "尚無紀錄"}
+                {payload.diagnostics.pendingCount !== null
+                  ? `・目前待確認 ${payload.diagnostics.pendingCount} 筆`
+                  : ""}
+              </li>
+            </ul>
+          </details>
+        </Card>
       ) : null}
     </div>
   );
