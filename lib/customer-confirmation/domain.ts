@@ -1,0 +1,270 @@
+/**
+ * 客人消費確認 (customer consumption confirmation) — shared contract.
+ *
+ * After staff checkout completes, one PENDING confirmation record is created
+ * from the Booking transaction snapshot (課程/美容師/金額/付款/扣堂/儲值）.
+ * The customer confirms or flags an issue from the member site; the back
+ * office lists 已確認 / 未確認 / 有問題 and month-end beautician performance
+ * counts ONLY customer-confirmed records. Pending/issue amounts are listed
+ * separately and never enter the performance/salary basis.
+ *
+ * Storage: Booking Supabase project (knccefcxncglgpmvgqlp) — the customer,
+ * appointment beautician and checkout transaction all live there. Finance
+ * mirror receipts (stored-value debit mirrors) must NOT create a second
+ * confirmation. See supabase/customer_consumption_confirmation.review.sql
+ * (workspace copy: 2026-12-16-Booking-客人消費確認.sql). Until that SQL is
+ * run and BEAUTY_OS_CUSTOMER_CONFIRMATION_ENABLED=1, generation is off and
+ * checkout behaviour is unchanged.
+ */
+
+export const CUSTOMER_CONFIRMATION_SQL_FILE =
+  "2026-12-16-Booking-客人消費確認.sql";
+
+export const CUSTOMER_CONFIRMATION_UNAVAILABLE_MESSAGE =
+  `客人消費確認尚未啟用：需先在 Booking Supabase 專案執行 ${CUSTOMER_CONFIRMATION_SQL_FILE}` +
+  `（一次一支，不要跑在 Finance），並開啟 BEAUTY_OS_CUSTOMER_CONFIRMATION_ENABLED=1。` +
+  `目前不顯示假資料，也不會產生確認紀錄。`;
+
+export type ConfirmationStatus = "PENDING" | "CONFIRMED" | "ISSUE";
+
+export const CONFIRMATION_STATUS_LABEL: Record<ConfirmationStatus, string> = {
+  PENDING: "未確認",
+  CONFIRMED: "已確認",
+  ISSUE: "有問題",
+};
+
+export interface ConfirmationItemSnapshot {
+  name: string;
+  type: string;
+  quantity: number;
+  unitPriceMinor: number;
+  lineTotalMinor: number;
+}
+
+export interface ConfirmationPaymentSnapshot {
+  method: string;
+  amountMinor: number;
+}
+
+export const CONFIRMATION_PAYMENT_LABEL: Record<string, string> = {
+  CASH: "現金",
+  CARD: "信用卡",
+  TRANSFER: "轉帳",
+  OTHER: "其他",
+  STORED_VALUE: "儲值金",
+  PACKAGE: "套票扣堂",
+};
+
+export interface ConsumptionDetailSnapshot {
+  transactionNumber: string;
+  completedAt: string;
+  customerName: string;
+  /** 美容師：預約的服務美容師優先；無預約（散客）才用結帳經手人並標明。 */
+  beauticianStaffId: string;
+  beauticianName: string;
+  beauticianSource: "APPOINTMENT" | "CHECKOUT_HANDLER";
+  appointmentAppId: string | null;
+  items: ConfirmationItemSnapshot[];
+  payments: ConfirmationPaymentSnapshot[];
+  subtotalMinor: number;
+  discountMinor: number;
+  totalMinor: number;
+  /** 扣堂：套票核銷堂數（0 = 本次沒有扣堂）。 */
+  packageSessions: number;
+  /** 本次以儲值金支付的金額（0 = 沒有用儲值）。 */
+  storedValueMinor: number;
+}
+
+export interface ConsumptionConfirmation {
+  id: string;
+  status: ConfirmationStatus;
+  customerAppId: string;
+  detail: ConsumptionDetailSnapshot;
+  issueNote: string | null;
+  confirmedAt: string | null;
+  createdAt: string;
+  /** Source transaction was later voided: shown for audit, excluded from totals. */
+  transactionVoided: boolean;
+}
+
+/** Booking transaction row shape used to build the snapshot (server read). */
+export interface ConfirmationSourceTransaction {
+  id: string;
+  transaction_number: string;
+  status: string;
+  subtotal_minor: number;
+  discount_total_minor: number;
+  total_minor: number;
+  created_by_staff_id: string;
+  completed_at: string;
+  appointment_id: string | null;
+  package_redemption: { sessions?: unknown } | null;
+  customer: { app_id: string | null; full_name: string | null } | null;
+  items: {
+    type: string;
+    name_snapshot: string;
+    quantity: number;
+    unit_price_minor: number;
+    line_total_minor: number;
+    sort_order: number;
+  }[];
+  payments: { method: string; amount_minor: number }[];
+}
+
+export interface ConfirmationAppointmentSnapshot {
+  app_id: string | null;
+  staff_id: string | null;
+  staff_name_snapshot: string | null;
+}
+
+const int = (v: unknown): number =>
+  typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : 0;
+
+export function buildDetailSnapshot(
+  tx: ConfirmationSourceTransaction,
+  appointment: ConfirmationAppointmentSnapshot | null,
+  handlerName: string,
+): ConsumptionDetailSnapshot {
+  const payments = tx.payments.map((p) => ({
+    method: p.method,
+    amountMinor: int(p.amount_minor),
+  }));
+  const beauticianStaffId =
+    appointment?.staff_id?.trim() || tx.created_by_staff_id || "";
+  const beauticianName =
+    appointment?.staff_name_snapshot?.trim() ||
+    (appointment?.staff_id ? "" : handlerName) ||
+    "未標示美容師";
+  return {
+    transactionNumber: tx.transaction_number,
+    completedAt: tx.completed_at,
+    customerName: tx.customer?.full_name?.trim() || "顧客",
+    beauticianStaffId,
+    beauticianName,
+    beauticianSource: appointment?.staff_id
+      ? "APPOINTMENT"
+      : "CHECKOUT_HANDLER",
+    appointmentAppId: appointment?.app_id ?? null,
+    items: [...tx.items]
+      .sort((a, b) => a.sort_order - b.sort_order)
+      .map((i) => ({
+        name: i.name_snapshot,
+        type: i.type,
+        quantity: int(i.quantity) || 1,
+        unitPriceMinor: int(i.unit_price_minor),
+        lineTotalMinor: int(i.line_total_minor),
+      })),
+    payments,
+    subtotalMinor: int(tx.subtotal_minor),
+    discountMinor: int(tx.discount_total_minor),
+    totalMinor: int(tx.total_minor),
+    packageSessions: Math.max(0, int(tx.package_redemption?.sessions)),
+    storedValueMinor: payments
+      .filter((p) => p.method === "STORED_VALUE")
+      .reduce((sum, p) => sum + p.amountMinor, 0),
+  };
+}
+
+export interface BeauticianConfirmationSummary {
+  beauticianStaffId: string;
+  beauticianName: string;
+  /** 績效/薪水依據：只算客人已確認。 */
+  confirmedCount: number;
+  confirmedAmountMinor: number;
+  confirmedSessions: number;
+  confirmedStoredValueMinor: number;
+  /** 未確認：另外列，不進績效。 */
+  pendingCount: number;
+  pendingAmountMinor: number;
+  pendingSessions: number;
+  /** 有問題：另外列，不進績效，處理完重新待確認。 */
+  issueCount: number;
+  issueAmountMinor: number;
+  issueSessions: number;
+}
+
+/**
+ * Month-end beautician performance basis. ONLY customer-confirmed records
+ * count toward performance/salary; pending and issue records are reported
+ * separately per beautician. Voided transactions never count anywhere.
+ */
+export function summarizeBeauticianPerformance(
+  rows: readonly ConsumptionConfirmation[],
+): BeauticianConfirmationSummary[] {
+  const byStaff = new Map<string, BeauticianConfirmationSummary>();
+  for (const row of rows) {
+    if (row.transactionVoided) continue;
+    const key = row.detail.beauticianStaffId || row.detail.beauticianName;
+    let entry = byStaff.get(key);
+    if (!entry) {
+      entry = {
+        beauticianStaffId: row.detail.beauticianStaffId,
+        beauticianName: row.detail.beauticianName,
+        confirmedCount: 0,
+        confirmedAmountMinor: 0,
+        confirmedSessions: 0,
+        confirmedStoredValueMinor: 0,
+        pendingCount: 0,
+        pendingAmountMinor: 0,
+        pendingSessions: 0,
+        issueCount: 0,
+        issueAmountMinor: 0,
+        issueSessions: 0,
+      };
+      byStaff.set(key, entry);
+    }
+    if (row.status === "CONFIRMED") {
+      entry.confirmedCount += 1;
+      entry.confirmedAmountMinor += row.detail.totalMinor;
+      entry.confirmedSessions += row.detail.packageSessions;
+      entry.confirmedStoredValueMinor += row.detail.storedValueMinor;
+    } else if (row.status === "ISSUE") {
+      entry.issueCount += 1;
+      entry.issueAmountMinor += row.detail.totalMinor;
+      entry.issueSessions += row.detail.packageSessions;
+    } else {
+      entry.pendingCount += 1;
+      entry.pendingAmountMinor += row.detail.totalMinor;
+      entry.pendingSessions += row.detail.packageSessions;
+    }
+  }
+  return [...byStaff.values()].sort(
+    (a, b) =>
+      b.confirmedAmountMinor - a.confirmedAmountMinor ||
+      a.beauticianName.localeCompare(b.beauticianName, "zh-Hant"),
+  );
+}
+
+const YM = /^(\d{4})-(0[1-9]|1[0-2])$/;
+
+export function isValidYm(ym: string): boolean {
+  return YM.test(ym);
+}
+
+/** Asia/Taipei calendar month -> UTC instant bounds [start, end). */
+export function taipeiMonthBoundsUtc(ym: string): {
+  startIso: string;
+  endIso: string;
+} {
+  const match = YM.exec(ym);
+  if (!match) throw new Error(`Invalid month ${JSON.stringify(ym)}`);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  // Taipei is UTC+8 year-round: local month start = previous day 16:00Z.
+  const start = new Date(Date.UTC(year, month - 1, 1, -8, 0, 0));
+  const end = new Date(Date.UTC(year, month, 1, -8, 0, 0));
+  return { startIso: start.toISOString(), endIso: end.toISOString() };
+}
+
+/**
+ * Member-site integration contract (the-enjoye-member, separate PR).
+ * The member server verifies the signed-in customer first, then calls these
+ * Booking RPCs with its Booking service_role client. The browser never calls
+ * them directly and never supplies another customer's id.
+ */
+export const MEMBER_CONFIRMATION_RPC = {
+  list: "customer_list_consumption_confirmations",
+  respond: "customer_respond_consumption_confirmation",
+} as const;
+
+export type MemberConfirmationResponse = "CONFIRMED" | "ISSUE";

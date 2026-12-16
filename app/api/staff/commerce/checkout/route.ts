@@ -25,6 +25,7 @@ import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
 import { getAuthenticatedStaffMembership, getServerStaffAuthUser } from "@/lib/staff-auth/server";
 import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import { ensureConfirmationForDraft } from "@/lib/customer-confirmation/server";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,19 @@ type PaymentInput = { method?: unknown; amount?: unknown; id?: unknown; referenc
 
 function fail(status: number, message: string) {
   return NextResponse.json({ message }, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+/**
+ * 客人消費確認：結帳成功後產生待客人確認紀錄（冪等、env 開關預設關）。
+ * Best-effort — confirmation failure never fails a completed checkout;
+ * the back-office month backfill is the safety net.
+ */
+async function withCustomerConfirmation<T>(response: T, draftId: string): Promise<T> {
+  const outcome = await ensureConfirmationForDraft(draftId);
+  if (outcome === "failed") {
+    console.error("[commerce/checkout] customer_confirmation_failed");
+  }
+  return response;
 }
 
 function storedValueAmount(payments: PaymentInput[]): number | null {
@@ -175,13 +189,13 @@ export async function POST(request: Request) {
         return fail(400,"請選擇一種優惠流程");
       const wallet=await settleActivityCourseWallet(draftId,expectedUpdatedAt,body.activityWallet,
          request.headers.get("origin")===new URL(request.url).origin);
-      if(wallet)return wallet;
+      if(wallet)return withCustomerConfirmation(wallet,draftId);
       if(body.packageComponents!==undefined&&(body.activityAward!==undefined||body.courseBag!==undefined))
         return fail(400,"請選擇一種優惠流程");
       if(body.packageComponents!==undefined||packageComponentsEnabled()){
         if(request.headers.get("origin")!==new URL(request.url).origin)return fail(403,"來源驗證失敗");
         const result=await settlePackageComponents(draftId,expectedUpdatedAt,body.packageComponents);
-        if(result)return result;
+        if(result)return withCustomerConfirmation(result,draftId);
       }
       if (body.activityAward !== undefined && (!treatmentAwardsEnabled || body.courseBag !== undefined))
         return fail(409, "療程中獎權益目前無法收款");
@@ -189,7 +203,7 @@ export async function POST(request: Request) {
         if (request.headers.get("origin") !== new URL(request.url).origin)
           return fail(403, "來源驗證失敗");
         const result = await runTreatmentAwardCheckout(draftId,expectedUpdatedAt,body.activityAward);
-        if (result) return result;
+        if (result) return withCustomerConfirmation(result,draftId);
       }
       const booking = await createClient();
       const draft = await booking.from("checkout_drafts").select("id").eq("app_id", draftId).maybeSingle();
@@ -239,7 +253,7 @@ export async function POST(request: Request) {
           });
           if (read.error || !read.data) return fail(503, "福袋收據暫時無法讀取，請重試");
           const bundle = commerceBundleFromRemoteJson(read.data);
-          return NextResponse.json({ bundle }, { headers: { "Cache-Control": "private, no-store" } });
+          return withCustomerConfirmation(NextResponse.json({ bundle }, { headers: { "Cache-Control": "private, no-store" } }),draftId);
         }
       }
       const payments = draft.data?.id
@@ -251,7 +265,7 @@ export async function POST(request: Request) {
           p_expected_updated_at: expectedUpdatedAt,
         });
       await grantSettledBookingSpend(draftId);
-        return NextResponse.json({ bundle }, { headers: { "Cache-Control": "private, no-store" } });
+        return withCustomerConfirmation(NextResponse.json({ bundle }, { headers: { "Cache-Control": "private, no-store" } }),draftId);
       }
       const stored = storedValueAmount(
         (payments.data ?? []).map((row) => ({ method: row.method, amount: Number(row.amount_minor) })),
@@ -315,7 +329,7 @@ export async function POST(request: Request) {
         p_expected_updated_at: expectedUpdatedAt,
       });
       await grantSettledBookingSpend(draftId);
-      return NextResponse.json({ bundle }, { headers: { "Cache-Control": "private, no-store" } });
+      return withCustomerConfirmation(NextResponse.json({ bundle }, { headers: { "Cache-Control": "private, no-store" } }),draftId);
     }
     return fail(400, "目前無法完成結帳，請稍後再試");
   } catch (error: unknown) {
