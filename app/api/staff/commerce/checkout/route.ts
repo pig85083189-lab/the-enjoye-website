@@ -264,6 +264,184 @@ async function canRepairVoidedDraft(draftAppId: string): Promise<boolean> {
   return true;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * 結帳換課程：先以草稿所屬組織驗證員工身分、可結帳權限與門市
+ * 範圍，之後才用 service_role 呼叫換課程 RPC。任一步不確定都
+ * fail-closed，不改草稿。
+ */
+async function authorizeCheckoutDraft(draftId: string) {
+  const admin = createServiceRoleClient();
+  if (!admin) return { error: fail(503, "目前無法換課程，請稍後再試") };
+  const draft = await admin
+    .from("checkout_drafts")
+    .select("id,organization_id,location_id,appointment_id,status")
+    .eq("app_id", draftId)
+    .maybeSingle();
+  if (draft.error || !draft.data) return { error: fail(404, "找不到結帳資料") };
+  const organization = await admin
+    .from("organizations")
+    .select("app_id")
+    .eq("id", draft.data.organization_id)
+    .maybeSingle();
+  const organizationAppId =
+    typeof organization.data?.app_id === "string"
+      ? organization.data.app_id.trim()
+      : "";
+  if (organization.error || !organizationAppId) {
+    return { error: fail(503, "目前無法換課程，請稍後再試") };
+  }
+  const identity = await getAuthenticatedStaffMembership({
+    organizationId: organizationAppId,
+  });
+  if (identity.status === "unauthenticated") {
+    return { error: fail(401, "沒有權限結帳") };
+  }
+  if (identity.status !== "ok" || !canCheckout(identity.membership)) {
+    return { error: fail(403, "沒有權限結帳") };
+  }
+  const actor = await getServerStaffAuthUser();
+  if (!actor || actor.id !== identity.membership.authUserId) {
+    return { error: fail(403, "沒有權限結帳") };
+  }
+  const location = await admin
+    .from("locations")
+    .select("app_id")
+    .eq("id", draft.data.location_id)
+    .maybeSingle();
+  const locationAppId =
+    typeof location.data?.app_id === "string" ? location.data.app_id : "";
+  if (location.error || !locationAppId) {
+    return { error: fail(503, "目前無法換課程，請稍後再試") };
+  }
+  const role = identity.membership.role;
+  if (
+    role !== "OWNER" &&
+    !identity.membership.locationIds.includes(locationAppId)
+  ) {
+    return { error: fail(403, "沒有權限結帳") };
+  }
+  return { admin, draft: draft.data, identity, locationAppId };
+}
+
+async function listChangeServices(draftId: string): Promise<Response> {
+  const authorized = await authorizeCheckoutDraft(draftId);
+  if ("error" in authorized && authorized.error) return authorized.error;
+  const { admin, draft, identity, locationAppId } = authorized;
+  if (draft.status !== "OPEN" && draft.status !== "READY") {
+    return fail(409, "已完成的結帳不能換課程");
+  }
+  const services = await admin
+    .from("services")
+    .select("id,app_id,name,duration_minutes,price_minor")
+    .eq("organization_id", draft.organization_id)
+    .eq("is_active", true)
+    .order("name")
+    .limit(500);
+  if (services.error || !services.data) {
+    return fail(503, "課程清單載入失敗，請稍後再試");
+  }
+  let rows = services.data.filter(
+    (row) => typeof row.price_minor === "number" && row.price_minor >= 0,
+  );
+  const role = identity.membership.role;
+  if (
+    !["OWNER", "MANAGER", "ADMIN"].includes(role) &&
+    draft.appointment_id
+  ) {
+    const appointment = await admin
+      .from("appointments")
+      .select("staff_id")
+      .eq("id", draft.appointment_id)
+      .maybeSingle();
+    if (appointment.error || !appointment.data) {
+      return fail(503, "課程清單載入失敗，請稍後再試");
+    }
+    const qualifications = await admin
+      .from("booking_staff_service_qualifications")
+      .select("service_id")
+      .eq("organization_id", draft.organization_id)
+      .eq("location_id", locationAppId)
+      .eq("staff_id", appointment.data.staff_id)
+      .limit(500);
+    if (qualifications.error || !qualifications.data) {
+      return fail(503, "課程清單載入失敗，請稍後再試");
+    }
+    const allowed = new Set(qualifications.data.map((row) => row.service_id));
+    rows = rows.filter((row) => allowed.has(row.id));
+  }
+  return NextResponse.json(
+    {
+      services: rows.map((row) => ({
+        id: row.id,
+        appId: row.app_id || row.id,
+        name: row.name,
+        durationMinutes: row.duration_minutes,
+        priceMinor: row.price_minor,
+      })),
+    },
+    { headers: { "Cache-Control": "private, no-store" } },
+  );
+}
+
+async function changeCheckoutService(
+  request: Request,
+  draftId: string,
+  expectedUpdatedAt: string,
+  serviceId: string,
+): Promise<Response> {
+  if (request.headers.get("origin") !== new URL(request.url).origin) {
+    return fail(403, "來源驗證失敗");
+  }
+  if (!UUID_PATTERN.test(serviceId)) return fail(400, "請選擇要換的課程");
+  const authorized = await authorizeCheckoutDraft(draftId);
+  if ("error" in authorized && authorized.error) return authorized.error;
+  const { admin, identity } = authorized;
+  const result = await admin.rpc("change_checkout_service_v1", {
+    p_checkout_app_id: draftId,
+    p_expected_updated_at: expectedUpdatedAt,
+    p_service_id: serviceId,
+    p_actor_role: identity.membership.role,
+  });
+  if (result.error) {
+    const message = result.error.message || "";
+    if (
+      result.error.code === "PGRST202" ||
+      result.error.code === "42883" ||
+      message.includes("change_checkout_service_v1")
+    ) {
+      console.error("[commerce/checkout] change_service_rpc_missing");
+      return fail(
+        503,
+        "換課程功能尚未啟用，請先在 Booking 執行換課程 SQL，先不要收款。",
+      );
+    }
+    const known = [
+      "找不到結帳資料",
+      "已完成的結帳不能換課程",
+      "資料已更新，請重新整理後再試",
+      "這筆已經結帳，不能換課程",
+      "多課程結帳暫不能在此換課程，請通知主管",
+      "這張單有商品／套票／儲值品項，不能在此換課程",
+      "課程數量不是 1，暫不能在此換課程",
+      "找不到這堂課程，或課程已停用",
+      "這堂課程尚未設定價格，不能換",
+      "美容師不適用這堂課程，不能換",
+    ];
+    console.error("[commerce/checkout] change_service_failed");
+    return fail(
+      409,
+      known.includes(message) ? message : "換課程未完成，請重新整理後再試",
+    );
+  }
+  const bundle = commerceBundleFromRemoteJson(result.data);
+  return NextResponse.json(
+    { bundle },
+    { headers: { "Cache-Control": "private, no-store" } },
+  );
+}
+
 export async function POST(request: Request) {
   if (!isCommerceRemoteWritePilotEnabled()) return fail(403, "目前無法完成結帳，請稍後再試");
   let body: Record<string, unknown>;
@@ -331,8 +509,16 @@ export async function POST(request: Request) {
     }
 
     const draftId = typeof body.draftId === "string" ? body.draftId.trim() : "";
+    if (action === "list_change_services") {
+      if (!draftId) return fail(400, "目前無法完成結帳，請稍後再試");
+      return listChangeServices(draftId);
+    }
     const expectedUpdatedAt = typeof body.expectedUpdatedAt === "string" ? body.expectedUpdatedAt : "";
     if (!draftId || !expectedUpdatedAt) return fail(400, "目前無法完成結帳，請稍後再試");
+    if (action === "change_service") {
+      const serviceId = typeof body.serviceId === "string" ? body.serviceId.trim() : "";
+      return changeCheckoutService(request, draftId, expectedUpdatedAt, serviceId);
+    }
 
     if (action === "save") {
       const payments = Array.isArray(body.payments) ? (body.payments as PaymentInput[]) : [];
