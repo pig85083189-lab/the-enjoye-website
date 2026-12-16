@@ -196,15 +196,28 @@ expect(text).toContain("套票剩餘：8 堂");
 expect(text).toContain("優惠券：3 張");
 });
 
-it("known zero shows NT$0 / 0 堂 / 0 張", () => {
+it("zero balances drop their lines, only positive balances show", () => {
 const vars = appointmentReminderTemplateVars({...base, balances: {
 storedValueBalanceMinor: 0, packageSessionsRemaining: 0, couponCount: 0,
 }});
 const text = renderAppointmentReminderTemplate(
 APPOINTMENT_REMINDER_DEFAULT_TEMPLATE, vars);
-expect(text).toContain("儲值餘額：NT$0");
-expect(text).toContain("套票剩餘：0 堂");
-expect(text).toContain("優惠券：0 張");
+expect(text).not.toContain("儲值餘額");
+expect(text).not.toContain("套票剩餘");
+expect(text).not.toContain("優惠券：");
+expect(text).not.toContain("NT$0");
+expect(text).toContain("方便前來");
+});
+
+it("mixed balances show only the positive lines", () => {
+const vars = appointmentReminderTemplateVars({...base, balances: {
+storedValueBalanceMinor: 3200, packageSessionsRemaining: 0, couponCount: 2,
+}});
+const text = renderAppointmentReminderTemplate(
+APPOINTMENT_REMINDER_DEFAULT_TEMPLATE, vars);
+expect(text).toContain("儲值餘額：NT$3,200");
+expect(text).not.toContain("套票剩餘");
+expect(text).toContain("優惠券：2 張");
 });
 
 it("unknown balances drop their lines instead of faking zero", () => {

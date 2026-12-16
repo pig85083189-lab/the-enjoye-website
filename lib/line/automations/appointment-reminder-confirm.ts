@@ -30,9 +30,9 @@ export const APPOINTMENT_REMINDER_TEMPLATE_VARIABLES = [
 { token: "{{課程}}", label: "課程"},
 { token: "{{美容師}}", label: "美容師（沒有時整行不顯示）"},
 { token: "{{店名}}", label: "店名（沒有時整行不顯示）"},
-{ token: "{{儲值餘額}}", label: "儲值餘額（客人本人；查不到時整行不顯示）"},
-{ token: "{{套票剩餘堂數}}", label: "套票剩餘堂數（客人本人；查不到時整行不顯示）"},
-{ token: "{{優惠券張數}}", label: "優惠券張數（客人本人未使用票券；查不到時整行不顯示）"},
+{ token: "{{儲值餘額}}", label: "儲值餘額（客人本人；有餘額才顯示，0 或查不到整行不顯示）"},
+{ token: "{{套票剩餘堂數}}", label: "套票剩餘堂數（客人本人；有剩餘才顯示，0 或查不到整行不顯示）"},
+{ token: "{{優惠券張數}}", label: "優惠券張數（客人本人未使用票券；有票券才顯示，0 或查不到整行不顯示）"},
 ] as const;
 
 /** Balance variables read Finance at send time; only queried when used. */
@@ -50,7 +50,8 @@ return /\{\{\s*(儲值餘額|套票剩餘堂數|優惠券張數|stored_value_bal
 * One customer's own balances, resolved server-side from Finance.
 * null = unknown (identity unresolved / query failed / truncated):
 * the template line is dropped, never shown as a fake 0.
-* A known zero is 0 and renders as NT$0 / 0 堂 / 0 張.
+* Only a positive balance renders; zero, negative and unknown all drop
+* the template line (store decision: 有餘額才顯示).
 */
 export type AppointmentReminderBalances = {
 storedValueBalanceMinor: number | null;
@@ -65,18 +66,17 @@ couponCount: null,
 };
 
 export function formatStoredValueBalance(minor: number | null): string {
-if (minor == null || !Number.isSafeInteger(minor)) return "";
-const sign = minor < 0 ? "-" : "";
-return `${sign}NT$${Math.abs(minor).toLocaleString("en-US")}`;
+if (minor == null || !Number.isSafeInteger(minor) || minor <= 0) return "";
+return `NT$${minor.toLocaleString("en-US")}`;
 }
 
 export function formatPackageSessionsRemaining(sessions: number | null): string {
-if (sessions == null || !Number.isSafeInteger(sessions) || sessions < 0) return "";
+if (sessions == null || !Number.isSafeInteger(sessions) || sessions <= 0) return "";
 return `${sessions.toLocaleString("en-US")} 堂`;
 }
 
 export function formatCouponCount(count: number | null): string {
-if (count == null || !Number.isSafeInteger(count) || count < 0) return "";
+if (count == null || !Number.isSafeInteger(count) || count <= 0) return "";
 return `${count.toLocaleString("en-US")} 張`;
 }
 
