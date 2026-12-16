@@ -241,16 +241,52 @@ export function summarizeBeauticianPerformance(
   );
 }
 
+export interface EmployeeRosterEntry {
+  staffId: string;
+  displayName: string;
+  role: string;
+}
+
+export type EmployeeSaleCategory = "PRODUCT" | "STORED_VALUE" | "PACKAGE";
+
+/** One completed non-service checkout category amount for an employee. */
+export interface EmployeeCategorySale {
+  staffId: string;
+  staffName?: string;
+  category: EmployeeSaleCategory;
+  amountMinor: number;
+  completedAt: string;
+  /** Refund adjustments deduct money in the refund period without adding a sale count. */
+  countDelta?: number;
+}
+
+/** Current unpaid checkout rows for an employee; count only, never money. */
+export interface EmployeePendingCheckout {
+  staffId: string;
+  staffName: string;
+  count: number;
+}
+
 export interface EmployeeServiceStat {
   key: string;
   beauticianStaffId: string;
   beauticianName: string;
-  /** 只算客人已確認的服務筆數。 */
+  /** 只算客人已確認的療程筆數。 */
   confirmedCount: number;
-  /** 只算客人已確認的消費總額。 */
+  /** 只算客人已確認的療程消費總額。 */
   confirmedAmountMinor: number;
   /** 已確認中的課程金額（薪水依據）。 */
   confirmedCourseAmountMinor: number;
+  productCount: number;
+  productAmountMinor: number;
+  storedValueCount: number;
+  storedValueAmountMinor: number;
+  packageCount: number;
+  packageAmountMinor: number;
+  /** 目前未結帳筆數（不計入金額）。 */
+  pendingCheckoutCount: number;
+  totalCount: number;
+  totalAmountMinor: number;
 }
 
 /** Taipei calendar date (YYYY-MM-DD) of an instant; Taipei is UTC+8 year-round. */
@@ -260,44 +296,180 @@ export function taipeiYmdOfInstant(iso: string): string {
   return new Date(time + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+function emptyEmployeeStat(
+  key: string,
+  staffId: string,
+  name: string,
+): EmployeeServiceStat {
+  return {
+    key,
+    beauticianStaffId: staffId,
+    beauticianName: name || "未標示員工",
+    confirmedCount: 0,
+    confirmedAmountMinor: 0,
+    confirmedCourseAmountMinor: 0,
+    productCount: 0,
+    productAmountMinor: 0,
+    storedValueCount: 0,
+    storedValueAmountMinor: 0,
+    packageCount: 0,
+    packageAmountMinor: 0,
+    pendingCheckoutCount: 0,
+    totalCount: 0,
+    totalAmountMinor: 0,
+  };
+}
+
 /**
- * Checkout employee service stats: per-employee confirmed count/total for a
- * month, optionally narrowed to one Taipei date. Pending/issue/voided never
- * count (summarizeBeauticianPerformance already separates them); employees
- * with no confirmed record in the period are omitted.
+ * Checkout employee stats. Therapy counts only customer-confirmed records;
+ * product / stored-value / package counts completed non-service checkouts;
+ * current unpaid rows are a count only. Every active roster employee is
+ * present even at zero, and anyone with sales/pending rows is unioned in so
+ * totals never lose a departed or fallback-handler employee.
  */
 export function employeeServiceStats(
   rows: readonly ConsumptionConfirmation[],
   taipeiDate: string | null = null,
+  roster: readonly EmployeeRosterEntry[] = [],
+  categorySales: readonly EmployeeCategorySale[] = [],
+  pendingCheckouts: readonly EmployeePendingCheckout[] = [],
 ): EmployeeServiceStat[] {
+  const byKey = new Map<string, EmployeeServiceStat>();
+  const ensure = (staffId: string, name: string) => {
+    const key = staffId || name;
+    let entry = byKey.get(key);
+    if (!entry) {
+      entry = emptyEmployeeStat(key, staffId, name);
+      byKey.set(key, entry);
+    } else if (name && entry.beauticianName === "未標示員工") {
+      entry.beauticianName = name;
+    }
+    return entry;
+  };
+
+  for (const person of roster) {
+    const staffId = person.staffId.trim();
+    const name = person.displayName.trim();
+    if (!staffId || !name) continue;
+    // Current roster name wins over older transaction snapshots.
+    ensure(staffId, name).beauticianName = name;
+  }
+
   const scoped = taipeiDate
     ? rows.filter(
         (row) => taipeiYmdOfInstant(row.detail.completedAt) === taipeiDate,
       )
     : rows;
-  return summarizeBeauticianPerformance(scoped)
-    .filter((entry) => entry.confirmedCount > 0)
-    .map((entry) => ({
-      key: entry.beauticianStaffId || entry.beauticianName,
-      beauticianStaffId: entry.beauticianStaffId,
-      beauticianName: entry.beauticianName,
-      confirmedCount: entry.confirmedCount,
-      confirmedAmountMinor: entry.confirmedAmountMinor,
-      confirmedCourseAmountMinor: entry.confirmedCourseAmountMinor,
-    }));
+  for (const summary of summarizeBeauticianPerformance(scoped)) {
+    if (summary.confirmedCount <= 0) continue;
+    const entry = ensure(summary.beauticianStaffId, summary.beauticianName);
+    entry.confirmedCount += summary.confirmedCount;
+    entry.confirmedAmountMinor += summary.confirmedAmountMinor;
+    entry.confirmedCourseAmountMinor += summary.confirmedCourseAmountMinor;
+  }
+
+  for (const sale of categorySales) {
+    if (
+      taipeiDate &&
+      taipeiYmdOfInstant(sale.completedAt) !== taipeiDate
+    ) {
+      continue;
+    }
+    const amount = int(sale.amountMinor);
+    if (amount === 0) continue;
+    const countDelta = sale.countDelta == null ? 1 : int(sale.countDelta);
+    const entry = ensure(sale.staffId.trim(), sale.staffName?.trim() ?? "");
+    if (sale.category === "PRODUCT") {
+      entry.productCount += countDelta;
+      entry.productAmountMinor += amount;
+    } else if (sale.category === "STORED_VALUE") {
+      entry.storedValueCount += countDelta;
+      entry.storedValueAmountMinor += amount;
+    } else {
+      entry.packageCount += countDelta;
+      entry.packageAmountMinor += amount;
+    }
+  }
+
+  for (const pending of pendingCheckouts) {
+    const count = int(pending.count);
+    if (count <= 0) continue;
+    ensure(
+      pending.staffId.trim(),
+      pending.staffName.trim(),
+    ).pendingCheckoutCount += count;
+  }
+
+  const stats = [...byKey.values()];
+  for (const entry of stats) {
+    entry.totalCount =
+      entry.confirmedCount +
+      entry.productCount +
+      entry.storedValueCount +
+      entry.packageCount;
+    entry.totalAmountMinor =
+      entry.confirmedAmountMinor +
+      entry.productAmountMinor +
+      entry.storedValueAmountMinor +
+      entry.packageAmountMinor;
+  }
+  return stats.sort(
+    (a, b) =>
+      b.totalAmountMinor - a.totalAmountMinor ||
+      b.totalCount - a.totalCount ||
+      b.pendingCheckoutCount - a.pendingCheckoutCount ||
+      a.beauticianName.localeCompare(b.beauticianName, "zh-Hant"),
+  );
 }
 
 export function employeeServiceStatsTotal(
   stats: readonly EmployeeServiceStat[],
-): { count: number; amountMinor: number; courseAmountMinor: number } {
+): {
+  count: number;
+  amountMinor: number;
+  courseAmountMinor: number;
+  productCount: number;
+  productAmountMinor: number;
+  storedValueCount: number;
+  storedValueAmountMinor: number;
+  packageCount: number;
+  packageAmountMinor: number;
+  pendingCheckoutCount: number;
+  totalCount: number;
+  totalAmountMinor: number;
+} {
   return stats.reduce(
     (total, entry) => ({
       count: total.count + entry.confirmedCount,
       amountMinor: total.amountMinor + entry.confirmedAmountMinor,
       courseAmountMinor:
         total.courseAmountMinor + entry.confirmedCourseAmountMinor,
+      productCount: total.productCount + entry.productCount,
+      productAmountMinor: total.productAmountMinor + entry.productAmountMinor,
+      storedValueCount: total.storedValueCount + entry.storedValueCount,
+      storedValueAmountMinor:
+        total.storedValueAmountMinor + entry.storedValueAmountMinor,
+      packageCount: total.packageCount + entry.packageCount,
+      packageAmountMinor: total.packageAmountMinor + entry.packageAmountMinor,
+      pendingCheckoutCount:
+        total.pendingCheckoutCount + entry.pendingCheckoutCount,
+      totalCount: total.totalCount + entry.totalCount,
+      totalAmountMinor: total.totalAmountMinor + entry.totalAmountMinor,
     }),
-    { count: 0, amountMinor: 0, courseAmountMinor: 0 },
+    {
+      count: 0,
+      amountMinor: 0,
+      courseAmountMinor: 0,
+      productCount: 0,
+      productAmountMinor: 0,
+      storedValueCount: 0,
+      storedValueAmountMinor: 0,
+      packageCount: 0,
+      packageAmountMinor: 0,
+      pendingCheckoutCount: 0,
+      totalCount: 0,
+      totalAmountMinor: 0,
+    },
   );
 }
 

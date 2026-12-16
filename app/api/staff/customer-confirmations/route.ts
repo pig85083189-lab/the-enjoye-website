@@ -4,6 +4,11 @@ import {
   isValidYm,
   summarizeBeauticianPerformance,
 } from "@/lib/customer-confirmation/domain";
+import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
+import {
+  listEmployeeCategorySales,
+  listEmployeeRoster,
+} from "@/lib/customer-confirmation/employee-stats-server";
 import {
   backfillConfirmations,
   createBookingConfirmationClient,
@@ -160,6 +165,44 @@ export async function POST(request: Request) {
     }
 
     const rows = await listConfirmations(db, scope, month);
+
+    // Checkout employee stats extras (list only): every active employee at
+    // this location plus completed product / stored-value / package sales.
+    // Each extra fails beside the card; confirmed therapy numbers still show.
+    let roster: Awaited<ReturnType<typeof listEmployeeRoster>> = [];
+    let rosterError: string | undefined;
+    let categorySales: Awaited<
+      ReturnType<typeof listEmployeeCategorySales>
+    > = [];
+    let categorySalesError: string | undefined;
+    if (action === "list") {
+      const [rosterResult, categoryResult] = await Promise.allSettled([
+        listEmployeeRoster(db, organizationId, locationId),
+        listEmployeeCategorySales({
+          bookingDb: db,
+          bookingScope: scope,
+          financeDb: createBeautyOsFinanceClient(),
+          organizationAppId: organizationId,
+          locationAppId: locationId,
+          month,
+        }),
+      ]);
+      if (rosterResult.status === "fulfilled") {
+        roster = rosterResult.value;
+      } else {
+        rosterError = "EMPLOYEE_ROSTER_UNAVAILABLE";
+        console.error("[staff-customer-confirmations] roster_unavailable");
+      }
+      if (categoryResult.status === "fulfilled") {
+        categorySales = categoryResult.value;
+      } else {
+        categorySalesError = "EMPLOYEE_CATEGORY_SALES_UNAVAILABLE";
+        console.error(
+          "[staff-customer-confirmations] category_sales_unavailable",
+        );
+      }
+    }
+
     return Response.json(
       {
         availability: "ready",
@@ -168,6 +211,10 @@ export async function POST(request: Request) {
         month,
         rows,
         summary: summarizeBeauticianPerformance(rows),
+        roster,
+        rosterError,
+        categorySales,
+        categorySalesError,
         backfill,
       },
       { headers },

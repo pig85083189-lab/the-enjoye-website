@@ -65,6 +65,7 @@ export interface CheckoutWorkspaceItem {
   serviceName: string;
   serviceCategory: string;
   durationMinutes: number | null;
+  staffId?: string;
   staffName: string;
   staffInitials: string;
   startAt: string | null;
@@ -270,6 +271,7 @@ export function toRemoteCommerceCheckoutItem(
     serviceName: candidate.serviceName,
     serviceCategory: "",
     durationMinutes: candidate.durationMinutes || null,
+    staffId: candidate.identity.staffId,
     staffName: candidate.staffName,
     staffInitials: initialsFrom(candidate.staffName),
     startAt: candidate.startAt,
@@ -331,6 +333,7 @@ export function buildRemoteCommerceWorkspaceItems(input: {
       toRemoteTransactionItem(tx, {
         customerName: customer?.name || candidate?.customerName,
         customerPhone: customer?.phone || candidate?.customerPhone,
+        staffId: candidate?.identity.staffId,
         staffName: candidate?.staffName,
       }),
     );
@@ -394,9 +397,27 @@ export function countRemoteCommerceCheckoutSummary(
   };
 }
 
+/** Current unpaid checkout rows grouped by employee (same rows as summary.pending). */
+export function countPendingCheckoutsByEmployee(
+  items: readonly CheckoutWorkspaceItem[],
+): Array<{ staffId: string; staffName: string; count: number }> {
+  const byStaff = new Map<string, { staffId: string; staffName: string; count: number }>();
+  for (const item of items) {
+    if (item.paid) continue;
+    const staffId = item.staffId?.trim() ?? "";
+    const staffName = item.staffName.trim();
+    const key = staffId || staffName || "未標示員工";
+    const entry = byStaff.get(key) ?? { staffId, staffName, count: 0 };
+    if (!entry.staffName && staffName) entry.staffName = staffName;
+    entry.count += 1;
+    byStaff.set(key, entry);
+  }
+  return [...byStaff.values()];
+}
+
 function toRemoteTransactionItem(
   tx: Transaction,
-  hints?: { customerName?: string; customerPhone?: string; staffName?: string },
+  hints?: { customerName?: string; customerPhone?: string; staffId?: string; staffName?: string },
 ): CheckoutWorkspaceItem {
   const primary = tx.items[0];
   const customerName = hints?.customerName?.trim() || "客戶";
@@ -415,6 +436,7 @@ function toRemoteTransactionItem(
     serviceName: primary?.nameSnapshot || tx.transactionNumber,
     serviceCategory: "",
     durationMinutes: null,
+    staffId: hints?.staffId || tx.createdByStaffId,
     staffName: hints?.staffName ?? "",
     staffInitials: initialsFrom(hints?.staffName ?? ""),
     startAt: tx.completedAt,
@@ -460,6 +482,7 @@ function toAppointmentItem(input: {
     serviceCategory: catalogService?.category ?? "",
     durationMinutes:
       catalogService?.durationMinutes ?? appointment.durationMinutes ?? null,
+    staffId: appointment.staffId,
     staffName: appointment.staffName,
     staffInitials: initialsFrom(appointment.staffName),
     startAt: appointment.startAt,
@@ -501,6 +524,7 @@ function toDraftItem(
     serviceName: primary?.nameSnapshot || "一般銷售",
     serviceCategory: catalogService?.category ?? "",
     durationMinutes: catalogService?.durationMinutes ?? null,
+    staffId: draft.createdByStaffId,
     staffName: "",
     staffInitials: "",
     startAt: draft.createdAt,
@@ -538,6 +562,7 @@ function toTransactionItem(
     serviceName: primary?.nameSnapshot || tx.transactionNumber,
     serviceCategory: catalogService?.category ?? "",
     durationMinutes: catalogService?.durationMinutes ?? null,
+    staffId: tx.createdByStaffId,
     staffName: "",
     staffInitials: "",
     startAt: tx.completedAt,
