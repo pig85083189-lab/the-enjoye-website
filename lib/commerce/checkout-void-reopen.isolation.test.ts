@@ -15,6 +15,23 @@ describe("planVoidedHydrateRepair", () => {
     ).toBe("reopen_completed_draft");
   });
 
+  it("reopens when hydrate returns no transaction after the void (Jun video shape)", () => {
+    // Hydrate RPC only returns completed transactions: after voiding
+    // TX-20261216-0001 the bundle transaction is null, draft COMPLETED.
+    expect(
+      planVoidedHydrateRepair({
+        draftStatus: "COMPLETED",
+        transactionStatus: null,
+      }),
+    ).toBe("reopen_completed_draft");
+    expect(
+      planVoidedHydrateRepair({
+        draftStatus: "COMPLETED",
+        transactionStatus: undefined,
+      }),
+    ).toBe("reopen_completed_draft");
+  });
+
   it("leaves an open draft with a voided receipt editable", () => {
     expect(
       planVoidedHydrateRepair({
@@ -97,6 +114,48 @@ describe("isCheckoutPanelReadOnly", () => {
         kind: "transaction",
         draftStatus: null,
         transactionStatus: "COMPLETED",
+      }),
+    ).toBe(true);
+  });
+
+  it("unlocks on the server voidedReceipt flag even when paid/kind look settled", () => {
+    expect(
+      isCheckoutPanelReadOnly({
+        paid: true,
+        kind: "appointment",
+        draftStatus: "OPEN",
+        transactionStatus: null,
+        voidedReceipt: true,
+      }),
+    ).toBe(false);
+    expect(
+      isCheckoutPanelReadOnly({
+        paid: true,
+        kind: "transaction",
+        draftStatus: "READY",
+        transactionStatus: "VOIDED",
+      }),
+    ).toBe(false);
+  });
+
+  it("stays read-only when voidedReceipt arrives but the draft is still completed", () => {
+    expect(
+      isCheckoutPanelReadOnly({
+        ...base,
+        draftStatus: "COMPLETED",
+        transactionStatus: null,
+        voidedReceipt: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("never unlocks a completed transaction via the voided flag", () => {
+    expect(
+      isCheckoutPanelReadOnly({
+        ...base,
+        draftStatus: "OPEN",
+        transactionStatus: "COMPLETED",
+        voidedReceipt: true,
       }),
     ).toBe(true);
   });

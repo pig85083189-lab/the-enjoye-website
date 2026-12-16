@@ -95,6 +95,9 @@ interface CheckoutPanelProps {
   commerceRemoteWrite?: boolean;
   remoteDraft?: CheckoutDraft | null;
   remoteTransaction?: Transaction | null;
+  /** 原單已作廢且草稿已重開（server hydrate 回傳）；transaction
+   *  可能為 null，提示與唯讀判斷要靠這個旗標。 */
+  remoteVoidedReceipt?: boolean;
   showCourseBagCheckoutTest?: boolean;
 }
 
@@ -122,6 +125,7 @@ export function CheckoutPanel({
   commerceRemoteWrite = false,
   remoteDraft = null,
   remoteTransaction = null,
+  remoteVoidedReceipt = false,
   showCourseBagCheckoutTest = false,
 }: CheckoutPanelProps) {
   const [activityAwardActive,setActivityAwardActive]=useState(false);
@@ -161,11 +165,18 @@ export function CheckoutPanel({
     kind: item.kind,
     draftStatus: liveDraft?.status,
     transactionStatus: transaction?.status,
+    voidedReceipt: remoteVoidedReceipt,
   });
-  const voidedNotice = voidedCheckoutNotice({
-    draftStatus: liveDraft?.status,
-    transactionStatus: transaction?.status,
-  });
+  const voidedNotice =
+    voidedCheckoutNotice({
+      draftStatus: liveDraft?.status,
+      transactionStatus: transaction?.status,
+    }) ??
+    (remoteVoidedReceipt
+      ? readOnly
+        ? "原單已作廢，但這筆還不能重新結帳。請重新整理頁面再點一次；若還是不行，請通知管理員，先不要收款，避免重複收款。"
+        : "原單已作廢，可以重新結帳。請確認金額與付款方式後再按確認收款，會產生新收據。"
+      : null);
 
   useEffect(() => {
     if (commerceRemoteRead) return;
@@ -1612,7 +1623,7 @@ export function CheckoutPanel({
               }
               className="flex h-[50px] items-center justify-center rounded-2xl bg-[#E7F0EA] text-[15px] font-semibold text-[#5C7F66]"
             >
-              {transaction?.status === "VOIDED"
+              {transaction?.status === "VOIDED" || remoteVoidedReceipt
                 ? "原單已作廢，尚不能重新結帳"
                 : `已結帳 ${formatTwd(total)}`}
             </Link>

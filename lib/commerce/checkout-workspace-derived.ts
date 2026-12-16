@@ -359,6 +359,9 @@ export function attachRemoteCommerceDraft(
   const paid = Boolean(transaction && transaction.status === "COMPLETED");
   // A VOIDED receipt never settles the row and must not supply the
   // amount/transaction for the re-checkout attempt (原單已作廢).
+  // It also must not fall back to item.transaction: that stale row
+  // is the voided receipt itself and would revive 已結帳.
+  const voided = transaction?.status === "VOIDED";
   const settledTransaction = paid ? transaction : null;
   return {
     ...item,
@@ -368,7 +371,7 @@ export function attachRemoteCommerceDraft(
     paid,
     status: paid ? { kind: "paid", title: "已結帳" } : item.status,
     draft: draft ?? item.draft,
-    transaction: settledTransaction ?? item.transaction,
+    transaction: voided ? null : settledTransaction ?? item.transaction,
   };
 }
 

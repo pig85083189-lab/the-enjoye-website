@@ -807,6 +807,7 @@ function CheckoutWorkspacePanel({
         commerceRemoteWrite={remoteWrite}
         remoteDraft={remoteDraftState.status === "data" ? remoteDraftState.draft : item.draft}
         remoteTransaction={settledTransaction}
+        remoteVoidedReceipt={remoteDraftState.status === "data" ? remoteDraftState.voidedReceipt : undefined}
         onClose={onClose}
         onCompleted={onCompleted}
       />
@@ -827,6 +828,7 @@ function CheckoutWorkspacePanel({
         remoteDraft={remoteDraftState.draft}
         showCourseBagCheckoutTest={showCourseBagCheckoutTest}
         remoteTransaction={remoteDraftState.transaction}
+        remoteVoidedReceipt={remoteDraftState.voidedReceipt}
         onClose={onClose}
         onCompleted={onCompleted}
       />
