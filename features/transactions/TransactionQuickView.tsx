@@ -15,6 +15,9 @@ import { cn } from "@/lib/utils";
 interface TransactionQuickViewProps {
   model: TransactionQuickViewModel;
   canVoid: boolean;
+  /** Plain reason shown in place of the void button when voiding is not
+   * available for this receipt/role, so the entry is never just missing. */
+  voidUnavailableReason?: string;
   refundReceipt?: string;
   ledgerOnly?: boolean;
   profileId?: string | null;
@@ -27,6 +30,7 @@ interface TransactionQuickViewProps {
 export function TransactionQuickView({
   model,
   canVoid,
+  voidUnavailableReason,
   refundReceipt,
   ledgerOnly,
   profileId,
@@ -273,12 +277,12 @@ export function TransactionQuickView({
                 href={`/staff/packages?${new URLSearchParams({refundReceipt})}`}>辦理退款</Link>
             )}
             {showVoidCta ? (
-              <div className="mt-6 pt-3">
+              <div className="mt-6 border-t border-border pt-4">
                 {voidOpen ? (
                   <div className="space-y-3">
-                    <p className="text-[14px] font-medium text-text">確認作廢交易</p>
-                    <p className="text-[12px] text-secondary-text">
-                      作廢不會刪除原交易紀錄，套票與儲值會依既有帳務回沖。外部款項需店家另行處理。
+                    <p className="text-[15px] font-semibold text-text">確認作廢這筆交易？</p>
+                    <p className="text-[13px] leading-relaxed text-secondary-text">
+                      作廢後這筆不算收入、客人消費確認不算績效，預約會回到待結帳，可重新結帳。原紀錄不會刪除。現金／刷卡請店家自行退回客人。
                     </p>
                     <label className="block text-[12px] text-secondary-text">
                       作廢原因
@@ -295,17 +299,18 @@ export function TransactionQuickView({
                       </p>
                     ) : null}
                     <div className="flex gap-2">
-                      <Button
-                        variant="outline"
-                        className="h-9 min-h-9 flex-1 rounded-full text-[12px] text-[#B15B5B]"
+                      <button
+                        type="button"
+                        data-transactions-void-confirm
+                        className="min-h-12 flex-1 rounded-full bg-[#7a1f2b] px-4 text-[15px] font-semibold text-white disabled:opacity-50"
                         disabled={voidBusy || !voidReason.trim()}
                         onClick={submitVoid}
                       >
-                        {voidBusy ? "處理中…" : "確認作廢"}
-                      </Button>
+                        {voidBusy ? "作廢中…" : "確認作廢"}
+                      </button>
                       <Button
                         variant="outline"
-                        className="h-9 min-h-9 rounded-full px-4 text-[12px]"
+                        className="min-h-12 rounded-full px-5 text-[14px]"
                         disabled={voidBusy}
                         onClick={() => setVoidOpen(false)}
                       >
@@ -317,12 +322,24 @@ export function TransactionQuickView({
                   <button
                     type="button"
                     data-transactions-void
-                    className="text-[12px] font-medium text-[#B15B5B]/80 underline-offset-2 hover:text-[#B15B5B] hover:underline"
+                    className="min-h-12 w-full rounded-full border-2 border-[#7a1f2b] bg-white px-4 text-[15px] font-semibold text-[#7a1f2b] hover:bg-[#7a1f2b] hover:text-white"
                     onClick={() => setVoidOpen(true)}
                   >
-                    作廢交易
+                    作廢這筆交易
                   </button>
                 )}
+                {voidError && !voidOpen ? (
+                  <p role="alert" className="mt-2 text-[13px] text-danger">
+                    {voidError}
+                  </p>
+                ) : null}
+              </div>
+            ) : model.status.kind === "COMPLETED" && voidUnavailableReason ? (
+              <div className="mt-6 border-t border-border pt-4">
+                <p className="text-[15px] font-semibold text-text">作廢這筆交易</p>
+                <p className="mt-1 text-[13px] leading-relaxed text-secondary-text">
+                  {voidUnavailableReason}
+                </p>
               </div>
             ) : null}
           </div>
