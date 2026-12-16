@@ -9,6 +9,7 @@ import {
   type Transaction,
 } from "@/lib/commerce/domain";
 import {
+  attachRemoteCommerceDraft,
   buildCheckoutWorkspaceItems,
   buildRemoteCommerceWorkspaceItems,
   canConfirmCheckoutPayment,
@@ -750,6 +751,52 @@ describe("remote settled appointments", () => {
     expect(items).toHaveLength(1);
     expect(items[0].paid).toBe(false);
     expect(items[0].status.title).toBe("待結帳");
+  });
+
+  it("does not attach a voided transaction to the re-checkout row", () => {
+    const items = buildRemoteCommerceWorkspaceItems({
+      candidates: [candidate("apt-void")],
+      transactions: [],
+      locationId: LOC,
+    });
+    const attached = attachRemoteCommerceDraft(
+      items[0],
+      draft({ id: "chk-void", customerId: "c-1", total: 207000, status: "OPEN" }),
+      tx({
+        id: "tx-void",
+        customerId: "c-1",
+        appointmentAppId: "apt-void",
+        status: "VOIDED",
+        total: 207000,
+      }),
+    );
+    expect(attached.paid).toBe(false);
+    expect(attached.status.title).toBe("待結帳");
+    expect(attached.transaction).toBeNull();
+    expect(attached.draftId).toBe("chk-void");
+    expect(attached.amountMinor).toBe(207000);
+  });
+
+  it("still attaches a completed transaction as settled", () => {
+    const items = buildRemoteCommerceWorkspaceItems({
+      candidates: [candidate("apt-done")],
+      transactions: [],
+      locationId: LOC,
+    });
+    const attached = attachRemoteCommerceDraft(
+      items[0],
+      draft({ id: "chk-done", customerId: "c-1", total: 207000, status: "COMPLETED" }),
+      tx({
+        id: "tx-done",
+        customerId: "c-1",
+        appointmentAppId: "apt-done",
+        status: "COMPLETED",
+        total: 207000,
+      }),
+    );
+    expect(attached.paid).toBe(true);
+    expect(attached.status.title).toBe("已結帳");
+    expect(attached.transaction?.id).toBe("tx-done");
   });
 });
 
