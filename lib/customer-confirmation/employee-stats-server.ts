@@ -24,7 +24,13 @@ import {
 } from "./domain";
 import type { ConfirmationScope } from "./server";
 
-const ROSTER_ROLES = new Set(["OWNER", "MANAGER", "STAFF", "RECEPTIONIST"]);
+const ROSTER_ROLES = new Set([
+  "OWNER",
+  "MANAGER",
+  "STAFF",
+  "RECEPTIONIST",
+  "ACCOUNTANT",
+]);
 const PAGE_SIZE = 1000;
 const MAX_TRANSACTIONS_PER_SOURCE = 5000;
 
