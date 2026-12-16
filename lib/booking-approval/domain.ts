@@ -17,7 +17,16 @@ export type BookingApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type BookingLineNotificationStatus =
   | "QUEUED" | "SENDING" | "ACCEPTED" | "FAILED" | "SEND_CLOSED" | "UNBOUND";
 export type BookingLineNotificationKind =
-  | "STAFF_APPROVED" | "MANAGER_OVERDUE" | "MANAGER_NEW" | "CUSTOMER_REJECTED";
+  | "STAFF_APPROVED" | "MANAGER_OVERDUE" | "MANAGER_NEW" | "CUSTOMER_REJECTED"
+  // Appointment reminder 是/否 flow (supabase/appointment_reminder_confirm
+  // .review.sql extends the kind check; until it runs, enqueue fails closed).
+  | "CUSTOMER_REMINDER_DAY_BEFORE" | "CUSTOMER_REMINDER_HOURS_BEFORE_3"
+  | "MANAGER_RESCHEDULE";
+
+export function isCustomerReminderKind(kind: string): boolean {
+  return kind === "CUSTOMER_REMINDER_DAY_BEFORE"
+    || kind === "CUSTOMER_REMINDER_HOURS_BEFORE_3";
+}
 
 export function isPendingApproval(row: {
   status?: string | null;

@@ -19,6 +19,11 @@ import {
   shouldApplyLineAutomationClientResult,
 } from "@/lib/line/automations/rules";
 import type { LineAutomationDefinition, LineAutomationDraft } from "@/lib/line/automations/types";
+import {
+  APPOINTMENT_REMINDER_PREVIEW_VARS, APPOINTMENT_REMINDER_QUESTION,
+  APPOINTMENT_REMINDER_TEMPLATE_VARIABLES,
+  renderAppointmentReminderTemplate,
+} from "@/lib/line/automations/appointment-reminder-confirm";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea, input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -228,6 +233,34 @@ export function LineAutomationRuleEditor({
               className="min-h-32 w-full rounded-2xl border border-border bg-white px-4 py-3 text-[14px] leading-relaxed text-text outline-none"
             />
           </label>
+          {definition.id === "appointment_reminder" ? (
+            <div className="mt-3 min-w-0" data-line-automation-template-variables>
+              <p className="text-[12px] leading-relaxed text-secondary-text">
+                可用變數（發送時自動帶入每位客人的資料；美容師或店名沒有資料時整行不顯示）：
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {APPOINTMENT_REMINDER_TEMPLATE_VARIABLES.map((variable) => (
+                  <button
+                    key={variable.token}
+                    type="button"
+                    title={variable.label}
+                    onClick={() =>
+                      setLocalDraft((current) => ({
+                        ...current,
+                        template: current.template + variable.token,
+                      }))
+                    }
+                    className="max-w-full break-all rounded-full border border-[#E8D0CE] bg-white px-2.5 py-1 text-[12px] text-primary"
+                  >
+                    {variable.token}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-2 text-[12px] leading-relaxed text-secondary-text">
+                訊息下方固定附上「{APPOINTMENT_REMINDER_QUESTION}」是／否按鈕（方便前來／不方便，需改期），客人點選後後台會記錄已確認或需改期，需改期會通知主管。
+              </p>
+            </div>
+          ) : null}
 
             </div>
             <div className="min-w-0 lg:sticky lg:top-0">
@@ -235,10 +268,22 @@ export function LineAutomationRuleEditor({
               <LineAutomationPhonePreview
                 officialName={officialName}
                 templateTitle={definition.previewTitle}
-                textBody={localDraft.template}
+                textBody={
+                  definition.id === "appointment_reminder"
+                    ? renderAppointmentReminderTemplate(localDraft.template, {
+                        ...APPOINTMENT_REMINDER_PREVIEW_VARS,
+                        storeName: officialName,
+                      })
+                    : localDraft.template
+                }
                 quickReplies={definition.quickReplies}
                 selectedId={definition.id}
                 compact
+                confirmQuestion={
+                  definition.id === "appointment_reminder"
+                    ? APPOINTMENT_REMINDER_QUESTION
+                    : undefined
+                }
               />
             </div>
           </div>
