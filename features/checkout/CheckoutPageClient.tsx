@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { CheckoutPanel } from "@/features/checkout/CheckoutPanel";
+import { EmployeeServiceStats } from "@/features/checkout/EmployeeServiceStats";
 import { CommerceIdentityPanel } from "@/features/checkout/CommerceIdentityPanel";
 import {
   candidatesFromRemoteListState,
@@ -508,6 +509,13 @@ export function CheckoutPageClient({
           accent="success"
         />
       </section>
+
+      <EmployeeServiceStats
+        organizationId={organization.id}
+        locationId={locationId}
+        role={membership?.role}
+        refreshKey={refreshKey}
+      />
 
       <div
         data-checkout-workspace-split
