@@ -236,7 +236,7 @@ export function LineAutomationRuleEditor({
           {definition.id === "appointment_reminder" ? (
             <div className="mt-3 min-w-0" data-line-automation-template-variables>
               <p className="text-[12px] leading-relaxed text-secondary-text">
-                可用變數（發送時自動帶入每位客人的資料；美容師或店名沒有資料時整行不顯示）：
+                可用變數（點選插入；發送時自動帶入每位客人本人的資料。儲值餘額／套票剩餘堂數／優惠券張數有餘額才顯示，0 或查不到時整行不顯示；右側預覽是範例數字）：
               </p>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {APPOINTMENT_REMINDER_TEMPLATE_VARIABLES.map((variable) => (

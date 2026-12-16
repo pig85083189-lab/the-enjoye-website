@@ -1,11 +1,13 @@
 import { describe, expect, it} from "vitest";
 import {
-APPOINTMENT_REMINDER_DEFAULT_TEMPLATE,
+APPOINTMENT_REMINDER_DEFAULT_TEMPLATE, APPOINTMENT_REMINDER_PREVIEW_VARS,
+APPOINTMENT_REMINDER_TEMPLATE_VARIABLES,
 appointmentReminderPostbackData, appointmentReminderTemplateVars,
 buildAppointmentReminderMessages, buildManagerRescheduleMessage,
 evaluateReminderResponse, isAppointmentReminderPushOpen,
 parseAppointmentReminderPostback, reminderRelativeDayLabel,
 reminderResponseReplyText, renderAppointmentReminderTemplate,
+templateUsesReminderBalances, UNKNOWN_REMINDER_BALANCES,
 } from "./appointment-reminder-confirm";
 import { lineAutomationById} from "./catalog";
 
@@ -173,5 +175,79 @@ expect(text).toContain("");
 expect(text).toContain("王小美");
 expect(text).toContain("美胸 SPA");
 expect(text).toContain("16:00–17:30");
+});
+});
+
+describe("appointment reminder balance variables", () => {
+const base = {
+customerName: "王小美", serviceName: "美胸 SPA", staffName: "宜欣",
+storeName: "THE ENJOYE", startsAt: STARTS_AT,
+now: new Date("2026-10-12T02:00:00.000Z"),
+};
+
+it("renders the customer's own balances in the default template", () => {
+const vars = appointmentReminderTemplateVars({...base, balances: {
+storedValueBalanceMinor: 6600, packageSessionsRemaining: 8, couponCount: 3,
+}});
+const text = renderAppointmentReminderTemplate(
+APPOINTMENT_REMINDER_DEFAULT_TEMPLATE, vars);
+expect(text).toContain("儲值餘額：NT$6,600");
+expect(text).toContain("套票剩餘：8 堂");
+expect(text).toContain("優惠券：3 張");
+});
+
+it("zero balances drop their lines, only positive balances show", () => {
+const vars = appointmentReminderTemplateVars({...base, balances: {
+storedValueBalanceMinor: 0, packageSessionsRemaining: 0, couponCount: 0,
+}});
+const text = renderAppointmentReminderTemplate(
+APPOINTMENT_REMINDER_DEFAULT_TEMPLATE, vars);
+expect(text).not.toContain("儲值餘額");
+expect(text).not.toContain("套票剩餘");
+expect(text).not.toContain("優惠券：");
+expect(text).not.toContain("NT$0");
+expect(text).toContain("方便前來");
+});
+
+it("mixed balances show only the positive lines", () => {
+const vars = appointmentReminderTemplateVars({...base, balances: {
+storedValueBalanceMinor: 3200, packageSessionsRemaining: 0, couponCount: 2,
+}});
+const text = renderAppointmentReminderTemplate(
+APPOINTMENT_REMINDER_DEFAULT_TEMPLATE, vars);
+expect(text).toContain("儲值餘額：NT$3,200");
+expect(text).not.toContain("套票剩餘");
+expect(text).toContain("優惠券：2 張");
+});
+
+it("unknown balances drop their lines instead of faking zero", () => {
+const vars = appointmentReminderTemplateVars(
+{...base, balances: UNKNOWN_REMINDER_BALANCES});
+const text = renderAppointmentReminderTemplate(
+APPOINTMENT_REMINDER_DEFAULT_TEMPLATE, vars);
+expect(text).not.toContain("儲值餘額");
+expect(text).not.toContain("套票剩餘");
+expect(text).not.toContain("優惠券：");
+expect(text).not.toContain("{{");
+expect(text).toContain("方便前來");
+});
+
+it("variables are insertable and preview shows sample numbers", () => {
+const tokens = APPOINTMENT_REMINDER_TEMPLATE_VARIABLES.map((v) => v.token);
+expect(tokens).toContain("{{儲值餘額}}");
+expect(tokens).toContain("{{套票剩餘堂數}}");
+expect(tokens).toContain("{{優惠券張數}}");
+const preview = renderAppointmentReminderTemplate(
+lineAutomationById("appointment_reminder").demoTemplate,
+APPOINTMENT_REMINDER_PREVIEW_VARS);
+expect(preview).toContain("NT$6,600");
+expect(preview).toContain("8 堂");
+expect(preview).toContain("3 張");
+});
+
+it("detects balance variables so Finance is only read when used", () => {
+expect(templateUsesReminderBalances("儲值 {{儲值餘額}}")).toBe(true);
+expect(templateUsesReminderBalances("{{ coupon_count }}")).toBe(true);
+expect(templateUsesReminderBalances("{{顧客姓名}}您好")).toBe(false);
 });
 });

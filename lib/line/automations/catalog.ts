@@ -34,6 +34,8 @@ export const LINE_AUTOMATION_CATALOG: readonly LineAutomationDefinition[] = [
     addTimingLabel: "+ 新增提醒時間",
     previewTitle: "預約提醒範本",
     // Editable variables are rendered per appointment at send time;
+    // balance variables read that customer's own Finance balances
+    // (unknown = whole line hidden, known zero = NT$0 / 0 堂 / 0 張);
     // the confirm buttons below the text ask 時間方便前來嗎？是／否.
     demoTemplate: [
       "{{顧客姓名}}您好😊",
@@ -42,6 +44,9 @@ export const LINE_AUTOMATION_CATALOG: readonly LineAutomationDefinition[] = [
       "📅預約時間：{{預約日期}} {{預約時間}}",
       "📍課程項目：{{課程}}",
       "💆美容師：{{美容師}}",
+      "💰儲值餘額：{{儲值餘額}}",
+      "🎟️套票剩餘：{{套票剩餘堂數}}",
+      "🎁優惠券：{{優惠券張數}}",
       "{{店名}}",
       "",
       "請按下方「方便前來」或「不方便，需改期」回覆我們，謝謝❤️",

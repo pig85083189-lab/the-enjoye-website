@@ -25,8 +25,10 @@ import {
 import {
   appointmentReminderTemplateVars, buildAppointmentReminderMessages,
   buildManagerRescheduleMessage, isAppointmentReminderPushOpen,
-  renderAppointmentReminderTemplate,
+  renderAppointmentReminderTemplate, templateUsesReminderBalances,
+  UNKNOWN_REMINDER_BALANCES,
 } from "@/lib/line/automations/appointment-reminder-confirm";
+import { resolveAppointmentReminderBalances } from "@/lib/line/automations/appointment-reminder-balances-server";
 
 export const BOOKING_APPROVAL_SQL_HINT =
   "尚未啟用：請先在 Booking Supabase 執行 booking_approval_line_push.review.sql（一次一支），再重新整理。";
@@ -166,13 +168,15 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
   // Resolve the recipient LINE user id by kind. Fail-closed: any missing
   // binding / unverified customer / unreadable secret records UNBOUND.
   let recipientCipher = "";
+  let recipientCustomerAppId = "";
   let unboundMessage = "收件人尚未綁定官方 LINE，尚未發送";
   if (kind === "CUSTOMER_REJECTED" || isCustomerReminderKind(kind)) {
     // recipient_staff_id column holds the customer key (customers.id uuid).
     const cust = await client.from("customers").select("id,app_id")
       .eq("id", recipientId).maybeSingle();
-    const keys = [recipientId,
-      String((cust.data as { app_id?: string } | null)?.app_id ?? "")].filter(Boolean);
+    recipientCustomerAppId =
+      String((cust.data as { app_id?: string } | null)?.app_id ?? "");
+    const keys = [recipientId, recipientCustomerAppId].filter(Boolean);
     const binding = await client.from("line_customer_bindings")
       .select("id,verified,status,confirmed_at")
       .eq("organization_id", organizationId).in("customer_id", keys)
@@ -281,10 +285,28 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
     }
     const template = String(
       (rule.data as { message_template?: unknown } | null)?.message_template ?? "");
+    // Balances are the appointment customer's own Finance numbers, and
+    // only when the template actually uses them. The appointment's
+    // customer must be exactly the verified-bound recipient; any
+    // mismatch fails closed instead of risking another person's money
+    // in this LINE message. Unknown balances drop their template line
+    // (never a fake NT$0); the reminder itself still sends.
+    const appointmentCustomerId = String(row.customer_id ?? "");
+    if (!appointmentCustomerId || appointmentCustomerId !== recipientId) {
+      return finish("FAILED", "預約客人與 LINE 收件人不一致，預約提醒尚未發送");
+    }
+    const balances = templateUsesReminderBalances(template)
+      ? await resolveAppointmentReminderBalances({
+          organizationId,
+          bookingCustomerId: appointmentCustomerId,
+          bookingCustomerAppId: recipientCustomerAppId,
+        })
+      : UNKNOWN_REMINDER_BALANCES;
     const rendered = renderAppointmentReminderTemplate(template,
       appointmentReminderTemplateVars({
         customerName: a.customerName, serviceName: a.serviceName,
         staffName: a.staffName, storeName: "", startsAt: a.startsAt,
+        balances,
       }));
     messages = buildAppointmentReminderMessages({
       appointmentId: a.id, renderedText: rendered,
