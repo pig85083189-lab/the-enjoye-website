@@ -118,8 +118,9 @@ export function validateTicket(ticket: TicketDefinition): string | null {
     return "庫存請填 0 到 100000 的整數";
   if (ticket.expiresOn != null && !/^\d{4}-\d{2}-\d{2}$/.test(ticket.expiresOn))
     return "到期日格式不正確";
-  if (ticket.appliesTo.length > 24 || ticket.appliesTo.some((item) => !item.trim() || item.length > 60))
-    return "適用品項最多 24 個，每個最多 60 字";
+  // 適用課程改為勾選現有課程後，一張票可能勾很多堂課，上限放寬到 200 堂。
+  if (ticket.appliesTo.length > 200 || ticket.appliesTo.some((item) => !item.trim() || item.length > 80))
+    return "適用品項最多 200 個，每個最多 80 字";
   return null;
 }
 
@@ -130,7 +131,11 @@ export function ticketSummary(ticket: TicketDefinition): string {
       : ticket.payRate != null
         ? `${ticket.payRate / 10} 折`.replace(".0 ", " ")
         : "";
-  const scope = ticket.appliesTo.length ? ticket.appliesTo.join("、") : "全部適用";
+  const scope = ticket.appliesTo.length
+    ? ticket.appliesTo.length > 6
+      ? `${ticket.appliesTo.slice(0, 6).join("、")}…等 ${ticket.appliesTo.length} 項`
+      : ticket.appliesTo.join("、")
+    : "全部適用";
   const limit =
     ticket.usageLimit == null
       ? ticket.kind === "stored_value"

@@ -14,10 +14,15 @@ import { ticketTemplateSets } from "@/lib/tickets/ticket-templates";
 
 const STORAGE_KEY = "ticket-maker-v1";
 const kinds: TicketKind[] = ["stored_value", "product", "course"];
-const scopePresets: Record<TicketKind, string[]> = {
-  stored_value: ["課程"],
-  product: ["精油全部", "保養品", "指定商品"],
-  course: ["臉部護理", "身體舒壓", "孕媽咪 SPA"],
+const productPresets = ["精油全部", "保養品", "指定商品"];
+/** 適用全部課程的舊寫法（儲值券預設）；勾特定課程時會被清掉。 */
+const courseWildcards = ["課程", "全部", "全部適用"];
+
+type CourseOption = {
+  id: string;
+  name: string;
+  durationMinutes: number | null;
+  priceMinor: number | null;
 };
 
 function blankTicket(kind: TicketKind): TicketDefinition {
@@ -51,6 +56,40 @@ export function TicketMakerClient() {
   );
   const [exampleMessage, setExampleMessage] = useState("");
   const [applyingSetId, setApplyingSetId] = useState<string | null>(null);
+  const [courses, setCourses] = useState<CourseOption[]>([]);
+  const [coursesState, setCoursesState] = useState<"loading" | "ready" | "error">("loading");
+  const [coursesMessage, setCoursesMessage] = useState("正在讀取現有課程…");
+  const [courseQuery, setCourseQuery] = useState("");
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const response = await fetch("/api/staff/tickets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "listCourses" }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !Array.isArray(data.courses)) {
+          setCoursesState("error");
+          setCoursesMessage(
+            data.error ?? "課程清單讀取失敗。可以先手動輸入適用課程，或重新整理這一頁再試。",
+          );
+          return;
+        }
+        setCourses(data.courses as CourseOption[]);
+        setCoursesState("ready");
+        setCoursesMessage(
+          data.courses.length
+            ? `共 ${data.courses.length} 堂現有課程，勾選這張票適用的課程。`
+            : "目前還沒有啟用中的課程。可以先手動輸入適用課程。",
+        );
+      } catch {
+        setCoursesState("error");
+        setCoursesMessage("課程清單讀取失敗。可以先手動輸入適用課程，或重新整理這一頁再試。");
+      }
+    })();
+  }, []);
 
   useEffect(() => {
     let local: TicketDefinition[] = [];
@@ -215,6 +254,28 @@ export function TicketMakerClient() {
   }
 
   const isCourseFixed = draft.kind === "course";
+  const isAllCourses =
+    draft.kind !== "product" &&
+    (draft.appliesTo.length === 0 || draft.appliesTo.some((x) => courseWildcards.includes(x)));
+  const selectedCourses = draft.appliesTo.filter((x) => !courseWildcards.includes(x));
+  const legacyScopes = selectedCourses.filter(
+    (x) => coursesState === "ready" && !courses.some((course) => course.name === x),
+  );
+  const visibleCourses = courses.filter((course) =>
+    course.name.toLowerCase().includes(courseQuery.trim().toLowerCase()),
+  );
+
+  function toggleCourse(name: string) {
+    const base = draft.appliesTo.filter((x) => !courseWildcards.includes(x));
+    setDraft({
+      ...draft,
+      appliesTo: base.includes(name) ? base.filter((x) => x !== name) : [...base, name],
+    });
+  }
+
+  function setAllCourses() {
+    setDraft({ ...draft, appliesTo: draft.kind === "stored_value" ? ["課程"] : [] });
+  }
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-6">
@@ -372,45 +433,146 @@ export function TicketMakerClient() {
               </div>
             )}
 
-            <div>
-              <span className={labelClass}>適用{draft.kind === "product" ? "產品" : "課程"}（可複選，店家自己選）</span>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {scopePresets[draft.kind].map((item) => {
-                  const active = draft.appliesTo.includes(item);
-                  return (
-                    <button
-                      key={item}
-                      type="button"
-                      onClick={() =>
-                        setDraft({
-                          ...draft,
-                          appliesTo: active
-                            ? draft.appliesTo.filter((x) => x !== item)
-                            : [...draft.appliesTo, item],
-                        })
-                      }
-                      className={`rounded-full px-3 py-1 text-xs ${
-                        active ? "bg-pink-100 font-bold text-pink-900" : "border border-stone-300 text-stone-600"
-                      }`}
-                    >
-                      {item}
-                      {active ? " ✓" : ""}
-                    </button>
-                  );
-                })}
+            {draft.kind === "product" ? (
+              <div>
+                <span className={labelClass}>適用產品（可複選，店家自己選）</span>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {productPresets.map((item) => {
+                    const active = draft.appliesTo.includes(item);
+                    return (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() =>
+                          setDraft({
+                            ...draft,
+                            appliesTo: active
+                              ? draft.appliesTo.filter((x) => x !== item)
+                              : [...draft.appliesTo, item],
+                          })
+                        }
+                        className={`rounded-full px-3 py-1 text-xs ${
+                          active ? "bg-pink-100 font-bold text-pink-900" : "border border-stone-300 text-stone-600"
+                        }`}
+                      >
+                        {item}
+                        {active ? " ✓" : ""}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  className={`${inputClass} mt-2`}
+                  value={draft.appliesTo.join("、")}
+                  placeholder="也可以自己打，用、分隔；空白 = 全部適用"
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      appliesTo: e.target.value.split(/[、,]/).map((x) => x.trim()).filter(Boolean),
+                    })
+                  }
+                />
               </div>
-              <input
-                className={`${inputClass} mt-2`}
-                value={draft.appliesTo.join("、")}
-                placeholder="也可以自己打，用、分隔；空白 = 全部適用"
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    appliesTo: e.target.value.split(/[、,]/).map((x) => x.trim()).filter(Boolean),
-                  })
-                }
-              />
-            </div>
+            ) : (
+              <div>
+                <span className={labelClass}>適用課程（勾選現有課程，可複選）</span>
+                <p className="mt-1 text-xs text-stone-500" role="status" aria-live="polite">
+                  {coursesMessage}
+                  {isAllCourses
+                    ? " 目前是全部課程都適用；勾任一堂，就改成只適用勾選的課程。"
+                    : ` 目前已勾 ${selectedCourses.length} 堂。`}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={setAllCourses}
+                    className={`min-h-11 rounded-full px-4 text-sm ${
+                      isAllCourses
+                        ? "bg-pink-700 font-bold text-white"
+                        : "border border-stone-300 text-stone-700"
+                    }`}
+                  >
+                    全部課程都適用{isAllCourses ? " ✓" : ""}
+                  </button>
+                  {selectedCourses.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, appliesTo: [] })}
+                      className="min-h-11 rounded-full border border-stone-300 px-4 text-sm text-stone-700"
+                    >
+                      清除勾選（改全部適用）
+                    </button>
+                  ) : null}
+                </div>
+                {coursesState === "ready" && courses.length > 0 ? (
+                  <>
+                    <input
+                      className={`${inputClass} mt-2`}
+                      value={courseQuery}
+                      placeholder="搜尋課程名稱"
+                      onChange={(e) => setCourseQuery(e.target.value)}
+                    />
+                    <div className="mt-2 max-h-72 overflow-y-auto rounded-xl border border-stone-200">
+                      {visibleCourses.length === 0 ? (
+                        <p className="px-3 py-4 text-sm text-stone-500">找不到符合的課程，換個關鍵字試試。</p>
+                      ) : (
+                        visibleCourses.map((course) => {
+                          const checked = selectedCourses.includes(course.name);
+                          return (
+                            <label
+                              key={course.id}
+                              className={`flex min-h-11 cursor-pointer items-center gap-3 border-b border-stone-100 px-3 py-2 text-sm last:border-b-0 ${
+                                checked ? "bg-pink-50 font-bold text-pink-900" : "text-stone-700"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                className="h-5 w-5 shrink-0 accent-pink-700"
+                                checked={checked}
+                                onChange={() => toggleCourse(course.name)}
+                              />
+                              <span className="min-w-0 flex-1">{course.name}</span>
+                              <span className="shrink-0 text-xs font-normal text-stone-500">
+                                {course.durationMinutes ? `${course.durationMinutes} 分鐘` : ""}
+                                {course.priceMinor != null
+                                  ? ` · NT$${course.priceMinor.toLocaleString()}`
+                                  : ""}
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                ) : null}
+                {legacyScopes.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-stone-500">已選但不在課程清單：</span>
+                    {legacyScopes.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => toggleCourse(item)}
+                        className="min-h-11 rounded-full bg-pink-100 px-3 text-xs font-bold text-pink-900"
+                      >
+                        {item} ✕
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <input
+                  className={`${inputClass} mt-2`}
+                  value={draft.appliesTo.join("、")}
+                  placeholder="找不到課程時也可以自己打，用、分隔；空白 = 全部適用"
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      appliesTo: e.target.value.split(/[、,]/).map((x) => x.trim()).filter(Boolean),
+                    })
+                  }
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <label className={labelClass}>

@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
+import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import {
@@ -60,14 +62,121 @@ async function authorizedOrg(db: Db, roles: string[] = DESIGN_ROLES) {
     return null;
   }
   const key = auth.membership.organizationId;
-  if (uuidPattern.test(key)) return { orgId: key, actor: auth.membership.userId };
+  if (uuidPattern.test(key)) return { orgId: key, actor: auth.membership.userId, organizationKey: key };
   const found = await db
     .from("organizations")
     .select("id")
     .eq("app_id", key)
     .maybeSingle();
   if (found.error || !found.data) return null;
-  return { orgId: found.data.id as string, actor: auth.membership.userId };
+  return { orgId: found.data.id as string, actor: auth.membership.userId, organizationKey: key };
+}
+
+
+/**
+ * 適用課程勾選清單：現有課程在 Booking `services`（啟用中），
+ * 票券定義存在 Finance，所以這裡另外連 Booking 讀課程名稱。
+ * 連線比照客人消費確認修復：先用主要 service role client，
+ * 沒有時用 Production 已有的 COURSE_CMS_BOOKING_* 配對，
+ * 且 key 必須真的是 service_role 才用，否則 fail-closed 明講原因，
+ * 前端會顯示讀取失敗並保留手動輸入，不會假裝沒有課程。
+ */
+function bookingCoursesClient() {
+  const primary = createServiceRoleClient();
+  if (primary) return primary;
+  const url = process.env.COURSE_CMS_BOOKING_SUPABASE_URL?.trim().replace(/\/$/, "");
+  const key = process.env.COURSE_CMS_BOOKING_SUPABASE_KEY?.trim();
+  if (!url || !key) return null;
+  let role = "unknown";
+  if (key.startsWith("sb_secret_")) role = "service_role";
+  else if (key.split(".").length === 3) {
+    try {
+      const payload = JSON.parse(
+        atob(key.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
+      ) as { role?: unknown };
+      role = typeof payload.role === "string" ? payload.role : "unknown";
+    } catch {
+      role = "unknown";
+    }
+  }
+  if (role !== "service_role") return null;
+  return createClient(url, key, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+}
+
+async function listTicketCourses(
+  db: Db,
+  auth: { orgId: string; organizationKey: string },
+) {
+  const booking = bookingCoursesClient();
+  if (!booking) {
+    return reply(
+      { error: "課程清單讀取失敗：Booking 連線尚未設定。可以先手動輸入適用課程。", courses: [] },
+      503,
+    );
+  }
+  // Booking 組織：先用會員身分的 organizationId（app_id 或 uuid）找，
+  // uuid 對不上時再用 Finance 組織的 app_id 對回 Booking 同一家店。
+  let orgDbId = "";
+  const key = auth.organizationKey;
+  const byKey = uuidPattern.test(key)
+    ? await booking.from("organizations").select("id").eq("id", key).limit(2)
+    : await booking.from("organizations").select("id").eq("app_id", key).limit(2);
+  if (!byKey.error && byKey.data?.length === 1) orgDbId = String(byKey.data[0].id);
+  if (!orgDbId) {
+    const financeOrg = await db
+      .from("organizations")
+      .select("app_id")
+      .eq("id", auth.orgId)
+      .maybeSingle();
+    const appId = typeof financeOrg.data?.app_id === "string" ? financeOrg.data.app_id : "";
+    if (appId) {
+      const byAppId = await booking
+        .from("organizations")
+        .select("id")
+        .eq("app_id", appId)
+        .limit(2);
+      if (!byAppId.error && byAppId.data?.length === 1) orgDbId = String(byAppId.data[0].id);
+    }
+  }
+  if (!orgDbId) {
+    return reply(
+      { error: "課程清單讀取失敗：找不到這家店的課程資料。可以先手動輸入適用課程。", courses: [] },
+      503,
+    );
+  }
+  const services = await booking
+    .from("services")
+    .select("id,app_id,name,duration_minutes,price_minor")
+    .eq("organization_id", orgDbId)
+    .eq("is_active", true)
+    .order("name")
+    .limit(500);
+  if (services.error || !services.data) {
+    return reply(
+      {
+        error: `課程清單讀取失敗${services.error?.code ? `（${services.error.code}）` : ""}。可以先手動輸入適用課程。`,
+        courses: [],
+      },
+      503,
+    );
+  }
+  // appliesTo 以課程名稱比對核銷，同名課程只列一次避免重複勾選。
+  const seen = new Set<string>();
+  const courses: { id: string; name: string; durationMinutes: number | null; priceMinor: number | null }[] = [];
+  for (const row of services.data as Record<string, unknown>[]) {
+    const name = typeof row.name === "string" ? row.name.trim() : "";
+    if (!name || name.length > 80 || seen.has(name)) continue;
+    seen.add(name);
+    courses.push({
+      id: typeof row.app_id === "string" && row.app_id ? row.app_id : String(row.id ?? name),
+      name,
+      durationMinutes: typeof row.duration_minutes === "number" ? row.duration_minutes : null,
+      priceMinor: typeof row.price_minor === "number" ? row.price_minor : null,
+    });
+  }
+  return reply({ courses });
 }
 
 /**
@@ -494,6 +603,10 @@ export async function POST(req: Request) {
       },
       409,
     );
+
+  if (x.action === "listCourses") {
+    return listTicketCourses(db, auth);
+  }
 
   if (x.action === "saveTicket") {
     const ticket = x.ticket as TicketDefinition;
