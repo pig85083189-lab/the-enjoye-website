@@ -1,6 +1,7 @@
 import {NextRequest,NextResponse} from "next/server";
 import {courseBookingCatalog,COURSE_BOOKING_ORG,courseCmsAccess,COURSE_FIELDS,validSlug,validString,faqList} from "@/lib/course-cms/access";
 import {sanitizeCourseHtml} from "@/lib/course-cms/sanitize";
+import {validateOptionalCourseFields} from "@/lib/course-cms/fields";
 
 export const dynamic="force-dynamic";
 const fail=(message:string,status=400)=>NextResponse.json({error:message},{status});
@@ -33,9 +34,9 @@ export async function POST(request:NextRequest){
   const slug=body.slug,title=body.title,html=body.html;
   const faq=faqList(body.faq);
   if(!validSlug(slug)||!validString(title,200)||!(title as string).trim()||!validString(html,500000)||!faq)return fail("標題、網址、HTML 或 FAQ 不符合規格");
-  const fields=["category","coverUrl","seoTitle","seoDescription","keywords","ogImage","canonicalUrl"] as const;
-  const values:Record<string,string|null>={};
-  for(const field of fields){const val=body[field];if(val!==null&&val!==undefined&&!validString(val,field==="keywords"?1500:500))return fail("欄位超出長度限制");values[field]=(val as string|null|undefined)??null;}
+  const optional=validateOptionalCourseFields(body);
+  if("error" in optional)return fail(optional.error);
+  const values=optional.values;
   const canonical=values.canonicalUrl;
   const safelyParsed=(url:string)=>{try{return new URL(url)}catch{return null}};
   if(canonical&&(!/^https:\/\//.test(canonical)||safelyParsed(canonical)?.origin!=="https://the-enjoye-member.vercel.app"))return fail("Canonical 必須使用會員正式網域");
