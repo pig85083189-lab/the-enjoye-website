@@ -105,3 +105,29 @@ export function resolveCheckoutAccess(input: {
   if (!canCheckout({ role: input.role, isActive: input.isActive })) return "forbidden";
   return "ok";
 }
+
+/** Member shop orders: front-line roles may read and fulfil orders. */
+export const SHOP_ORDER_READ_ROLES = new Set<StaffRole>([
+  "OWNER",
+  "MANAGER",
+  "RECEPTIONIST",
+  "STAFF",
+]);
+
+/** Confirming payment (settle) and cancelling orders: managers only. */
+export const SHOP_ORDER_SETTLE_ROLES = new Set<StaffRole>(["OWNER", "MANAGER"]);
+
+/** Coupons and delivery settings management: managers only. */
+export const SHOP_MANAGE_ROLES = new Set<StaffRole>(["OWNER", "MANAGER"]);
+
+export function canReadShopOrders(actor: CapabilityActor): boolean {
+  return hasRole(actor, SHOP_ORDER_READ_ROLES);
+}
+
+export function canSettleShopOrder(actor: CapabilityActor): boolean {
+  return hasRole(actor, SHOP_ORDER_SETTLE_ROLES);
+}
+
+export function canManageShop(actor: CapabilityActor): boolean {
+  return hasRole(actor, SHOP_MANAGE_ROLES);
+}

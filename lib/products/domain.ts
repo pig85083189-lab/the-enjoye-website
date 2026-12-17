@@ -16,6 +16,11 @@ export interface Product {
   currency: string;
   isActive: boolean;
   tracksInventory?: boolean;
+  /** Member shop listing (Finance products.image_url / is_shop_visible / shop_sort / shop_badge) */
+  imageUrl?: string;
+  isShopVisible?: boolean;
+  shopSort?: number;
+  shopBadge?: string;
   createdAt: string;
   updatedAt: string;
 }
