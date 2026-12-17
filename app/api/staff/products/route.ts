@@ -25,8 +25,22 @@ export async function GET(request: Request) {
   const context = await scope(organizationId, false);
   if (context instanceof Response) return context;
   const { db, org } = context;
-  const catalogQuery = (columns: string) => db.from("products").select(columns)
-    .eq("organization_id", org).order("name").order("id").limit(500);
+  type CatalogRow = {
+    id: string; name: string; description: string | null; sku: string | null;
+    barcode: string | null; category: string | null; price_minor: number;
+    currency: string; is_active: boolean; tracks_inventory: boolean;
+    image_url?: string | null; is_shop_visible?: boolean;
+    shop_sort?: number; shop_badge?: string | null;
+    created_at: string; updated_at: string;
+  };
+  const catalogQuery = async (columns: string) => {
+    const result = await db.from("products").select(columns)
+      .eq("organization_id", org).order("name").order("id").limit(500);
+    return {
+      data: (result.data ?? []) as unknown as CatalogRow[],
+      error: result.error,
+    };
+  };
   let [catalog, branches] = await Promise.all([
     catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,image_url,is_shop_visible,shop_sort,shop_badge,created_at,updated_at"),
     db.from("locations").select("id,app_id").eq("organization_id", org).limit(500),
@@ -59,7 +73,7 @@ export async function GET(request: Request) {
     if (page.data.length < 500) break;
     cursor = page.data.at(-1)?.id;
   }
-  return response({ shopFieldsAvailable, products: catalog.data.map((row: Record<string, unknown>) => ({
+  return response({ shopFieldsAvailable, products: catalog.data.map(row => ({
     id: row.id, organizationId, name: row.name, priceMinor: Number(row.price_minor), currency: row.currency,
     isActive: row.is_active, tracksInventory: row.tracks_inventory, createdAt: row.created_at, updatedAt: row.updated_at,
     description: row.description ?? undefined, sku: row.sku ?? undefined,
