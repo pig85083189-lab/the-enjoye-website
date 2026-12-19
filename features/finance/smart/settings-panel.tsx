@@ -17,6 +17,14 @@ import type {
   SmartSettingsAction,
   SmartSettingsPayload,
 } from "@/lib/finance/smart-metrics";
+import {
+  DEFAULT_PRICE_LIST_STORE_NAME,
+  PRICE_LIST_STORE_NAME_MAX_LENGTH,
+  effectivePriceListStoreName,
+  normalizePriceListStoreName,
+  readPriceListStoreName,
+  withPriceListStoreName,
+} from "@/lib/finance/price-list-store-name";
 import type { FinanceWorkspaceContext } from "../FinanceWorkspace";
 import { newIdempotencyKey, postSmartSettingsAction } from "./smart-client";
 import { CostSettingsSection } from "./cost-settings";
@@ -34,6 +42,7 @@ import {
 
 export type SmartSettingsSection =
   | "settings"
+  | "priceList"
   | "target"
   | "budget"
   | "recurring"
@@ -71,6 +80,8 @@ export function SmartSettingsPanel({
   closeSnapshot,
   settingsDefaultOpen = false,
   cardFeeInputId,
+  priceListDefaultOpen = false,
+  priceListInputId,
 }: {
   ctx: FinanceWorkspaceContext;
   settings: SmartSettingsPayload | null;
@@ -84,6 +95,10 @@ export function SmartSettingsPanel({
   settingsDefaultOpen?: boolean;
   /** DOM id for the card-fee rate input, so the entry can scroll/focus it. */
   cardFeeInputId?: string;
+  /** Entry-point mode: show the price-list store-name form expanded. */
+  priceListDefaultOpen?: boolean;
+  /** DOM id for the store-name input, so the entry can scroll/focus it. */
+  priceListInputId?: string;
 }) {
   const [message, setMessage] = useState<string | null>(null);
   const [messageAction, setMessageAction] = useState<string | null>(null);
@@ -244,6 +259,66 @@ export function SmartSettingsPanel({
             </>,
             "儲存刷卡手續費設定",
             settingsDefaultOpen,
+          )
+        : null}
+
+      {sections.includes("priceList")
+        ? form(
+            "價目表店名",
+            `會員站價目表收據最上面顯示的店名，每家店各自設定；清空儲存回復預設 ${DEFAULT_PRICE_LIST_STORE_NAME}`,
+            (data) => {
+              const raw = text(data, "priceListStoreName");
+              if (raw && !normalizePriceListStoreName(raw)) {
+                return {
+                  error: `價目表店名請填 ${PRICE_LIST_STORE_NAME_MAX_LENGTH} 個字以內，未儲存。`,
+                };
+              }
+              const current = settings?.settings;
+              return {
+                scope: "location",
+                currency: current?.currency ?? "TWD",
+                timezone: current?.timezone ?? "Asia/Taipei",
+                settings: withPriceListStoreName(current?.settings, raw),
+                cardFeeBps: current?.cardFeeBps ?? null,
+                targetBasis: current?.targetBasis ?? "NET_RECEIPTS",
+                monthCloseLockDay: current?.monthCloseLockDay ?? null,
+                recurringAutoPost: current?.recurringAutoPost ?? false,
+                rowVersion:
+                  current?.source === "location" ? (current.rowVersion ?? null) : null,
+              };
+            },
+            "saveSettings",
+            <>
+              <Field label="價目表店名（中英文都可以）">
+                <input
+                  key={effectivePriceListStoreName(settings?.settings?.settings)}
+                  id={priceListInputId}
+                  name="priceListStoreName"
+                  placeholder={`例：${DEFAULT_PRICE_LIST_STORE_NAME} 或 悅享美學`}
+                  maxLength={PRICE_LIST_STORE_NAME_MAX_LENGTH}
+                  defaultValue={effectivePriceListStoreName(
+                    settings?.settings?.settings,
+                  )}
+                  className={smartInputClass}
+                  style={smartInputStyle}
+                  disabled={disabled}
+                />
+              </Field>
+              <p
+                className="min-w-0 break-words text-sm min-[640px]:col-span-2"
+                style={{ color: SMART.muted }}
+              >
+                目前顯示「
+                {effectivePriceListStoreName(settings?.settings?.settings)}」
+                {readPriceListStoreName(settings?.settings?.settings)
+                  ? ""
+                  : `（預設，未設定）`}
+                。改好按儲存，會員站價目表就會用這個名字；清空再儲存就回復預設{" "}
+                {DEFAULT_PRICE_LIST_STORE_NAME}。
+              </p>
+            </>,
+            "儲存價目表店名",
+            priceListDefaultOpen,
           )
         : null}
 
@@ -635,6 +710,102 @@ export function CardFeeSettingsEntry({
             onReload={onReload}
             settingsDefaultOpen
             cardFeeInputId={inputId}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Prominent price-list store-name entry for 營運總覽: one obvious button
+ * showing the name the member-site price-list receipt currently displays;
+ * tapping expands the form in place and scrolls to + focuses the field.
+ * Same save path (saveSettings into finance_settings.settings jsonb) and
+ * same permissions (canWrite, OWNER/MANAGER server-side) as the card-fee
+ * entry — entry only, no new storage.
+ */
+export function PriceListStoreNameEntry({
+  ctx,
+  settings,
+  canWrite,
+  onPayload,
+  onReload,
+  anchorId,
+}: {
+  ctx: FinanceWorkspaceContext;
+  settings: SmartSettingsPayload | null;
+  canWrite: boolean;
+  onPayload: (payload: SmartSettingsPayload) => void;
+  onReload: () => void;
+  /** Unique per page, e.g. "overview-price-list-store-name". */
+  anchorId: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const inputId = `${anchorId}-name`;
+  const ready = settings?.availability === "ready";
+  const configured = readPriceListStoreName(settings?.settings?.settings);
+  const status = !settings
+    ? "讀取中…點這裡查看"
+    : !ready
+      ? "財務設定尚未啟用，點這裡查看原因"
+      : configured
+        ? `目前顯示「${configured}」，點這裡修改`
+        : `未設定 · 預設顯示「${DEFAULT_PRICE_LIST_STORE_NAME}」，點這裡修改`;
+  const hint = ready && !canWrite ? "只能查看；修改限店主／店長" : null;
+
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setTimeout(() => {
+      const input = document.getElementById(inputId) as HTMLInputElement | null;
+      if (input && !input.disabled) {
+        input.scrollIntoView({ behavior: "smooth", block: "center" });
+        input.focus({ preventScroll: true });
+      } else {
+        document
+          .getElementById(anchorId)
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [open, anchorId, inputId]);
+
+  return (
+    <div className="smart-no-print min-w-0 space-y-3">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={anchorId}
+        onClick={() => setOpen((value) => !value)}
+        className="flex min-h-14 w-full min-w-0 items-center justify-between gap-3 rounded-3xl border px-4 py-3 text-left"
+        style={{ background: SMART.soft, borderColor: SMART.primary, color: SMART.text }}
+      >
+        <span className="min-w-0">
+          <span className="block break-words text-base font-semibold">價目表店名</span>
+          <span className="mt-0.5 block break-words text-sm" style={{ color: SMART.muted }}>
+            {status}
+            {hint ? ` · ${hint}` : ""}
+          </span>
+        </span>
+        <span
+          aria-hidden
+          className="shrink-0 rounded-full border px-3 py-1.5 text-sm font-medium"
+          style={{ background: SMART.card, borderColor: SMART.border, color: SMART.primary }}
+        >
+          {open ? "收合" : "展開設定"}
+        </span>
+      </button>
+      {open ? (
+        <div id={anchorId} className="min-w-0 scroll-mt-4">
+          <SmartSettingsPanel
+            ctx={ctx}
+            settings={settings}
+            canWrite={canWrite}
+            sections={["priceList"]}
+            onPayload={onPayload}
+            onReload={onReload}
+            priceListDefaultOpen
+            priceListInputId={inputId}
           />
         </div>
       ) : null}
