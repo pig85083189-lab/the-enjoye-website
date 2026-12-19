@@ -528,6 +528,7 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
         open={formOpen}
         mode={formMode}
         organizationId={organization.id}
+        locationId={locationId}
         editing={formMode === "edit" ? selectedRow : null}
         onClose={() => setFormOpen(false)}
         onSaved={(productId) => { setSelectedProductId(productId); setReload(value => value + 1); }}

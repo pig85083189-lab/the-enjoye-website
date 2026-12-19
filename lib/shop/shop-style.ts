@@ -1,7 +1,8 @@
 /**
  * Member-shop （商城） appearance style shown on the member site shop home:
- * the activity banner, the two promo blocks （福袋專區 / 人氣熱銷） and the
- * category tile icons.
+ * the banner carousel images, the text activity banner (shown when there
+ * are no banner images), the two promo blocks （福袋專區 / 人氣熱銷） and
+ * the managed product categories (name / icon / order / visibility).
  *
  * Storage: the existing Finance `finance_settings.settings` jsonb bag on
  * the per-location settings row (organization row as fallback), under the
@@ -23,12 +24,45 @@
  * in the delivery settings; the member site combines it with
  * bannerSubtitle when rendering, so the subtitle must not hard-code an
  * amount.
+ *
+ * Banners / categories contract (shared with the member site):
+ *   banners:    [{ id, imageUrl, linkUrl }]   — array order is display order;
+ *               linkUrl may be "" (no link), a site path ("/...") or a full
+ *               http(s) URL. Uploaded images live in the existing Finance
+ *               storage bucket `special-activity-media` under
+ *               {organization_id}/shop-banners/... and imageUrl is the
+ *               public proxy URL /api/public/shop-banner-image?path=...
+ *               (absolute on this backend's origin when stored; the public
+ *               endpoint rewrites it to its own origin).
+ *   categories: [{ id, name, icon, visible }]  — array order is display
+ *               order. `name` is the value stored on products.category, so
+ *               renaming a category must also rename it on products (the
+ *               backend does this via /api/staff/shop/categories) or those
+ *               products would fall out of every category. Unset means the
+ *               five defaults below; product categories that are not in the
+ *               managed list are merged in (mergeProductCategories) so an
+ *               existing product's category is never silently lost.
  */
 
 export const SHOP_STYLE_KEY = "shopStyle";
 
 export const SHOP_STYLE_CATEGORIES = ["精油", "保養", "福袋", "沐浴", "新品"] as const;
 export type ShopStyleCategory = (typeof SHOP_STYLE_CATEGORIES)[number];
+
+export interface ShopBanner {
+  id: string;
+  imageUrl: string;
+  /** "" = no link; otherwise a site path ("/...") or a full http(s) URL. */
+  linkUrl: string;
+}
+
+export interface ShopCategory {
+  id: string;
+  /** Stored verbatim on products.category. */
+  name: string;
+  icon: string;
+  visible: boolean;
+}
 
 export interface ShopStyle {
   bannerTitle: string;
@@ -41,7 +75,27 @@ export interface ShopStyle {
   promo2Subtitle: string;
   promo2Color: string;
   categoryIcons: Record<ShopStyleCategory, string>;
+  banners: ShopBanner[];
+  categories: ShopCategory[];
 }
+
+/** Default managed categories; names/icons match the member shop tiles. */
+export const DEFAULT_SHOP_CATEGORIES: ShopCategory[] = [
+  { id: "cat-essential-oil", name: "精油", icon: "🌿", visible: true },
+  { id: "cat-skincare", name: "保養", icon: "🧴", visible: true },
+  { id: "cat-lucky-bag", name: "福袋", icon: "🎁", visible: true },
+  { id: "cat-bath", name: "沐浴", icon: "🛁", visible: true },
+  { id: "cat-new", name: "新品", icon: "✨", visible: true },
+];
+
+export const SHOP_BANNER_MAX_COUNT = 10;
+export const SHOP_CATEGORY_MAX_COUNT = 30;
+export const SHOP_CATEGORY_NAME_MAX_LENGTH = 20;
+export const SHOP_BANNER_IMAGE_URL_MAX_LENGTH = 1000;
+export const SHOP_BANNER_LINK_URL_MAX_LENGTH = 500;
+
+/** Public proxy path serving an uploaded shop banner image. */
+export const SHOP_BANNER_IMAGE_PATH = "/api/public/shop-banner-image";
 
 /** Defaults match what the member shop home shows today. */
 export const DEFAULT_SHOP_STYLE: ShopStyle = {
@@ -61,6 +115,8 @@ export const DEFAULT_SHOP_STYLE: ShopStyle = {
     沐浴: "🛁",
     新品: "✨",
   },
+  banners: [],
+  categories: DEFAULT_SHOP_CATEGORIES.map((category) => ({ ...category })),
 };
 
 /** Preset colour swatches offered in the backend; stored as hex. */
@@ -123,6 +179,141 @@ function normalizeIcon(value: unknown): string | null {
   return icon;
 }
 
+
+function normalizeId(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const id = value.trim();
+  if (!id || id.length > 64 || /[\s<>]/.test(id)) return fallback;
+  return id;
+}
+
+/**
+ * A banner image must be a full http(s) URL or this backend's public
+ * banner-image proxy path. Anything else (javascript:, data:, bare text)
+ * is rejected so a bad stored value never reaches the member site.
+ */
+export function isValidShopBannerImageUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const url = value.trim();
+  if (!url || url.length > SHOP_BANNER_IMAGE_URL_MAX_LENGTH) return false;
+  if (/[\s<>"]/.test(url)) return false;
+  if (url.startsWith(`${SHOP_BANNER_IMAGE_PATH}?path=`)) return true;
+  return /^https?:\/\/[^/\s]+/.test(url);
+}
+
+/** Banner link: empty, a site path ("/...", never "//...") or http(s). */
+export function isValidShopBannerLinkUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const url = value.trim();
+  if (!url) return true;
+  if (url.length > SHOP_BANNER_LINK_URL_MAX_LENGTH) return false;
+  if (/[\s<>"]/.test(url)) return false;
+  if (url.startsWith("/")) return !url.startsWith("//");
+  return /^https?:\/\/[^/\s]+/.test(url);
+}
+
+export function normalizeShopBanners(value: unknown): ShopBanner[] {
+  if (!Array.isArray(value)) return [];
+  const banners: ShopBanner[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of value) {
+    if (banners.length >= SHOP_BANNER_MAX_COUNT) break;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const raw = entry as Record<string, unknown>;
+    if (!isValidShopBannerImageUrl(raw.imageUrl)) continue;
+    let id = normalizeId(raw.id, `banner-${banners.length + 1}`);
+    if (seenIds.has(id)) id = `${id}-${banners.length + 1}`;
+    seenIds.add(id);
+    banners.push({
+      id,
+      imageUrl: (raw.imageUrl as string).trim(),
+      linkUrl: isValidShopBannerLinkUrl(raw.linkUrl)
+        ? (raw.linkUrl as string).trim()
+        : "",
+    });
+  }
+  return banners;
+}
+
+export function normalizeShopCategories(
+  value: unknown,
+  categoryIcons: Record<ShopStyleCategory, string>,
+): ShopCategory[] {
+  const defaults = () =>
+    DEFAULT_SHOP_CATEGORIES.map((category) => ({
+      ...category,
+      icon:
+        categoryIcons[category.name as ShopStyleCategory] ?? category.icon,
+    }));
+  if (!Array.isArray(value) || value.length === 0) return defaults();
+  const categories: ShopCategory[] = [];
+  const seenNames = new Set<string>();
+  const seenIds = new Set<string>();
+  for (const entry of value) {
+    if (categories.length >= SHOP_CATEGORY_MAX_COUNT) break;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const raw = entry as Record<string, unknown>;
+    const name =
+      typeof raw.name === "string"
+        ? raw.name.replace(/\s+/g, " ").trim()
+        : "";
+    if (!name || name.length > SHOP_CATEGORY_NAME_MAX_LENGTH) continue;
+    if (seenNames.has(name)) continue;
+    seenNames.add(name);
+    let id = normalizeId(raw.id, `cat-${name}`);
+    if (seenIds.has(id)) id = `${id}-${categories.length + 1}`;
+    seenIds.add(id);
+    categories.push({
+      id,
+      name,
+      icon: normalizeIcon(raw.icon) ?? "✨",
+      visible: raw.visible !== false,
+    });
+  }
+  return categories.length > 0 ? categories : defaults();
+}
+
+/**
+ * Append categories that existing products already use but that are not in
+ * the managed list yet (visible, default icon), so no product silently
+ * loses its category when category management is first opened or saved.
+ */
+export function mergeProductCategories(
+  categories: ShopCategory[],
+  productCategoryNames: Iterable<string | null | undefined>,
+): ShopCategory[] {
+  const merged = categories.map((category) => ({ ...category }));
+  const seen = new Set(merged.map((category) => category.name));
+  for (const rawName of productCategoryNames) {
+    if (merged.length >= SHOP_CATEGORY_MAX_COUNT) break;
+    const name = typeof rawName === "string" ? rawName.trim() : "";
+    if (!name || name.length > SHOP_CATEGORY_NAME_MAX_LENGTH) continue;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    merged.push({ id: `cat-${name}`, name, icon: "✨", visible: true });
+  }
+  return merged;
+}
+
+/**
+ * Point a stored banner imageUrl at the serving origin. Uploaded images
+ * are stored as an absolute proxy URL on whatever backend origin the
+ * upload happened on; the public endpoint rewrites the proxy path onto
+ * its own origin so a domain change does not break saved banners.
+ * External image URLs pass through unchanged.
+ */
+export function resolveShopBannerImageUrl(
+  imageUrl: string,
+  origin: string,
+): string {
+  const proxyAt = imageUrl.indexOf(`${SHOP_BANNER_IMAGE_PATH}?path=`);
+  if (proxyAt === 0) return `${origin}${imageUrl}`;
+  if (proxyAt > 0 && /^https?:\/\/[^/]+$/.test(imageUrl.slice(0, proxyAt))) {
+    return `${origin}${imageUrl.slice(proxyAt)}`;
+  }
+  return imageUrl;
+}
+
 /**
  * Merge an unknown stored value over the defaults, field by field.
  * Invalid or missing fields fall back to their default, so a partial or
@@ -143,6 +334,16 @@ export function normalizeShopStyle(value: unknown): ShopStyle {
   for (const category of SHOP_STYLE_CATEGORIES) {
     const icon = normalizeIcon(rawIcons[category]);
     if (icon) categoryIcons[category] = icon;
+  }
+  const categories = normalizeShopCategories(raw.categories, categoryIcons);
+  // Keep the legacy categoryIcons in step with managed categories so an
+  // older member build still shows the icon the store picked.
+  for (const category of categories) {
+    if (
+      (SHOP_STYLE_CATEGORIES as readonly string[]).includes(category.name)
+    ) {
+      categoryIcons[category.name as ShopStyleCategory] = category.icon;
+    }
   }
   return {
     bannerTitle:
@@ -167,6 +368,8 @@ export function normalizeShopStyle(value: unknown): ShopStyle {
       DEFAULT_SHOP_STYLE.promo2Subtitle,
     promo2Color: normalizeColor(raw.promo2Color) ?? DEFAULT_SHOP_STYLE.promo2Color,
     categoryIcons,
+    banners: normalizeShopBanners(raw.banners),
+    categories,
   };
 }
 

@@ -7,6 +7,8 @@ import {
   DEFAULT_SHOP_STYLE,
   normalizeShopStyle,
   readShopStyle,
+  resolveShopBannerImageUrl,
+  type ShopStyle,
 } from "@/lib/shop/shop-style";
 
 /**
@@ -28,6 +30,13 @@ import {
  * style so the member shop home never breaks; `source` says which
  * happened. The free-shipping threshold is not part of the style — the
  * member site combines bannerSubtitle with the delivery settings.
+ *
+ * The style always carries `banners` ([{id,imageUrl,linkUrl}], display
+ * order; empty = member site shows the text banner) and `categories`
+ * ([{id,name,icon,visible}], display order; defaults when unset).
+ * Uploaded banner images are rewritten onto this backend's origin
+ * (/api/public/shop-banner-image?path=...) so the member site can render
+ * imageUrl directly.
  */
 const headers = {
   "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
@@ -36,9 +45,19 @@ const headers = {
 };
 
 function reply(
-  shopStyle: ReturnType<typeof normalizeShopStyle>,
+  request: Request,
+  style: ShopStyle,
   source: "location" | "organization" | "default",
 ) {
+  const origin = new URL(request.url).origin;
+  const shopStyle: ShopStyle = {
+    ...style,
+    banners: style.banners.map((banner) => ({
+      ...banner,
+      imageUrl: resolveShopBannerImageUrl(banner.imageUrl, origin),
+    })),
+    categories: style.categories.map((category) => ({ ...category })),
+  };
   return Response.json({ shopStyle, source }, { headers });
 }
 
@@ -55,12 +74,12 @@ export async function GET(request: Request) {
     organizationId.length > 100 ||
     locationId.length > 100
   ) {
-    return reply(normalizeShopStyle(DEFAULT_SHOP_STYLE), "default");
+    return reply(request, normalizeShopStyle(DEFAULT_SHOP_STYLE), "default");
   }
 
   const finance = createBeautyOsFinanceClient();
   if (!finance || !getBeautyOsFinanceConfigStatus().configured) {
-    return reply(normalizeShopStyle(DEFAULT_SHOP_STYLE), "default");
+    return reply(request, normalizeShopStyle(DEFAULT_SHOP_STYLE), "default");
   }
 
   try {
@@ -79,7 +98,7 @@ export async function GET(request: Request) {
       .eq("organization_id", scope.organizationId)
       .order("updated_at", { ascending: false });
     if (error || !data) {
-      return reply(normalizeShopStyle(DEFAULT_SHOP_STYLE), "default");
+      return reply(request, normalizeShopStyle(DEFAULT_SHOP_STYLE), "default");
     }
 
     const rows = data as Array<{
@@ -91,15 +110,15 @@ export async function GET(request: Request) {
           rows.find((row) => row.location_id === location.id)?.settings,
         )
       : null;
-    if (locationStyle) return reply(locationStyle, "location");
+    if (locationStyle) return reply(request, locationStyle, "location");
 
     const organizationStyle = readShopStyle(
       rows.find((row) => row.location_id == null)?.settings,
     );
-    if (organizationStyle) return reply(organizationStyle, "organization");
+    if (organizationStyle) return reply(request, organizationStyle, "organization");
 
-    return reply(normalizeShopStyle(DEFAULT_SHOP_STYLE), "default");
+    return reply(request, normalizeShopStyle(DEFAULT_SHOP_STYLE), "default");
   } catch {
-    return reply(normalizeShopStyle(DEFAULT_SHOP_STYLE), "default");
+    return reply(request, normalizeShopStyle(DEFAULT_SHOP_STYLE), "default");
   }
 }
