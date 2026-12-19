@@ -17,6 +17,10 @@ type FormState = {
   description: string;
   isActive: boolean;
   tracksInventory: boolean;
+  imageUrl: string;
+  isShopVisible: boolean;
+  shopSort: string;
+  shopBadge: string;
 };
 
 const emptyForm = (): FormState => ({
@@ -28,6 +32,10 @@ const emptyForm = (): FormState => ({
   description: "",
   isActive: true,
   tracksInventory: true,
+  imageUrl: "",
+  isShopVisible: false,
+  shopSort: "0",
+  shopBadge: "",
 });
 
 function formFromRow(row: ProductWorkspaceRow): FormState {
@@ -40,6 +48,10 @@ function formFromRow(row: ProductWorkspaceRow): FormState {
     description: row.description,
     isActive: row.isActive,
     tracksInventory: row.tracksInventory !== false,
+    imageUrl: row.imageUrl ?? "",
+    isShopVisible: row.isShopVisible === true,
+    shopSort: String(row.shopSort ?? 0),
+    shopBadge: row.shopBadge ?? "",
   };
 }
 
@@ -83,9 +95,13 @@ export function ProductFormModal({
     }
     setBusy(true);
     try {
+      const shopSort = Number.parseInt(form.shopSort, 10);
       const saved = await writeFormalProduct(organizationId, {
         action: mode, productId: editing?.productId ?? createId,
-        product: { ...form, priceMinor: price },
+        product: {
+          ...form, priceMinor: price,
+          shopSort: Number.isSafeInteger(shopSort) ? shopSort : 0,
+        },
       });
       onSaved(saved.id);
       onClose();
@@ -212,6 +228,55 @@ export function ProductFormModal({
             />
             啟用（停用後不可加入新結帳）
           </label>
+          <div className="rounded-2xl border border-border bg-primary-light/20 p-3">
+            <p className="text-[13px] font-semibold text-text">會員商城</p>
+            <label className="flex min-h-11 items-center gap-2 text-[13px] text-text">
+              <input
+                type="checkbox"
+                checked={form.isShopVisible}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, isShopVisible: event.target.checked }))
+                }
+              />
+              在會員商城上架（客人可加入購物車）
+            </label>
+            <label className="text-[12px] text-secondary-text">
+              商品圖片網址
+              <input
+                className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                value={form.imageUrl}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, imageUrl: event.target.value }))
+                }
+                placeholder="https://…"
+                inputMode="url"
+              />
+            </label>
+            <div className="mt-3 grid gap-3 min-[480px]:grid-cols-2">
+              <label className="text-[12px] text-secondary-text">
+                商城排序（數字小排前面）
+                <input
+                  className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                  value={form.shopSort}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, shopSort: event.target.value }))
+                  }
+                  inputMode="numeric"
+                />
+              </label>
+              <label className="text-[12px] text-secondary-text">
+                商城標籤（例：熱賣、新品）
+                <input
+                  className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                  value={form.shopBadge}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, shopBadge: event.target.value }))
+                  }
+                  maxLength={30}
+                />
+              </label>
+            </div>
+          </div>
         </div>
         {error ? (
           <p className="mt-3 text-[13px] text-danger" role="alert">
