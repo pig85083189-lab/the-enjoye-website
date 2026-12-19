@@ -7,7 +7,7 @@
  */
 import type { ActivityAppearance } from "./ticket-appearance";
 
-export type TicketGameType = "buy_bag_draw" | "wheel" | "scratch" | "direct";
+export type TicketGameType = "buy_bag_draw" | "wheel" | "scratch" | "fortune_board" | "direct";
 export type TicketGameStatus = "draft" | "active" | "paused";
 /** member=會員站自己抽（預設，結帳只發抽獎資格）；store=店家結帳自動抽。 */
 export type TicketDrawMode = "member" | "store";
@@ -50,6 +50,7 @@ export const ticketGameLabels: Record<TicketGameType, string> = {
   buy_bag_draw: "買福袋抽獎",
   wheel: "轉盤",
   scratch: "刮刮樂",
+  fortune_board: "好運環遊（大富翁）",
   direct: "直接發送",
 };
 
@@ -58,6 +59,7 @@ export const ticketGameParticipationDefaults: Record<TicketGameType, string> = {
   buy_bag_draw: "買福袋 500，一次付款後抽獎",
   wheel: "買福袋 500，一次付款後轉一次轉盤",
   scratch: "買福袋 500，一次付款後刮一張刮刮樂",
+  fortune_board: "買福袋 500，一次付款後擲骰子走好運環遊",
   direct: "店員直接把票券發給會員，不用抽獎",
 };
 
@@ -66,14 +68,15 @@ export const ticketGameActionLabels: Record<TicketGameType, string> = {
   buy_bag_draw: "馬上抽獎",
   wheel: "開始轉盤",
   scratch: "刮開刮刮樂",
+  fortune_board: "擲骰子",
   direct: "直接發送票券",
 };
 
 export function validateTicketGame(activity: TicketGameActivity): string | null {
   if (!activity.name.trim()) return "請填活動名稱";
   if (activity.name.length > 80) return "活動名稱太長（最多 80 字）";
-  if (!["buy_bag_draw", "wheel", "scratch", "direct"].includes(activity.gameType))
-    return "請選擇玩法：買福袋抽獎、轉盤、刮刮樂或直接發送";
+  if (!["buy_bag_draw", "wheel", "scratch", "fortune_board", "direct"].includes(activity.gameType))
+    return "請選擇玩法：買福袋抽獎、轉盤、刮刮樂、好運環遊（大富翁）或直接發送";
   if (activity.designatedProductId != null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activity.designatedProductId))
     return "請重新選擇購買指定商品";
   if (activity.designatedProductId && activity.topUpAmount)
@@ -141,10 +144,10 @@ export function prizeProbability(prize: TicketPrize, prizes: TicketPrize[]): num
 }
 
 /** 活動頁面設計可切換的遊戲樣式（直接發送維持，不切換）。 */
-export const switchableGameTypes: TicketGameType[] = ["buy_bag_draw", "wheel", "scratch"];
+export const switchableGameTypes: TicketGameType[] = ["buy_bag_draw", "wheel", "scratch", "fortune_board"];
 
 /**
- * 切換遊戲樣式的安全檢查：只在買福袋抽獎／幸運轉盤／刮刮樂之間切換，
+ * 切換遊戲樣式的安全檢查：只在買福袋抽獎／幸運轉盤／刮刮樂／好運環遊（大富翁）之間切換，
  * 直接發送維持原玩法；儲值活動（top_up_amount 有值）也可以切換，
  * 儲值購買後用選定的遊戲抽同一獎品池，儲值級距與本金不變。
  * 切換只改活動的 game_type，已發未抽資格（ticket_draw_qualifications）
@@ -156,7 +159,7 @@ export function validateGameTypeSwitch(
   next: unknown,
 ): string | null {
   if (typeof next !== "string" || !switchableGameTypes.includes(next as TicketGameType))
-    return "遊戲樣式請選買福袋抽獎、幸運轉盤或刮刮樂";
+    return "遊戲樣式請選買福袋抽獎、幸運轉盤、刮刮樂或好運環遊（大富翁）";
   if (current === "direct") return "直接發送活動維持原玩法，不能切換遊戲樣式";
   return null;
 }

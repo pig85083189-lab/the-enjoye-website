@@ -528,6 +528,7 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
         open={formOpen}
         mode={formMode}
         organizationId={organization.id}
+        locationId={locationId}
         editing={formMode === "edit" ? selectedRow : null}
         onClose={() => setFormOpen(false)}
         onSaved={(productId) => { setSelectedProductId(productId); setReload(value => value + 1); }}
@@ -660,6 +661,11 @@ function DesktopRow({
         >
           {row.status.catalogTitle}
         </span>
+        {row.isShopVisible ? (
+          <span className="ml-1 inline-flex rounded-full bg-[#F8F1E8] px-2 py-0.5 text-[11px] font-medium text-[#A67C3D]">
+            商城上架{row.shopBadge ? `・${row.shopBadge}` : ""}
+          </span>
+        ) : null}
       </div>
       <div className="pointer-events-none relative z-0 flex justify-end text-secondary-text">
         <ChevronRight className="h-4 w-4" aria-hidden />
@@ -740,6 +746,11 @@ function MobileCard({
         >
           {row.status.catalogTitle}
         </span>
+        {row.isShopVisible ? (
+          <span className="inline-flex rounded-full bg-[#F8F1E8] px-2 py-0.5 text-[11px] font-medium text-[#A67C3D]">
+            商城上架{row.shopBadge ? `・${row.shopBadge}` : ""}
+          </span>
+        ) : null}
         <ChevronRight className="h-4 w-4 text-secondary-text" aria-hidden />
       </div>
     </div>

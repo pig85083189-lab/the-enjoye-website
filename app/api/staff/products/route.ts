@@ -1,6 +1,7 @@
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { idPattern } from "@/lib/special-activities/qualification";
+import { isShopNotEnabledError, SHOP_NOT_ENABLED_MESSAGE } from "@/lib/shop/domain";
 
 const response = (data: unknown, status = 200) => Response.json(data, {
   status, headers: { "Cache-Control": "no-store" },
@@ -24,11 +25,33 @@ export async function GET(request: Request) {
   const context = await scope(organizationId, false);
   if (context instanceof Response) return context;
   const { db, org } = context;
-  const [catalog, branches] = await Promise.all([
-    db.from("products").select("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,created_at,updated_at")
-      .eq("organization_id", org).order("name").order("id").limit(500),
+  type CatalogRow = {
+    id: string; name: string; description: string | null; sku: string | null;
+    barcode: string | null; category: string | null; price_minor: number;
+    currency: string; is_active: boolean; tracks_inventory: boolean;
+    image_url?: string | null; is_shop_visible?: boolean;
+    shop_sort?: number; shop_badge?: string | null;
+    created_at: string; updated_at: string;
+  };
+  const catalogQuery = async (columns: string) => {
+    const result = await db.from("products").select(columns)
+      .eq("organization_id", org).order("name").order("id").limit(500);
+    return {
+      data: (result.data ?? []) as unknown as CatalogRow[],
+      error: result.error,
+    };
+  };
+  let [catalog, branches] = await Promise.all([
+    catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,image_url,is_shop_visible,shop_sort,shop_badge,created_at,updated_at"),
     db.from("locations").select("id,app_id").eq("organization_id", org).limit(500),
   ]);
+  // Before the shop SQL runs the new columns do not exist; keep the existing
+  // catalog readable and report shop fields as unavailable instead of failing.
+  let shopFieldsAvailable = true;
+  if (catalog.error && isShopNotEnabledError(catalog.error)) {
+    shopFieldsAvailable = false;
+    catalog = await catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,created_at,updated_at");
+  }
   if (catalog.error || catalog.data.length === 500 || branches.error || branches.data.length === 500) {
     return reject("正式商品清單暫時無法完整讀取", 503);
   }
@@ -50,11 +73,13 @@ export async function GET(request: Request) {
     if (page.data.length < 500) break;
     cursor = page.data.at(-1)?.id;
   }
-  return response({ products: catalog.data.map(row => ({
+  return response({ shopFieldsAvailable, products: catalog.data.map(row => ({
     id: row.id, organizationId, name: row.name, priceMinor: Number(row.price_minor), currency: row.currency,
     isActive: row.is_active, tracksInventory: row.tracks_inventory, createdAt: row.created_at, updatedAt: row.updated_at,
     description: row.description ?? undefined, sku: row.sku ?? undefined,
     barcode: row.barcode ?? undefined, category: row.category ?? undefined,
+    imageUrl: row.image_url ?? undefined, isShopVisible: row.is_shop_visible === true,
+    shopSort: Number(row.shop_sort ?? 0), shopBadge: row.shop_badge ?? undefined,
   })), movements });
 }
 
@@ -95,17 +120,44 @@ export async function POST(request: Request) {
       return reject("商品文字資料格式有誤", 400);
     }
   }
+  const shop = {
+    imageUrl: typeof product.imageUrl === "string" ? product.imageUrl.trim() : "",
+    isShopVisible: product.isShopVisible === true,
+    shopSort: Number.isSafeInteger(product.shopSort) ? product.shopSort : 0,
+    shopBadge: typeof product.shopBadge === "string" ? product.shopBadge.trim() : "",
+  };
+  if (shop.imageUrl.length > 1000 || shop.shopBadge.length > 30 ||
+      shop.shopSort < -10000 || shop.shopSort > 10000 ||
+      (shop.imageUrl && !/^https?:\/\//.test(shop.imageUrl))) {
+    return reject("請確認商城圖片網址、排序與標籤", 400);
+  }
   const columns = {
     name: product.name.trim(), description: product.description.trim() || null,
     sku: product.sku.trim() || null, barcode: product.barcode.trim() || null,
     category: product.category.trim() || null, price_minor: product.priceMinor,
     tracks_inventory: product.tracksInventory, is_active: product.isActive,
   };
+  const shopColumns = {
+    image_url: shop.imageUrl || null, is_shop_visible: shop.isShopVisible,
+    shop_sort: shop.shopSort, shop_badge: shop.shopBadge || null,
+  };
+  const shopTouched = shop.isShopVisible || shop.imageUrl !== "" ||
+    shop.shopBadge !== "" || shop.shopSort !== 0;
   if (typeof body.productId !== "string" || !idPattern.test(body.productId)) return reject("無效商品編號", 400);
-  const query = body.action === "create"
-    ? db.from("products").insert({ ...columns, id: body.productId, organization_id: org, currency: "TWD" })
-    : db.from("products").update(columns).eq("organization_id", org).eq("id", body.productId);
-  const result = await query.select("id").maybeSingle();
+  const save = (withShop: boolean) => {
+    const payload = withShop ? { ...columns, ...shopColumns } : columns;
+    const query = body.action === "create"
+      ? db.from("products").insert({ ...payload, id: body.productId, organization_id: org, currency: "TWD" })
+      : db.from("products").update(payload).eq("organization_id", org).eq("id", body.productId);
+    return query.select("id").maybeSingle();
+  };
+  let result = await save(true);
+  if (result.error && isShopNotEnabledError(result.error)) {
+    // SQL not applied yet: never pretend shop fields saved. Plain product
+    // edits still work when no shop field was touched.
+    if (shopTouched) return reject(SHOP_NOT_ENABLED_MESSAGE, 409);
+    result = await save(false);
+  }
   if (result.error?.code === "23505" && body.action === "create") {
     return reject("商品可能已儲存，請關閉表單後重新整理清單", 409);
   }

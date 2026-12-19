@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { validateGameTypeSwitch } from "./ticket-game";
-import { normalizeAppearance } from "./ticket-appearance";
+import {
+  mergeAppearance,
+  normalizeAppearance,
+  validateAppearance,
+} from "./ticket-appearance";
 
-test("三種抽獎遊戲可互切", () => {
+test("四種抽獎遊戲可互切（含好運環遊大富翁）", () => {
+  assert.equal(validateGameTypeSwitch("buy_bag_draw", "fortune_board"), null);
+  assert.equal(validateGameTypeSwitch("wheel", "fortune_board"), null);
+  assert.equal(validateGameTypeSwitch("scratch", "fortune_board"), null);
+  assert.equal(validateGameTypeSwitch("fortune_board", "wheel"), null);
+  assert.equal(validateGameTypeSwitch("fortune_board", "buy_bag_draw"), null);
+  assert.equal(validateGameTypeSwitch("fortune_board", "fortune_board"), null);
   assert.equal(validateGameTypeSwitch("buy_bag_draw", "wheel"), null);
   assert.equal(validateGameTypeSwitch("wheel", "scratch"), null);
   assert.equal(validateGameTypeSwitch("scratch", "buy_bag_draw"), null);
@@ -12,7 +22,9 @@ test("三種抽獎遊戲可互切", () => {
 
 test("直接發送維持、不能切成直接發送；儲值活動可切換遊戲", () => {
   assert.match(validateGameTypeSwitch("direct", "wheel") ?? "", /直接發送/);
+  assert.match(validateGameTypeSwitch("direct", "fortune_board") ?? "", /直接發送/);
   assert.match(validateGameTypeSwitch("wheel", "direct") ?? "", /請選/);
+  assert.match(validateGameTypeSwitch("fortune_board", "direct") ?? "", /請選/);
   // 儲值活動（top_up_amount 有值）與一般活動一樣可切換，驗證不看儲值級距。
   assert.equal(validateGameTypeSwitch("buy_bag_draw", "wheel"), null);
   assert.equal(validateGameTypeSwitch("buy_bag_draw", "scratch"), null);
@@ -35,9 +47,15 @@ test("切換後舊預設按鈕文字換新遊戲，自訂保留，遊戲樣式�
   assert.equal(wheel.gameStyle.wheelColors.length >= 2, true);
   const custom = normalizeAppearance({ buttonText: "抽我的好禮" }, "scratch");
   assert.equal(custom.buttonText, "抽我的好禮");
+  // 切到好運環遊：舊預設按鈕換「擲骰子」，自訂保留；切回轉盤也換回來。
+  const board = normalizeAppearance({ buttonText: "開始轉盤" }, "fortune_board");
+  assert.equal(board.buttonText, "擲骰子");
+  assert.equal(normalizeAppearance({ buttonText: "擲骰子" }, "wheel").buttonText, "開始轉盤");
+  assert.equal(
+    normalizeAppearance({ buttonText: "抽我的好禮" }, "fortune_board").buttonText,
+    "抽我的好禮",
+  );
 });
-
-import { mergeAppearance, validateAppearance } from "./ticket-appearance";
 
 test("背景圖欄位正規化、驗證與部分更新保留", () => {
   const withBg = normalizeAppearance({

@@ -45,7 +45,7 @@ import {
   useSmartData,
   type SmartPageProps,
 } from "./shared";
-import { CardFeeSettingsEntry } from "./settings-panel";
+import { CardFeeSettingsEntry, PriceListStoreNameEntry } from "./settings-panel";
 
 export function OverviewSmart(props: SmartPageProps) {
   const { ctx } = props;
@@ -176,6 +176,15 @@ export function OverviewSmart(props: SmartPageProps) {
         onPayload={data.applySettings}
         onReload={data.reloadSettings}
         anchorId="overview-card-fee"
+      />
+
+      <PriceListStoreNameEntry
+        ctx={ctx}
+        settings={settings}
+        canWrite={data.canWrite}
+        onPayload={data.applySettings}
+        onReload={data.reloadSettings}
+        anchorId="overview-price-list-store-name"
       />
 
       <section aria-label="財務指標" className="grid min-w-0 grid-cols-2 gap-3 min-[1024px]:grid-cols-4">

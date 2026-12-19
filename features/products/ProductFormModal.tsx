@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { parseMoneyInput } from "@/lib/commerce/money";
@@ -17,6 +17,10 @@ type FormState = {
   description: string;
   isActive: boolean;
   tracksInventory: boolean;
+  imageUrl: string;
+  isShopVisible: boolean;
+  shopSort: string;
+  shopBadge: string;
 };
 
 const emptyForm = (): FormState => ({
@@ -28,6 +32,10 @@ const emptyForm = (): FormState => ({
   description: "",
   isActive: true,
   tracksInventory: true,
+  imageUrl: "",
+  isShopVisible: false,
+  shopSort: "0",
+  shopBadge: "",
 });
 
 function formFromRow(row: ProductWorkspaceRow): FormState {
@@ -40,6 +48,10 @@ function formFromRow(row: ProductWorkspaceRow): FormState {
     description: row.description,
     isActive: row.isActive,
     tracksInventory: row.tracksInventory !== false,
+    imageUrl: row.imageUrl ?? "",
+    isShopVisible: row.isShopVisible === true,
+    shopSort: String(row.shopSort ?? 0),
+    shopBadge: row.shopBadge ?? "",
   };
 }
 
@@ -47,6 +59,8 @@ interface ProductFormModalProps {
   open: boolean;
   mode: "create" | "edit";
   organizationId: string;
+  /** Current store, for reading its managed shop categories. */
+  locationId?: string;
   editing: ProductWorkspaceRow | null;
   onClose: () => void;
   onSaved: (productId: string) => void;
@@ -56,6 +70,7 @@ export function ProductFormModal({
   open,
   mode,
   organizationId,
+  locationId = "",
   editing,
   onClose,
   onSaved,
@@ -65,6 +80,35 @@ export function ProductFormModal({
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Managed shop categories (商城樣式 → 商品分類管理) for this store.
+  // Null = not loaded / unavailable: fall back to the free-text field so
+  // product editing never breaks because of the category list.
+  const [managedCategories, setManagedCategories] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    if (!open || !organizationId) return;
+    let current = true;
+    fetch(
+      `/api/staff/shop/categories?organizationId=${encodeURIComponent(organizationId)}&locationId=${encodeURIComponent(locationId)}`,
+      { cache: "no-store" },
+    )
+      .then(async (response) => {
+        const data = (await response.json().catch(() => null)) as {
+          categories?: Array<{ name?: string }>;
+        } | null;
+        if (!current) return;
+        const names = (data?.categories ?? [])
+          .map((category) => category.name?.trim() ?? "")
+          .filter(Boolean);
+        setManagedCategories(response.ok && names.length > 0 ? names : null);
+      })
+      .catch(() => {
+        if (current) setManagedCategories(null);
+      });
+    return () => {
+      current = false;
+    };
+  }, [open, organizationId, locationId]);
 
   const [createId] = useState(() => open && mode === "create" ? crypto.randomUUID() : "");
 
@@ -83,9 +127,13 @@ export function ProductFormModal({
     }
     setBusy(true);
     try {
+      const shopSort = Number.parseInt(form.shopSort, 10);
       const saved = await writeFormalProduct(organizationId, {
         action: mode, productId: editing?.productId ?? createId,
-        product: { ...form, priceMinor: price },
+        product: {
+          ...form, priceMinor: price,
+          shopSort: Number.isSafeInteger(shopSort) ? shopSort : 0,
+        },
       });
       onSaved(saved.id);
       onClose();
@@ -156,20 +204,42 @@ export function ProductFormModal({
             </label>
             <label className="text-[12px] text-secondary-text">
               分類
-              <input
-                className="mt-1 h-10 min-h-10 w-full rounded-xl border border-border px-3 text-[14px] text-text"
-                value={form.category}
-                onChange={(event) =>
-                  setForm((prev) => ({ ...prev, category: event.target.value }))
-                }
-                list="product-workspace-categories"
-                placeholder="臉部保養"
-              />
-              <datalist id="product-workspace-categories">
-                {PRODUCT_CATEGORY_SUGGESTIONS.map((item) => (
-                  <option key={item} value={item} />
-                ))}
-              </datalist>
+              {managedCategories ? (
+                <select
+                  className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text bg-surface"
+                  value={form.category}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, category: event.target.value }))
+                  }
+                >
+                  <option value="">未分類</option>
+                  {form.category && !managedCategories.includes(form.category) ? (
+                    <option value={form.category}>{form.category}（目前）</option>
+                  ) : null}
+                  {managedCategories.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <>
+                  <input
+                    className="mt-1 h-10 min-h-10 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                    value={form.category}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, category: event.target.value }))
+                    }
+                    list="product-workspace-categories"
+                    placeholder="精油"
+                  />
+                  <datalist id="product-workspace-categories">
+                    {PRODUCT_CATEGORY_SUGGESTIONS.map((item) => (
+                      <option key={item} value={item} />
+                    ))}
+                  </datalist>
+                </>
+              )}
             </label>
           </div>
           <div className="grid gap-3 min-[480px]:grid-cols-2">
@@ -212,6 +282,55 @@ export function ProductFormModal({
             />
             啟用（停用後不可加入新結帳）
           </label>
+          <div className="rounded-2xl border border-border bg-primary-light/20 p-3">
+            <p className="text-[13px] font-semibold text-text">會員商城</p>
+            <label className="flex min-h-11 items-center gap-2 text-[13px] text-text">
+              <input
+                type="checkbox"
+                checked={form.isShopVisible}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, isShopVisible: event.target.checked }))
+                }
+              />
+              在會員商城上架（客人可加入購物車）
+            </label>
+            <label className="text-[12px] text-secondary-text">
+              商品圖片網址
+              <input
+                className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                value={form.imageUrl}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, imageUrl: event.target.value }))
+                }
+                placeholder="https://…"
+                inputMode="url"
+              />
+            </label>
+            <div className="mt-3 grid gap-3 min-[480px]:grid-cols-2">
+              <label className="text-[12px] text-secondary-text">
+                商城排序（數字小排前面）
+                <input
+                  className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                  value={form.shopSort}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, shopSort: event.target.value }))
+                  }
+                  inputMode="numeric"
+                />
+              </label>
+              <label className="text-[12px] text-secondary-text">
+                商城標籤（例：熱賣、新品）
+                <input
+                  className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                  value={form.shopBadge}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, shopBadge: event.target.value }))
+                  }
+                  maxLength={30}
+                />
+              </label>
+            </div>
+          </div>
         </div>
         {error ? (
           <p className="mt-3 text-[13px] text-danger" role="alert">

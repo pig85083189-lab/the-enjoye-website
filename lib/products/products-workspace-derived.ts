@@ -81,6 +81,10 @@ export interface ProductWorkspaceRow {
   priceMinor: number;
   isActive: boolean;
   tracksInventory?: boolean;
+  imageUrl: string;
+  isShopVisible: boolean;
+  shopSort: number;
+  shopBadge: string;
   initials: string;
   currentLocationId: string;
   currentLocationName: string;
@@ -201,6 +205,10 @@ export function buildProductWorkspaceRows(input: {
         priceMinor: product.priceMinor,
         isActive: product.isActive,
         tracksInventory: product.tracksInventory,
+        imageUrl: product.imageUrl ?? "",
+        isShopVisible: product.isShopVisible === true,
+        shopSort: product.shopSort ?? 0,
+        shopBadge: product.shopBadge ?? "",
         initials: productInitials(product.name),
         currentLocationId: input.locationId,
         currentLocationName: locationName,
