@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
+import { ShopStyleSettings } from "./ShopStyleSettings";
 import {
   SHOP_DELIVERY_METHOD_LABEL,
   SHOP_ORDER_STATUS_LABEL,
@@ -119,10 +120,11 @@ const STATUS_FILTERS: { value: string; label: string }[] = [
 ];
 
 export function ShopOrdersPageClient() {
-  const { organization, membership } = useOrganization();
+  const { organization, currentLocation, locations: orgLocations, membership } =
+    useOrganization();
   const organizationId = organization.id;
   const canManage = membership?.role === "OWNER" || membership?.role === "MANAGER";
-  const [tab, setTab] = useState<"orders" | "coupons" | "settings">("orders");
+  const [tab, setTab] = useState<"orders" | "coupons" | "settings" | "style">("orders");
   const [notEnabled, setNotEnabled] = useState("");
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -376,12 +378,13 @@ export function ShopOrdersPageClient() {
         會員購物車訂單・人工出貨・貨到付款／銀行轉帳（未串信用卡與物流）
       </p>
 
-      <div className="mt-4 grid grid-cols-3 gap-2" role="tablist" aria-label="商城管理分頁">
+      <div className="mt-4 grid grid-cols-2 gap-2 min-[480px]:grid-cols-4" role="tablist" aria-label="商城管理分頁">
         {(
           [
             ["orders", "訂單"],
             ["coupons", "優惠券"],
             ["settings", "配送設定"],
+            ["style", "商城樣式"],
           ] as const
         ).map(([value, label]) => (
           <button
@@ -1053,6 +1056,15 @@ export function ShopOrdersPageClient() {
             <p className="mt-3 text-[13px] text-secondary-text">配送設定請主管處理。</p>
           )}
         </section>
+      ) : null}
+
+      {tab === "style" && !loading ? (
+        <ShopStyleSettings
+          organizationId={organizationId}
+          locationId={currentLocation?.id ?? orgLocations[0]?.id ?? ""}
+          locationName={currentLocation?.name ?? orgLocations[0]?.name ?? ""}
+          canManage={canManage}
+        />
       ) : null}
     </div>
   );
