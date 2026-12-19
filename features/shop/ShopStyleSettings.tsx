@@ -12,9 +12,22 @@
  * every other key are preserved. Write permission is OWNER/MANAGER,
  * enforced server-side; this UI only surfaces it. No new SQL.
  *
+ * Includes the banner carousel (banners: [{id,imageUrl,linkUrl}]) and
+ * managed product categories (categories: [{id,name,icon,visible}]).
+ * Banner uploads reuse the Finance storage bucket
+ * `special-activity-media` via /api/staff/shop/banner-media. A category
+ * name is the value on products.category, so on save, renames/deletes
+ * are synced to products first via /api/staff/shop/categories (rename
+ * moves products to the new name, delete clears them to 未分類) —
+ * products never silently disappear. Existing product categories are
+ * merged into the managed list on load for the same reason. The
+ * assignment list below sets a shop-visible product's category only;
+ * price/stock/visibility are never touched here.
+ *
  * The member site reads the style from GET /api/public/shop-style.
- * The free-shipping threshold is not edited here — it stays in 配送設定
- * and the member site combines it with the banner subtitle.
+ * With no banner images it shows the text banner. The free-shipping
+ * threshold is not edited here — it stays in 配送設定 and the member
+ * site combines it with the banner subtitle.
  */
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -25,17 +38,22 @@ import {
 import type { SmartFinanceSettings } from "@/lib/finance/smart-metrics";
 import {
   DEFAULT_SHOP_STYLE,
-  SHOP_STYLE_CATEGORIES,
+  SHOP_BANNER_MAX_COUNT,
+  SHOP_CATEGORY_MAX_COUNT,
+  SHOP_CATEGORY_NAME_MAX_LENGTH,
   SHOP_STYLE_COLOR_PRESETS,
   SHOP_STYLE_EMOJI_OPTIONS,
   SHOP_STYLE_SUBTITLE_MAX_LENGTH,
   SHOP_STYLE_TITLE_MAX_LENGTH,
   effectiveShopStyle,
   hasShopStyle,
+  isValidShopBannerImageUrl,
+  isValidShopBannerLinkUrl,
   normalizeShopStyle,
   withShopStyle,
+  type ShopBanner,
+  type ShopCategory,
   type ShopStyle,
-  type ShopStyleCategory,
 } from "@/lib/shop/shop-style";
 
 const inputCls =
@@ -44,6 +62,15 @@ const btnCls =
   "inline-flex min-h-11 items-center justify-center rounded-full px-4 text-[13px] font-medium disabled:opacity-50";
 const primaryBtn = `${btnCls} bg-[#7a1f2b] text-white`;
 const outlineBtn = `${btnCls} border border-border bg-surface text-text`;
+const smallBtn =
+  "inline-flex min-h-11 items-center justify-center rounded-full border border-border bg-surface px-3 text-[12px] font-medium text-text disabled:opacity-50";
+
+interface ShopProductRow {
+  id: string;
+  name: string;
+  category: string;
+  imageUrl: string;
+}
 
 /** White text on dark colours, dark text on light ones (preview only). */
 function textOn(hex: string): string {
@@ -53,6 +80,14 @@ function textOn(hex: string): string {
   const b = parseInt(value.slice(4, 6), 16);
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return luminance > 0.62 ? "#5b2a32" : "#ffffff";
+}
+
+function moveItem<T>(items: T[], index: number, delta: -1 | 1): T[] {
+  const target = index + delta;
+  if (target < 0 || target >= items.length) return items;
+  const next = [...items];
+  [next[index], next[target]] = [next[target], next[index]];
+  return next;
 }
 
 function ColorSwatches({
@@ -116,6 +151,17 @@ export function ShopStyleSettings({
   const [current, setCurrent] = useState<SmartFinanceSettings | null>(null);
   const [configured, setConfigured] = useState(false);
   const [form, setForm] = useState<ShopStyle>(() => normalizeShopStyle(null));
+  const [originalCategories, setOriginalCategories] = useState<ShopCategory[]>([]);
+  const [products, setProducts] = useState<ShopProductRow[]>([]);
+  const [catalogError, setCatalogError] = useState("");
+  const [assignDraft, setAssignDraft] = useState<Record<string, string>>({});
+  const [assignBusy, setAssignBusy] = useState<string | null>(null);
+  const [assignMsg, setAssignMsg] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
+  const [uploading, setUploading] = useState(false);
+  const [uploadMsg, setUploadMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [previewBanner, setPreviewBanner] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -129,15 +175,48 @@ export function ShopStyleSettings({
     setLoading(true);
     setLoadError("");
     const payload = await fetchSmartSettings({ organizationId, locationId });
-    setLoading(false);
     if (payload.availability !== "ready" || !payload.settings) {
+      setLoading(false);
       setCurrent(null);
       setLoadError(payload.message || "商城樣式暫時讀取不到，未顯示假設定。");
       return;
     }
+    const style = effectiveShopStyle(payload.settings.settings);
+    // Merge categories existing products already use into the managed
+    // list so saving never drops a product's category.
+    let categories = style.categories;
+    let shopProducts: ShopProductRow[] = [];
+    let nextCatalogError = "";
+    try {
+      const response = await fetch(
+        `/api/staff/shop/categories?organizationId=${encodeURIComponent(organizationId)}&locationId=${encodeURIComponent(locationId)}`,
+        { cache: "no-store" },
+      );
+      const data = (await response.json().catch(() => null)) as {
+        categories?: ShopCategory[];
+        products?: ShopProductRow[];
+        error?: string;
+      } | null;
+      if (!response.ok || !data?.categories) {
+        nextCatalogError =
+          data?.error || "商品分類清單暫時讀取不到，分類管理與商品指派先不要儲存。";
+      } else {
+        categories = data.categories;
+        shopProducts = data.products ?? [];
+      }
+    } catch {
+      nextCatalogError = "商品分類清單暫時讀取不到，分類管理與商品指派先不要儲存。";
+    }
+    setLoading(false);
     setCurrent(payload.settings);
     setConfigured(hasShopStyle(payload.settings.settings));
-    setForm(effectiveShopStyle(payload.settings.settings));
+    setForm({ ...style, categories });
+    setOriginalCategories(categories);
+    setProducts(shopProducts);
+    setCatalogError(nextCatalogError);
+    setAssignDraft({});
+    setAssignMsg({});
+    setPreviewBanner(0);
   }, [canManage, organizationId, locationId]);
 
   useEffect(() => {
@@ -146,8 +225,59 @@ export function ShopStyleSettings({
 
   const disabled = busy || loading || !current;
 
-  async function save(style: ShopStyle | null, doneText: string) {
-    if (!current) return;
+  async function postCategoryAction(body: Record<string, unknown>): Promise<boolean> {
+    try {
+      const response = await fetch("/api/staff/shop/categories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ organizationId, ...body }),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Sync category renames/deletes to products.category before saving the
+   * style. Clears run first, then renames in an order where a rename
+   * target is never another pending rename's source (A→B, B→C runs B→C
+   * first), so products land in the right category. Every step is
+   * idempotent, so retrying a failed save is safe.
+   */
+  async function syncCategoryChanges(): Promise<boolean> {
+    const formById = new Map(form.categories.map((category) => [category.id, category]));
+    for (const original of originalCategories) {
+      if (!formById.has(original.id)) {
+        if (!(await postCategoryAction({ action: "clear", name: original.name }))) {
+          return false;
+        }
+      }
+    }
+    const renames = originalCategories
+      .filter((original) => {
+        const next = formById.get(original.id);
+        return next && next.name.trim() !== original.name;
+      })
+      .map((original) => ({
+        from: original.name,
+        to: formById.get(original.id)!.name.trim(),
+      }));
+    const pending = [...renames];
+    while (pending.length > 0) {
+      const index = pending.findIndex(
+        (rename) => !pending.some((other) => other !== rename && other.from === rename.to),
+      );
+      const [rename] = pending.splice(index === -1 ? 0 : index, 1);
+      if (!(await postCategoryAction({ action: "rename", ...rename }))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function save(style: ShopStyle | null, doneText: string): Promise<boolean> {
+    if (!current) return false;
     setBusy(true);
     setMsg(null);
     const result = await postSmartSettingsAction({
@@ -173,13 +303,14 @@ export function ShopStyleSettings({
       setMsg({ ok: false, text: result.message });
       // rowVersion may have moved; re-read so the next save uses fresh data.
       void load();
-      return;
+      return false;
     }
     setMsg({ ok: true, text: doneText });
     await load();
+    return true;
   }
 
-  function saveForm() {
+  async function saveForm() {
     const titles: Array<[string, string]> = [
       ["橫幅標題", form.bannerTitle],
       ["活動塊 1 標題", form.promo1Title],
@@ -208,24 +339,167 @@ export function ShopStyleSettings({
         return;
       }
     }
-    void save(
+    for (const [index, banner] of form.banners.entries()) {
+      if (!isValidShopBannerImageUrl(banner.imageUrl)) {
+        setMsg({
+          ok: false,
+          text: `第 ${index + 1} 張橫幅圖還沒上傳或圖片網址不正確，未儲存。`,
+        });
+        return;
+      }
+      if (!isValidShopBannerLinkUrl(banner.linkUrl)) {
+        setMsg({
+          ok: false,
+          text: `第 ${index + 1} 張橫幅的連結不正確，請填站內路徑（/ 開頭）或完整網址（https:// 開頭），未儲存。`,
+        });
+        return;
+      }
+    }
+    if (form.categories.length === 0) {
+      setMsg({ ok: false, text: "至少保留一個商品分類，未儲存。" });
+      return;
+    }
+    const names = new Set<string>();
+    for (const category of form.categories) {
+      const name = category.name.trim();
+      if (!name || name.length > SHOP_CATEGORY_NAME_MAX_LENGTH) {
+        setMsg({
+          ok: false,
+          text: `分類名稱請填 1–${SHOP_CATEGORY_NAME_MAX_LENGTH} 個字，未儲存。`,
+        });
+        return;
+      }
+      if (names.has(name)) {
+        setMsg({ ok: false, text: `分類名稱「${name}」重複，未儲存。` });
+        return;
+      }
+      names.add(name);
+    }
+    if (catalogError) {
+      setMsg({ ok: false, text: `${catalogError}未儲存。` });
+      return;
+    }
+    setBusy(true);
+    setMsg(null);
+    const synced = await syncCategoryChanges();
+    setBusy(false);
+    if (!synced) {
+      setMsg({
+        ok: false,
+        text: "商品分類同步未完成，商城樣式未儲存；請稍後再按一次儲存（已同步的部分不會重複出錯）。",
+      });
+      return;
+    }
+    await save(
       normalizeShopStyle(form),
       "商城樣式已儲存，重新整理後仍會保留；會員站約 1 分鐘內更新",
     );
   }
 
   function resetToDefault() {
-    if (!window.confirm("確定回復預設商城樣式？目前自訂的標題、顏色與圖示會清除。")) {
+    if (
+      !window.confirm(
+        "確定回復預設商城樣式？自訂的橫幅圖、標題、顏色與分類設定會清除；商品本身的分類不會改，重新整理後商品用到的分類會再列回分類管理，避免遺失。",
+      )
+    ) {
       return;
     }
     void save(null, "已回復預設商城樣式；會員站約 1 分鐘內更新");
   }
 
+  async function uploadBanners(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    const room = SHOP_BANNER_MAX_COUNT - form.banners.length;
+    if (room <= 0) {
+      setUploadMsg({ ok: false, text: `橫幅圖最多 ${SHOP_BANNER_MAX_COUNT} 張，請先刪除不要的。` });
+      return;
+    }
+    const selected = Array.from(files).slice(0, room);
+    setUploading(true);
+    setUploadMsg(null);
+    const added: ShopBanner[] = [];
+    let failed = 0;
+    for (const file of selected) {
+      try {
+        const body = new FormData();
+        body.set("organizationId", organizationId);
+        body.set("file", file);
+        const response = await fetch("/api/staff/shop/banner-media", {
+          method: "POST",
+          body,
+        });
+        const data = (await response.json().catch(() => null)) as {
+          imageUrl?: string;
+          error?: string;
+        } | null;
+        if (!response.ok || !data?.imageUrl) {
+          failed += 1;
+          setUploadMsg({
+            ok: false,
+            text: data?.error || "橫幅圖上傳失敗，請稍後再試。",
+          });
+          continue;
+        }
+        added.push({ id: crypto.randomUUID(), imageUrl: data.imageUrl, linkUrl: "" });
+      } catch {
+        failed += 1;
+        setUploadMsg({ ok: false, text: "橫幅圖上傳失敗，請稍後再試。" });
+      }
+    }
+    setUploading(false);
+    if (added.length > 0) {
+      setForm((prev) => ({
+        ...prev,
+        banners: [...prev.banners, ...added].slice(0, SHOP_BANNER_MAX_COUNT),
+      }));
+      if (failed === 0) {
+        setUploadMsg({
+          ok: true,
+          text: `已上傳 ${added.length} 張，排好順序、填好連結後按下方「儲存商城樣式」。`,
+        });
+      }
+    }
+  }
+
+  async function assignProductCategory(product: ShopProductRow) {
+    const category = assignDraft[product.id] ?? product.category;
+    setAssignBusy(product.id);
+    const ok = await postCategoryAction({
+      action: "assign",
+      productId: product.id,
+      category,
+    });
+    setAssignBusy(null);
+    if (!ok) {
+      setAssignMsg((prev) => ({
+        ...prev,
+        [product.id]: { ok: false, text: "儲存失敗，請稍後再試" },
+      }));
+      return;
+    }
+    setProducts((prev) =>
+      prev.map((row) => (row.id === product.id ? { ...row, category } : row)),
+    );
+    setAssignMsg((prev) => ({
+      ...prev,
+      [product.id]: { ok: true, text: "已儲存" },
+    }));
+  }
+
   const set = (patch: Partial<ShopStyle>) => setForm((prev) => ({ ...prev, ...patch }));
-  const setIcon = (category: ShopStyleCategory, icon: string) =>
+  const setBanner = (index: number, patch: Partial<ShopBanner>) =>
     setForm((prev) => ({
       ...prev,
-      categoryIcons: { ...prev.categoryIcons, [category]: icon },
+      banners: prev.banners.map((banner, i) =>
+        i === index ? { ...banner, ...patch } : banner,
+      ),
+    }));
+  const setCategory = (index: number, patch: Partial<ShopCategory>) =>
+    setForm((prev) => ({
+      ...prev,
+      categories: prev.categories.map((category, i) =>
+        i === index ? { ...category, ...patch } : category,
+      ),
     }));
 
   if (!canManage) {
@@ -233,17 +507,23 @@ export function ShopStyleSettings({
       <section className="mt-4 rounded-2xl border border-border bg-surface p-4">
         <h2 className="text-[15px] font-semibold text-text">商城樣式設定</h2>
         <p className="mt-2 text-[13px] text-secondary-text">
-          商城樣式（橫幅、活動塊、分類圖示）請店主／店長處理。
+          商城樣式（橫幅圖、活動塊、商品分類）請店主／店長處理。
         </p>
       </section>
     );
   }
 
+  const previewBanners = form.banners.filter((banner) =>
+    isValidShopBannerImageUrl(banner.imageUrl),
+  );
+  const previewIndex = Math.min(previewBanner, Math.max(previewBanners.length - 1, 0));
+  const visibleCategories = form.categories.filter((category) => category.visible);
+
   return (
     <section className="mt-4 rounded-2xl border border-border bg-surface p-4">
       <h2 className="text-[15px] font-semibold text-text">商城樣式設定</h2>
       <p className="mt-1 text-[12px] leading-relaxed text-secondary-text">
-        會員站商城首頁的橫幅、兩個活動塊與分類圖示，每家店各自設定
+        會員站商城首頁的橫幅輪播圖、兩個活動塊與商品分類，每家店各自設定
         {locationName ? `（目前分店：${locationName}）` : ""}。
         {configured ? "目前是自訂樣式。" : "目前未設定，顯示預設樣式。"}
         免運門檻不在這裡改，請到「配送設定」；會員站會把免運門檻跟橫幅副標一起顯示，副標不要寫金額。
@@ -268,28 +548,74 @@ export function ShopStyleSettings({
         <>
           {/* Live preview, mirroring the member shop home blocks. */}
           <div className="mt-4" aria-label="商城樣式預覽">
-            <div
-              className="rounded-2xl px-4 py-4"
-              style={{ background: form.bannerColor, color: textOn(form.bannerColor) }}
-            >
-              <strong className="block text-[20px]">{form.bannerTitle || "（橫幅標題）"}</strong>
-              <span className="mt-1 block text-[13px] opacity-90">
-                {form.bannerSubtitle || "（橫幅副標）"}
-              </span>
-            </div>
-            <div className="mt-2 grid grid-cols-5 gap-1.5 text-center">
-              {SHOP_STYLE_CATEGORIES.map((category) => (
-                <div
-                  key={category}
-                  className="rounded-xl border border-border px-1 py-2 text-[12px] font-medium text-text"
-                >
-                  <span aria-hidden className="block text-[20px]">
-                    {form.categoryIcons[category]}
+            {previewBanners.length > 0 ? (
+              <div>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={previewBanners[previewIndex].imageUrl}
+                  alt="橫幅輪播圖預覽"
+                  className="aspect-[16/9] w-full rounded-2xl object-cover"
+                />
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {previewBanners.map((banner, index) => (
+                    <button
+                      key={banner.id}
+                      type="button"
+                      aria-label={`預覽第 ${index + 1} 張橫幅圖`}
+                      aria-pressed={index === previewIndex}
+                      onClick={() => setPreviewBanner(index)}
+                      className="min-h-11 rounded-full border px-3 text-[12px] text-text"
+                      style={{
+                        borderColor: index === previewIndex ? "#7a1f2b" : undefined,
+                        borderWidth: index === previewIndex ? 2 : 1,
+                      }}
+                    >
+                      {index + 1}
+                    </button>
+                  ))}
+                  <span className="text-[12px] text-secondary-text">
+                    會員站會依順序輪播這 {previewBanners.length} 張
+                    {previewBanners[previewIndex].linkUrl
+                      ? `；這張點了會去 ${previewBanners[previewIndex].linkUrl}`
+                      : "；這張沒有連結"}
                   </span>
-                  {category}
                 </div>
-              ))}
-            </div>
+              </div>
+            ) : (
+              <div>
+                <div
+                  className="rounded-2xl px-4 py-4"
+                  style={{ background: form.bannerColor, color: textOn(form.bannerColor) }}
+                >
+                  <strong className="block text-[20px]">{form.bannerTitle || "（橫幅標題）"}</strong>
+                  <span className="mt-1 block text-[13px] opacity-90">
+                    {form.bannerSubtitle || "（橫幅副標）"}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[12px] text-secondary-text">
+                  目前沒有橫幅圖，會員站顯示上面的文字橫幅；上傳橫幅圖後改顯示輪播圖。
+                </p>
+              </div>
+            )}
+            {visibleCategories.length > 0 ? (
+              <div className="mt-2 flex flex-wrap gap-1.5 text-center">
+                {visibleCategories.map((category) => (
+                  <div
+                    key={category.id}
+                    className="min-w-16 flex-1 rounded-xl border border-border px-1 py-2 text-[12px] font-medium text-text"
+                  >
+                    <span aria-hidden className="block text-[20px]">
+                      {category.icon}
+                    </span>
+                    {category.name || "（分類）"}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-2 text-[12px] text-secondary-text">
+                目前沒有顯示中的分類，會員站不會顯示分類列。
+              </p>
+            )}
             <div className="mt-2 grid grid-cols-2 gap-2">
               <div
                 className="rounded-2xl px-4 py-3"
@@ -314,7 +640,137 @@ export function ShopStyleSettings({
 
           <div className="mt-4 grid gap-4">
             <fieldset className="grid gap-3">
-              <legend className="text-[14px] font-semibold text-text">橫幅</legend>
+              <legend className="text-[14px] font-semibold text-text">橫幅輪播圖</legend>
+              <p className="text-[12px] leading-relaxed text-secondary-text">
+                建議尺寸 1200×675（16:9），png／jpg／webp／gif，3 MB
+                以內，最多 {SHOP_BANNER_MAX_COUNT} 張，依下方順序輪播。
+                每張可填連結（選填）：站內路徑如 /member/shop 或完整網址。
+                沒有圖時會員站顯示文字橫幅。
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className={`${outlineBtn} cursor-pointer`}>
+                  {uploading ? "上傳中…" : "上傳橫幅圖（可多選）"}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    multiple
+                    className="hidden"
+                    disabled={disabled || uploading}
+                    onChange={(event) => {
+                      void uploadBanners(event.target.files);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className={outlineBtn}
+                  disabled={disabled || form.banners.length >= SHOP_BANNER_MAX_COUNT}
+                  onClick={() =>
+                    set({
+                      banners: [
+                        ...form.banners,
+                        { id: crypto.randomUUID(), imageUrl: "", linkUrl: "" },
+                      ],
+                    })
+                  }
+                >
+                  用圖片網址新增
+                </button>
+                {uploadMsg ? (
+                  <span
+                    className={`text-[13px] ${uploadMsg.ok ? "text-[#5C7F66]" : "text-danger"}`}
+                    role={uploadMsg.ok ? undefined : "alert"}
+                  >
+                    {uploadMsg.text}
+                  </span>
+                ) : null}
+              </div>
+              {form.banners.map((banner, index) => (
+                <div
+                  key={banner.id}
+                  className="grid gap-2 rounded-2xl border border-border p-3"
+                >
+                  <div className="flex items-center gap-3">
+                    {isValidShopBannerImageUrl(banner.imageUrl) ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={banner.imageUrl}
+                        alt={`第 ${index + 1} 張橫幅圖`}
+                        className="aspect-[16/9] w-28 shrink-0 rounded-xl object-cover"
+                      />
+                    ) : (
+                      <span className="flex aspect-[16/9] w-28 shrink-0 items-center justify-center rounded-xl border border-dashed border-border text-[12px] text-secondary-text">
+                        尚無圖片
+                      </span>
+                    )}
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        className={smallBtn}
+                        disabled={disabled || index === 0}
+                        aria-label={`第 ${index + 1} 張橫幅圖上移`}
+                        onClick={() => set({ banners: moveItem(form.banners, index, -1) })}
+                      >
+                        上移
+                      </button>
+                      <button
+                        type="button"
+                        className={smallBtn}
+                        disabled={disabled || index === form.banners.length - 1}
+                        aria-label={`第 ${index + 1} 張橫幅圖下移`}
+                        onClick={() => set({ banners: moveItem(form.banners, index, 1) })}
+                      >
+                        下移
+                      </button>
+                      <button
+                        type="button"
+                        className={smallBtn}
+                        disabled={disabled}
+                        aria-label={`刪除第 ${index + 1} 張橫幅圖`}
+                        onClick={() =>
+                          set({
+                            banners: form.banners.filter((_, i) => i !== index),
+                          })
+                        }
+                      >
+                        刪除
+                      </button>
+                    </div>
+                  </div>
+                  <label className="text-[12px] text-secondary-text">
+                    第 {index + 1} 張圖片網址（上傳後自動填入）
+                    <input
+                      className={inputCls}
+                      value={banner.imageUrl}
+                      disabled={disabled}
+                      placeholder="https://…"
+                      inputMode="url"
+                      onChange={(event) =>
+                        setBanner(index, { imageUrl: event.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="text-[12px] text-secondary-text">
+                    點圖連結（選填，站內路徑或完整網址）
+                    <input
+                      className={inputCls}
+                      value={banner.linkUrl}
+                      disabled={disabled}
+                      placeholder="例：/member/shop 或 https://…"
+                      onChange={(event) =>
+                        setBanner(index, { linkUrl: event.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+              ))}
+            </fieldset>
+
+            <fieldset className="grid gap-3">
+              <legend className="text-[14px] font-semibold text-text">
+                文字橫幅（沒有橫幅圖時顯示）
+              </legend>
               <label className="text-[12px] text-secondary-text">
                 橫幅標題
                 <input
@@ -410,26 +866,215 @@ export function ShopStyleSettings({
             </fieldset>
 
             <fieldset className="grid gap-3">
-              <legend className="text-[14px] font-semibold text-text">分類圖示</legend>
-              <div className="grid grid-cols-2 gap-3 min-[480px]:grid-cols-3">
-                {SHOP_STYLE_CATEGORIES.map((category) => (
-                  <label key={category} className="text-[12px] text-secondary-text">
-                    {category}圖示
-                    <select
-                      className={inputCls}
-                      value={form.categoryIcons[category]}
-                      disabled={disabled}
-                      onChange={(e) => setIcon(category, e.target.value)}
+              <legend className="text-[14px] font-semibold text-text">商品分類管理</legend>
+              <p className="text-[12px] leading-relaxed text-secondary-text">
+                分類依下方順序顯示在會員站商城；關掉「顯示」只是不在分類列出現，商品還在。
+                改名按儲存後，使用該分類的商品會一起改成新名稱，不會消失。
+                刪除分類按儲存後，使用該分類的商品會改為未分類（商品不刪除）。
+                現有商品用到的分類會自動列在這裡，避免遺失。
+              </p>
+              {catalogError ? (
+                <p className="text-[13px] text-danger" role="alert">
+                  {catalogError}
+                </p>
+              ) : null}
+              {form.categories.map((category, index) => (
+                <div
+                  key={category.id}
+                  className="grid gap-2 rounded-2xl border border-border p-3"
+                >
+                  <div className="flex items-end gap-2">
+                    <label className="w-24 shrink-0 text-[12px] text-secondary-text">
+                      圖示
+                      <select
+                        className={inputCls}
+                        value={category.icon}
+                        disabled={disabled}
+                        aria-label={`分類「${category.name}」圖示`}
+                        onChange={(event) =>
+                          setCategory(index, { icon: event.target.value })
+                        }
+                      >
+                        {SHOP_STYLE_EMOJI_OPTIONS.map((emoji) => (
+                          <option key={emoji} value={emoji}>
+                            {emoji}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="min-w-0 flex-1 text-[12px] text-secondary-text">
+                      分類名稱
+                      <input
+                        className={inputCls}
+                        value={category.name}
+                        maxLength={SHOP_CATEGORY_NAME_MAX_LENGTH}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          setCategory(index, { name: event.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="flex min-h-11 shrink-0 items-center gap-1.5 text-[13px] text-text">
+                      <input
+                        type="checkbox"
+                        checked={category.visible}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          setCategory(index, { visible: event.target.checked })
+                        }
+                      />
+                      顯示
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      className={smallBtn}
+                      disabled={disabled || index === 0}
+                      aria-label={`分類「${category.name}」上移`}
+                      onClick={() =>
+                        set({ categories: moveItem(form.categories, index, -1) })
+                      }
                     >
-                      {SHOP_STYLE_EMOJI_OPTIONS.map((emoji) => (
-                        <option key={emoji} value={emoji}>
-                          {emoji}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
+                      上移
+                    </button>
+                    <button
+                      type="button"
+                      className={smallBtn}
+                      disabled={disabled || index === form.categories.length - 1}
+                      aria-label={`分類「${category.name}」下移`}
+                      onClick={() =>
+                        set({ categories: moveItem(form.categories, index, 1) })
+                      }
+                    >
+                      下移
+                    </button>
+                    <button
+                      type="button"
+                      className={smallBtn}
+                      disabled={disabled || form.categories.length <= 1}
+                      aria-label={`刪除分類「${category.name}」`}
+                      onClick={() => {
+                        if (
+                          !window.confirm(
+                            `確定刪除分類「${category.name}」？按下方儲存後，使用這個分類的商品會改為未分類，商品本身不會刪除。`,
+                          )
+                        ) {
+                          return;
+                        }
+                        set({
+                          categories: form.categories.filter((_, i) => i !== index),
+                        });
+                      }}
+                    >
+                      刪除
+                    </button>
+                  </div>
+                </div>
+              ))}
+              <div>
+                <button
+                  type="button"
+                  className={outlineBtn}
+                  disabled={disabled || form.categories.length >= SHOP_CATEGORY_MAX_COUNT}
+                  onClick={() => {
+                    const names = new Set(form.categories.map((c) => c.name.trim()));
+                    let name = "新分類";
+                    let suffix = 2;
+                    while (names.has(name)) name = `新分類${suffix++}`;
+                    set({
+                      categories: [
+                        ...form.categories,
+                        {
+                          id: crypto.randomUUID(),
+                          name,
+                          icon: "✨",
+                          visible: true,
+                        },
+                      ],
+                    });
+                  }}
+                >
+                  新增分類
+                </button>
               </div>
+            </fieldset>
+
+            <fieldset className="grid gap-3">
+              <legend className="text-[14px] font-semibold text-text">
+                商品分類指派（商城上架商品）
+              </legend>
+              <p className="text-[12px] leading-relaxed text-secondary-text">
+                逐一選分類後按該列「儲存」；只改分類，不動價格、庫存與上架狀態。
+                商品管理裡編輯商品時也能選分類。新增／改名分類請先按下方儲存商城樣式，再回來指派。
+              </p>
+              {products.length === 0 ? (
+                <p className="text-[13px] text-secondary-text">
+                  目前沒有商城上架商品；在商品管理把商品設為商城上架後，會出現在這裡。
+                </p>
+              ) : (
+                products.map((product) => {
+                  const value = assignDraft[product.id] ?? product.category;
+                  const optionNames = form.categories.map((category) =>
+                    category.name.trim(),
+                  );
+                  const extra =
+                    product.category && !optionNames.includes(product.category)
+                      ? product.category
+                      : null;
+                  return (
+                    <div
+                      key={product.id}
+                      className="flex flex-wrap items-end gap-2 rounded-2xl border border-border p-3"
+                    >
+                      <span className="min-w-32 flex-1 text-[13px] font-medium text-text">
+                        {product.name}
+                      </span>
+                      <label className="w-40 text-[12px] text-secondary-text">
+                        分類
+                        <select
+                          className={inputCls}
+                          value={value}
+                          disabled={disabled || assignBusy === product.id}
+                          aria-label={`商品「${product.name}」分類`}
+                          onChange={(event) =>
+                            setAssignDraft((prev) => ({
+                              ...prev,
+                              [product.id]: event.target.value,
+                            }))
+                          }
+                        >
+                          <option value="">未分類</option>
+                          {extra ? <option value={extra}>{extra}（目前）</option> : null}
+                          {optionNames
+                            .filter(Boolean)
+                            .map((name) => (
+                              <option key={name} value={name}>
+                                {name}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        className={smallBtn}
+                        disabled={disabled || assignBusy === product.id}
+                        onClick={() => void assignProductCategory(product)}
+                      >
+                        {assignBusy === product.id ? "儲存中…" : "儲存"}
+                      </button>
+                      {assignMsg[product.id] ? (
+                        <span
+                          className={`text-[13px] ${assignMsg[product.id].ok ? "text-[#5C7F66]" : "text-danger"}`}
+                          role={assignMsg[product.id].ok ? undefined : "alert"}
+                        >
+                          {assignMsg[product.id].text}
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
             </fieldset>
           </div>
 
@@ -437,8 +1082,8 @@ export function ShopStyleSettings({
             <button
               type="button"
               className={primaryBtn}
-              disabled={disabled}
-              onClick={saveForm}
+              disabled={disabled || uploading}
+              onClick={() => void saveForm()}
             >
               {busy ? "儲存中…" : "儲存商城樣式"}
             </button>

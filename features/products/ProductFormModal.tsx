@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { parseMoneyInput } from "@/lib/commerce/money";
@@ -59,6 +59,8 @@ interface ProductFormModalProps {
   open: boolean;
   mode: "create" | "edit";
   organizationId: string;
+  /** Current store, for reading its managed shop categories. */
+  locationId?: string;
   editing: ProductWorkspaceRow | null;
   onClose: () => void;
   onSaved: (productId: string) => void;
@@ -68,6 +70,7 @@ export function ProductFormModal({
   open,
   mode,
   organizationId,
+  locationId = "",
   editing,
   onClose,
   onSaved,
@@ -77,6 +80,35 @@ export function ProductFormModal({
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Managed shop categories (商城樣式 → 商品分類管理) for this store.
+  // Null = not loaded / unavailable: fall back to the free-text field so
+  // product editing never breaks because of the category list.
+  const [managedCategories, setManagedCategories] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    if (!open || !organizationId) return;
+    let current = true;
+    fetch(
+      `/api/staff/shop/categories?organizationId=${encodeURIComponent(organizationId)}&locationId=${encodeURIComponent(locationId)}`,
+      { cache: "no-store" },
+    )
+      .then(async (response) => {
+        const data = (await response.json().catch(() => null)) as {
+          categories?: Array<{ name?: string }>;
+        } | null;
+        if (!current) return;
+        const names = (data?.categories ?? [])
+          .map((category) => category.name?.trim() ?? "")
+          .filter(Boolean);
+        setManagedCategories(response.ok && names.length > 0 ? names : null);
+      })
+      .catch(() => {
+        if (current) setManagedCategories(null);
+      });
+    return () => {
+      current = false;
+    };
+  }, [open, organizationId, locationId]);
 
   const [createId] = useState(() => open && mode === "create" ? crypto.randomUUID() : "");
 
@@ -172,20 +204,42 @@ export function ProductFormModal({
             </label>
             <label className="text-[12px] text-secondary-text">
               分類
-              <input
-                className="mt-1 h-10 min-h-10 w-full rounded-xl border border-border px-3 text-[14px] text-text"
-                value={form.category}
-                onChange={(event) =>
-                  setForm((prev) => ({ ...prev, category: event.target.value }))
-                }
-                list="product-workspace-categories"
-                placeholder="臉部保養"
-              />
-              <datalist id="product-workspace-categories">
-                {PRODUCT_CATEGORY_SUGGESTIONS.map((item) => (
-                  <option key={item} value={item} />
-                ))}
-              </datalist>
+              {managedCategories ? (
+                <select
+                  className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text bg-surface"
+                  value={form.category}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, category: event.target.value }))
+                  }
+                >
+                  <option value="">未分類</option>
+                  {form.category && !managedCategories.includes(form.category) ? (
+                    <option value={form.category}>{form.category}（目前）</option>
+                  ) : null}
+                  {managedCategories.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <>
+                  <input
+                    className="mt-1 h-10 min-h-10 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                    value={form.category}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, category: event.target.value }))
+                    }
+                    list="product-workspace-categories"
+                    placeholder="精油"
+                  />
+                  <datalist id="product-workspace-categories">
+                    {PRODUCT_CATEGORY_SUGGESTIONS.map((item) => (
+                      <option key={item} value={item} />
+                    ))}
+                  </datalist>
+                </>
+              )}
             </label>
           </div>
           <div className="grid gap-3 min-[480px]:grid-cols-2">
