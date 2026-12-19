@@ -38,6 +38,7 @@ const gameLabels: Record<string, string> = {
   buy_bag_draw: "買福袋抽獎",
   wheel: "幸運轉盤",
   scratch: "刮刮樂",
+  fortune_board: "好運環遊（大富翁）",
   direct: "直接發送",
 };
 

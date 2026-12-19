@@ -10,10 +10,38 @@ import {
 
 describe("activity appearance", () => {
   it("defaults differ by game type and validate", () => {
-    for (const gameType of ["buy_bag_draw", "wheel", "scratch", "direct"] as const) {
+    for (const gameType of ["buy_bag_draw", "wheel", "scratch", "fortune_board", "direct"] as const) {
       expect(validateAppearance(defaultAppearance(gameType))).toBeNull();
     }
     expect(defaultAppearance("wheel").buttonText).toBe("開始轉盤");
+    const board = defaultAppearance("fortune_board");
+    expect(board.buttonText).toBe("擲骰子");
+    expect(board.primaryColor).toBe("#1e4a3a");
+    expect(board.howToText).toContain("擲兩顆骰子");
+    expect(board.winTitle).toContain("好運到站");
+  });
+
+  it("fortune_board appearance save/load round-trips", () => {
+    const saved = {
+      ...defaultAppearance("fortune_board"),
+      introText: "自訂介紹",
+      buttonText: "擲骰子",
+    };
+    const loaded = normalizeAppearance(
+      JSON.parse(JSON.stringify(saved)) as unknown,
+      "fortune_board",
+    );
+    expect(loaded).toEqual(saved);
+    expect(validateAppearance(loaded)).toBeNull();
+    // 沒存過 appearance 的好運環遊活動：預設按鈕擲骰子、森林綠。
+    expect(normalizeAppearance(null, "fortune_board").buttonText).toBe("擲骰子");
+    // 部分更新沒帶按鈕文字時保留擲骰子，不洗回福袋預設。
+    const merged = normalizeAppearance(
+      mergeAppearance(saved, { introText: "改介紹" }, "fortune_board"),
+      "fortune_board",
+    );
+    expect(merged.buttonText).toBe("擲骰子");
+    expect(merged.introText).toBe("改介紹");
   });
 
   it("examples validate and carry no cover image", () => {
@@ -31,7 +59,7 @@ describe("activity appearance", () => {
     );
     expect(normalized.primaryColor).toBe(defaultAppearance("scratch").primaryColor);
     expect(normalized.gameStyle.wheelColors.length).toBeGreaterThanOrEqual(2);
-    expect(normalized.buttonText).toBe("刮開刮刮樂");
+    expect(normalized.buttonText).toBe("開始刮刮");
     expect(normalizeAppearance(null)).toEqual(defaultAppearance("buy_bag_draw"));
   });
 

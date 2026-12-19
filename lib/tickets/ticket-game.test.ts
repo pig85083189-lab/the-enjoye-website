@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   pickTicketPrize,
   prizeProbability,
+  switchableGameTypes,
+  ticketGameActionLabels,
+  ticketGameLabels,
+  ticketGameParticipationDefaults,
   validateTicketGame,
   type TicketGameActivity,
 } from "./ticket-game";
@@ -34,6 +38,23 @@ describe("validateTicketGame", () => {
     for (const gameType of ["wheel", "scratch", "direct"] as const) {
       expect(validateTicketGame({ ...activity, gameType })).toBeNull();
     }
+  });
+
+  it("accepts fortune_board (好運環遊大富翁) incl. stored-value activities", () => {
+    expect(validateTicketGame({ ...activity, gameType: "fortune_board" })).toBeNull();
+    expect(
+      validateTicketGame({
+        ...activity,
+        gameType: "fortune_board",
+        topUpAmount: null,
+        designatedProductId: "123e4567-e89b-12d3-a456-426614174000",
+      }),
+    ).toBeNull();
+    expect(ticketGameLabels.fortune_board).toBe("好運環遊（大富翁）");
+    expect(ticketGameActionLabels.fortune_board).toBe("擲骰子");
+    expect(ticketGameParticipationDefaults.fortune_board).toContain("擲骰子");
+    expect(switchableGameTypes).toContain("fortune_board");
+    expect(switchableGameTypes).not.toContain("direct");
   });
 
   it("accepts designated product, rejects it with top-up", () => {

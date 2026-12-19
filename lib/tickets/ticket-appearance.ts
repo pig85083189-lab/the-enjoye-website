@@ -36,7 +36,7 @@
  * }
  */
 
-export type AppearanceGameType = "buy_bag_draw" | "wheel" | "scratch" | "direct";
+export type AppearanceGameType = "buy_bag_draw" | "wheel" | "scratch" | "fortune_board" | "direct";
 export type PrizeDisplay = "tag" | "card";
 
 export type ActivityAppearance = {
@@ -75,12 +75,14 @@ export function defaultAppearance(gameType: AppearanceGameType): ActivityAppeara
     buy_bag_draw: "開啟福袋",
     wheel: "開始轉盤",
     scratch: "開始刮刮",
+    fortune_board: "擲骰子",
     direct: "領取票券",
   };
   const coverEmoji: Record<AppearanceGameType, string> = {
     buy_bag_draw: "🧧",
     wheel: "🎡",
     scratch: "🎟️",
+    fortune_board: "🎲",
     direct: "🎁",
   };
   return {
@@ -94,12 +96,19 @@ export function defaultAppearance(gameType: AppearanceGameType): ActivityAppeara
     wheelBackgroundUrl: "",
     wheelBackgroundPath: "",
     coverEmoji: coverEmoji[gameType],
-    primaryColor: "#be123c",
-    introText: "",
-    howToText: "",
+    // 好運環遊（大富翁）預設療癒森林深綠；其他遊戲維持原本喜氣紅。
+    primaryColor: gameType === "fortune_board" ? "#1e4a3a" : "#be123c",
+    introText:
+      gameType === "fortune_board"
+        ? "擲骰子走療癒森林好運環遊，停在哪一格，就抽中那一格的好禮。"
+        : "",
+    howToText:
+      gameType === "fortune_board"
+        ? "付款後擲兩顆骰子，棋子往前走，停在哪一格就抽中那格的票券。停在機會／命運格會翻牌揭曉獎品。"
+        : "",
     prizeDisplay: "tag",
     buttonText: buttonText[gameType],
-    winTitle: "恭喜抽中！",
+    winTitle: gameType === "fortune_board" ? "好運到站，恭喜抽中！" : "恭喜抽中！",
     winText: "票券已放進你的票券包，結帳時可以使用。",
     gameStyle: {
       bagEmoji: "🧧",
@@ -171,7 +180,7 @@ function text(value: unknown, fallback: string): string {
 /** 各遊戲歷來用過的預設按鈕文字；切換遊戲後舊預設換新遊戲的，自訂文字保留。 */
 const knownDefaultButtons = new Set([
   "開啟我的福袋", "開啟福袋", "馬上抽獎",
-  "開始轉盤", "刮開刮刮樂", "開始刮刮", "領取票券",
+  "開始轉盤", "刮開刮刮樂", "開始刮刮", "擲骰子", "領取票券",
 ]);
 
 export function isKnownDefaultButton(value: string): boolean {
