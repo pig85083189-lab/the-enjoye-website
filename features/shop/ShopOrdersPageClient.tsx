@@ -668,9 +668,19 @@ export function ShopOrdersPageClient() {
                         <p className="mt-3 text-[13px] leading-relaxed text-text">
                           收件：{order.recipient_name}・{order.recipient_phone}
                           <br />
-                          {order.delivery_method === "home"
-                            ? `地址：${order.postal_code ?? ""} ${order.address ?? ""}`
-                            : `取貨門市：${order.store_name ?? ""}`}
+                          {order.delivery_method === "home" ? (
+                            `地址：${order.postal_code ?? ""} ${order.address ?? ""}`
+                          ) : (
+                            <>
+                              取貨門市：{order.store_name ?? ""}
+                              {order.address && order.address.trim() ? (
+                                <>
+                                  <br />
+                                  門市地址：{order.address.trim()}
+                                </>
+                              ) : null}
+                            </>
+                          )}
                           {order.note ? (
                             <>
                               <br />
