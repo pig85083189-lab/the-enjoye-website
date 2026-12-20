@@ -34,6 +34,7 @@ import {
 } from "@/lib/products/products-workspace-derived";
 import { listProducts } from "@/lib/products/store";
 import { shopListingWarnings } from "@/lib/shop/shop-listing";
+import { shopVariantSummaryLabel } from "@/lib/products/shop-variants";
 import type { Product } from "@/lib/products/domain";
 import type { InventoryMovement } from "@/lib/inventory/domain";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
@@ -546,11 +547,16 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
         // overwrite only the ticked fields.
         const base = productFormFromRow(row);
         const shopSort = Number.parseInt(base.shopSort, 10);
+        // 商品介紹 (description) rides along unchanged from the row;
+        // 商品規格 is omitted on purpose — bulk apply never overwrites
+        // variants, and the server keeps each product's own when absent.
+        const { shopVariants: _preservedVariants, ...baseWithoutVariants } = base;
+        void _preservedVariants;
         await writeFormalProduct(organizationId, {
           action: "edit",
           productId: row.productId,
           product: {
-            ...base,
+            ...baseWithoutVariants,
             ...(apply.category ? { category: values.category } : {}),
             ...(apply.shopVisible ? { isShopVisible: values.shopVisible } : {}),
             ...(apply.shopBadge ? { shopBadge: values.shopBadge } : {}),
@@ -961,7 +967,8 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
               <>
                 <p className="mt-1 text-[12px] leading-relaxed text-secondary-text">
                   只有勾了「套用這個欄位」的欄位，才會覆寫所有已勾選商品；沒勾的欄位完全不動。
-                  價格、庫存、名稱、圖片不會批次更改，要改請用「依次編輯已勾選」或單項編輯。
+                  價格、庫存、名稱、圖片、商品介紹、商品規格不會批次更改，每件商品原本的介紹和規格都會保留；
+                  要改請用「依次編輯已勾選」或單項編輯。
                 </p>
                 <div className="mt-4 grid gap-3">
                   <div className="rounded-2xl border border-border p-3">
@@ -1481,6 +1488,11 @@ function DesktopRow({
             商城上架{row.shopBadge ? `・${row.shopBadge}` : ""}
           </span>
         ) : null}
+        {shopVariantSummaryLabel(row.shopVariants) ? (
+          <span className="ml-1 mt-1 inline-flex max-w-full truncate rounded-full bg-[#F3EEEA] px-2 py-0.5 text-[11px] font-medium text-[#7A7272]">
+            {shopVariantSummaryLabel(row.shopVariants)}
+          </span>
+        ) : null}
       </div>
       <div className="relative z-0 pr-1">
         <ShopListingControl row={row} shop={shop} />
@@ -1563,7 +1575,7 @@ function MobileCard({
           {row.status.stockTitle}
         </span>
       </div>
-      <div className="mt-1.5 flex items-center justify-between">
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
         <span
           className={cn(
             "inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium",
@@ -1577,6 +1589,12 @@ function MobileCard({
             商城上架{row.shopBadge ? `・${row.shopBadge}` : ""}
           </span>
         ) : null}
+        {shopVariantSummaryLabel(row.shopVariants) ? (
+          <span className="inline-flex max-w-full truncate rounded-full bg-[#F3EEEA] px-2 py-0.5 text-[11px] font-medium text-[#7A7272]">
+            {shopVariantSummaryLabel(row.shopVariants)}
+          </span>
+        ) : null}
+        <span className="flex-1" />
         <ChevronRight className="h-4 w-4 text-secondary-text" aria-hidden />
       </div>
       {shop.canManage ? (

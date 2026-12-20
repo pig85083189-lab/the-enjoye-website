@@ -9,6 +9,7 @@ import {
   SHOP_PAYMENT_METHOD_LABEL,
   type ShopOrderStatus,
 } from "@/lib/shop/domain";
+import { formatVariantSnapshot } from "@/lib/products/shop-variants";
 
 type OrderItem = {
   id: string;
@@ -18,6 +19,7 @@ type OrderItem = {
   quantity: number;
   line_total_minor: number;
   is_designated_bag: boolean;
+  variant_snapshot?: unknown;
 };
 type Order = {
   id: string;
@@ -478,9 +480,16 @@ export function ShopOrdersPageClient() {
                               key={item.id}
                               className="flex items-center justify-between gap-2 text-[13px] text-text"
                             >
-                              <span className="min-w-0 truncate">
-                                {item.name_snapshot}
-                                {item.is_designated_bag ? "（福袋）" : ""} × {item.quantity}
+                              <span className="min-w-0">
+                                <span className="block truncate">
+                                  {item.name_snapshot}
+                                  {item.is_designated_bag ? "（福袋）" : ""} × {item.quantity}
+                                </span>
+                                {formatVariantSnapshot(item.variant_snapshot) ? (
+                                  <span className="block truncate text-[12px] text-secondary-text">
+                                    規格：{formatVariantSnapshot(item.variant_snapshot)}
+                                  </span>
+                                ) : null}
                               </span>
                               <span className="shrink-0 tabular-nums">
                                 {fmt(item.line_total_minor)}
