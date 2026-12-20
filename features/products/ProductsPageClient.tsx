@@ -110,6 +110,30 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
   const [draftCache, setDraftCache] = useState<Record<string, ProductFormState>>({});
   const [queueRowSnapshots, setQueueRowSnapshots] = useState<Record<string, ProductWorkspaceRow>>({});
   const [batchMessage, setBatchMessage] = useState("");
+  const [batchMessageOk, setBatchMessageOk] = useState(true);
+  // One-shot bulk apply （一次套用到已勾選）: only fields whose
+  // "套用這個欄位" box is ticked are overwritten on checked products.
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkStep, setBulkStep] = useState<"edit" | "confirm" | "result">("edit");
+  const [bulkApply, setBulkApply] = useState({
+    category: false,
+    shopVisible: false,
+    shopBadge: false,
+    isActive: false,
+  });
+  const [bulkValues, setBulkValues] = useState({
+    category: "",
+    shopVisible: true,
+    shopBadge: "",
+    isActive: true,
+  });
+  const [bulkError, setBulkError] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState({ done: 0, total: 0 });
+  const [bulkResult, setBulkResult] = useState<{
+    successCount: number;
+    failures: { name: string; reason: string }[];
+  } | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<"create" | "edit">("create");
   const [inventoryBusy, setInventoryBusy] = useState(false);
@@ -375,6 +399,7 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
     setDraftCache({});
     setQueueRowSnapshots({});
     setFormOpen(false);
+    setBatchMessageOk(true);
     setBatchMessage(`依次編輯完成，已更新 ${saved} 項`);
   }
 
@@ -393,6 +418,7 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
     setQueueIds([]);
     setQueueIndex(0);
     setFormOpen(false);
+    setBatchMessageOk(true);
     setBatchMessage(queueSavedCount ? `依次編輯結束，已更新 ${queueSavedCount} 項，勾選保留可再繼續` : "已結束依次編輯，勾選保留可再繼續");
   }
 
@@ -407,6 +433,156 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
       setSelectedProductId(queueIds[queueIndex + 1]!);
       setFormOpen(true);
     }
+  }
+
+  const checkedRows = rows.filter((row) => checkedIds.includes(row.productId));
+
+  function bulkSummaryLines(): string[] {
+    const lines: string[] = [];
+    if (bulkApply.category) lines.push(`分類 → 「${bulkValues.category.trim()}」`);
+    if (bulkApply.shopVisible) {
+      lines.push(bulkValues.shopVisible ? "商城 → 上架到會員商城" : "商城 → 從會員商城下架（商品與分類保留）");
+    }
+    if (bulkApply.shopBadge) {
+      const badge = bulkValues.shopBadge.trim();
+      lines.push(badge ? `商城標籤 → 「${badge}」` : "商城標籤 → 清空");
+    }
+    if (bulkApply.isActive) {
+      lines.push(bulkValues.isActive ? "狀態 → 啟用" : "狀態 → 停用（停用後不可加入新結帳）");
+    }
+    return lines;
+  }
+
+  // Shop-listing reminders for the values about to be applied (only when
+  // bulk-listing onto the shop), using each row's own image/price/stock and
+  // the category/active values that will actually be saved.
+  const bulkShopWarnings = (() => {
+    if (!bulkApply.shopVisible || !bulkValues.shopVisible) return null;
+    const reasons = new Set<string>();
+    let warnedCount = 0;
+    for (const row of checkedRows) {
+      const warnings = shopListingWarnings({
+        imageUrl: row.imageUrl,
+        priceMinor: row.priceMinor,
+        category: bulkApply.category ? bulkValues.category.trim() : row.category,
+        tracksInventory: row.tracksInventory,
+        stock: row.currentLocationStock,
+        isActive: bulkApply.isActive ? bulkValues.isActive : row.isActive,
+      });
+      if (warnings.length > 0) {
+        warnedCount += 1;
+        warnings.forEach((warning) => reasons.add(warning));
+      }
+    }
+    return warnedCount > 0 ? { warnedCount, reasons: [...reasons] } : null;
+  })();
+
+  function openBulkApply() {
+    if (!canManageCatalog || queueActive || checkedRows.length === 0 || bulkBusy) return;
+    // Start every time with nothing ticked, so a previous run's field
+    // choices can never silently overwrite products again.
+    setBulkApply({ category: false, shopVisible: false, shopBadge: false, isActive: false });
+    setBulkValues({ category: "", shopVisible: true, shopBadge: "", isActive: true });
+    setBulkError("");
+    setBulkResult(null);
+    setBulkProgress({ done: 0, total: 0 });
+    setBulkStep("edit");
+    setBulkOpen(true);
+  }
+
+  function closeBulkApply() {
+    if (bulkBusy) return;
+    setBulkOpen(false);
+  }
+
+  function goBulkConfirm() {
+    if (checkedRows.length === 0) {
+      setBulkError("目前沒有已勾選的商品，請先勾選再套用");
+      return;
+    }
+    if (!bulkApply.category && !bulkApply.shopVisible && !bulkApply.shopBadge && !bulkApply.isActive) {
+      setBulkError("請至少勾選一個「套用這個欄位」，沒勾的欄位不會被更改");
+      return;
+    }
+    if (bulkApply.category) {
+      const category = bulkValues.category.trim();
+      if (!category) {
+        setBulkError("已勾選套用分類，請填分類名稱（可選現有，或直接填新分類）");
+        return;
+      }
+      if (category.length > 20) {
+        setBulkError("分類名稱請填 20 個字內，未套用");
+        return;
+      }
+    }
+    setBulkError("");
+    setBulkStep("confirm");
+  }
+
+  async function applyBulk() {
+    if (!canManageCatalog || bulkBusy || bulkStep !== "confirm") return;
+    // Snapshot the targets and values now: the list reloads after saving,
+    // and that must not change what this run applies to.
+    const targets = checkedRows;
+    if (targets.length === 0) {
+      setBulkError("目前沒有已勾選的商品，請先勾選再套用");
+      setBulkStep("edit");
+      return;
+    }
+    const organizationId = organization.id;
+    const apply = { ...bulkApply };
+    const values = { ...bulkValues, category: bulkValues.category.trim(), shopBadge: bulkValues.shopBadge.trim() };
+    setBulkBusy(true);
+    setBulkError("");
+    setBulkProgress({ done: 0, total: targets.length });
+    const successIds: string[] = [];
+    const failures: { name: string; reason: string }[] = [];
+    for (const row of targets) {
+      try {
+        // Same save path and payload shape as the single-item edit form:
+        // start from the row's full current form values so name, price,
+        // SKU, barcode, description, image, sort order, inventory tracking
+        // and every unticked field keep their original value, then
+        // overwrite only the ticked fields.
+        const base = productFormFromRow(row);
+        const shopSort = Number.parseInt(base.shopSort, 10);
+        await writeFormalProduct(organizationId, {
+          action: "edit",
+          productId: row.productId,
+          product: {
+            ...base,
+            ...(apply.category ? { category: values.category } : {}),
+            ...(apply.shopVisible ? { isShopVisible: values.shopVisible } : {}),
+            ...(apply.shopBadge ? { shopBadge: values.shopBadge } : {}),
+            ...(apply.isActive ? { isActive: values.isActive } : {}),
+            priceMinor: row.priceMinor,
+            shopSort: Number.isSafeInteger(shopSort) ? shopSort : 0,
+          },
+        });
+        successIds.push(row.productId);
+      } catch (error) {
+        failures.push({
+          name: row.name,
+          reason: error instanceof Error ? error.message : "儲存失敗",
+        });
+      }
+      setBulkProgress({ done: successIds.length + failures.length, total: targets.length });
+    }
+    // Keep failed items checked so they can be fixed and retried; clear
+    // only the ones that actually saved.
+    if (successIds.length > 0) {
+      setCheckedIds((old) => old.filter((id) => !successIds.includes(id)));
+      setReload((value) => value + 1);
+    }
+    setBulkResult({ successCount: successIds.length, failures });
+    setBatchMessageOk(failures.length === 0);
+    setBatchMessage(
+      failures.length === 0
+        ? `一次套用完成，已更新 ${successIds.length} 項`
+        : `一次套用完成：成功 ${successIds.length} 項、失敗 ${failures.length} 項（失敗項目勾選保留，可修正後再試）`,
+    );
+    setBulkStep("result");
+    setBulkBusy(false);
   }
 
   async function recordStock(action: "receive" | "stocktake", targetLocationId: string, quantity: number, reason: string) {
@@ -603,9 +779,10 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
               <button type="button" disabled={queueActive || checkedIds.length === 0} onClick={() => setCheckedIds([])} className="min-h-11 rounded-full border border-border bg-surface px-3 text-[13px] disabled:opacity-50">取消全選</button>
               <span className="text-[12px] text-secondary-text">已勾選 {checkedIds.length} 項（換篩選／搜尋勾選保留）</span>
               <button type="button" disabled={queueActive || checkedIds.length === 0} onClick={startQueue} className="min-h-11 rounded-full bg-primary px-4 text-[13px] font-medium text-white disabled:opacity-50">依次編輯已勾選</button>
-              {batchMessage ? <span className="text-[12px] text-[#5C7F66]" role="status">{batchMessage}</span> : null}
+              <button type="button" disabled={queueActive || bulkBusy || checkedRows.length === 0} onClick={openBulkApply} className="min-h-11 rounded-full border border-[#7a1f2b] bg-surface px-4 text-[13px] font-medium text-[#7a1f2b] disabled:opacity-50">一次套用到已勾選</button>
+              {batchMessage ? <span className={`text-[12px] ${batchMessageOk ? "text-[#5C7F66]" : "text-danger"}`} role={batchMessageOk ? "status" : "alert"}>{batchMessage}</span> : null}
             </div>
-          ) : batchMessage ? <p className="mb-2.5 text-[12px] text-[#5C7F66]" role="status">{batchMessage}</p> : null}
+          ) : batchMessage ? <p className={`mb-2.5 text-[12px] ${batchMessageOk ? "text-[#5C7F66]" : "text-danger"}`} role={batchMessageOk ? "status" : "alert"}>{batchMessage}</p> : null}
 
           {!currentCatalog && !catalogError ? (
             <ListSkeleton />
@@ -749,6 +926,284 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
 
       {catalogError && <p role="alert" className="text-sm text-text">{catalogError} <button type="button" className="underline" onClick={() => setReload(value => value + 1)}>重新讀取</button></p>}
       {hasLocalProducts && <p className="text-sm text-secondary-text">此瀏覽器仍有舊商品資料。舊資料已保留，請先核對正式清單再建立商品。</p>}
+      {bulkOpen && canManageCatalog ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center min-[720px]:items-center">
+          <button
+            type="button"
+            className="absolute inset-0 bg-text/30"
+            aria-label="關閉一次套用面板"
+            disabled={bulkBusy}
+            onClick={closeBulkApply}
+          />
+          <div
+            data-products-bulk-apply-modal
+            role="dialog"
+            aria-modal="true"
+            aria-label={`一次套用到已勾選的 ${checkedRows.length} 項商品`}
+            className="relative z-10 max-h-[min(92vh,720px)] w-full overflow-y-auto rounded-t-3xl border border-border bg-surface px-5 py-5 min-[720px]:max-w-[480px] min-[720px]:rounded-3xl"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-[16px] font-semibold text-text">
+                一次套用到已勾選（{bulkStep === "result" && bulkResult ? bulkResult.successCount + bulkResult.failures.length : checkedRows.length} 項）
+              </h2>
+              <button
+                type="button"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[18px] text-secondary-text hover:bg-primary-light/50 disabled:opacity-50"
+                aria-label="關閉"
+                disabled={bulkBusy}
+                onClick={closeBulkApply}
+              >
+                ×
+              </button>
+            </div>
+
+            {bulkStep === "edit" ? (
+              <>
+                <p className="mt-1 text-[12px] leading-relaxed text-secondary-text">
+                  只有勾了「套用這個欄位」的欄位，才會覆寫所有已勾選商品；沒勾的欄位完全不動。
+                  價格、庫存、名稱、圖片不會批次更改，要改請用「依次編輯已勾選」或單項編輯。
+                </p>
+                <div className="mt-4 grid gap-3">
+                  <div className="rounded-2xl border border-border p-3">
+                    <label className="flex min-h-11 items-center gap-2 text-[13px] font-medium text-text">
+                      <input
+                        type="checkbox"
+                        className="h-6 w-6"
+                        checked={bulkApply.category}
+                        onChange={(event) => setBulkApply((prev) => ({ ...prev, category: event.target.checked }))}
+                      />
+                      分類 — 套用這個欄位
+                    </label>
+                    <input
+                      className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text disabled:opacity-50"
+                      value={bulkValues.category}
+                      disabled={!bulkApply.category}
+                      onChange={(event) => setBulkValues((prev) => ({ ...prev, category: event.target.value }))}
+                      list="bulk-apply-categories"
+                      placeholder="選現有分類，或直接填新分類"
+                      aria-label="批次套用分類（可選現有，或直接填新分類）"
+                    />
+                    <datalist id="bulk-apply-categories">
+                      {shopCategoryOptions.map((item) => (
+                        <option key={item} value={item} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div className="rounded-2xl border border-border p-3">
+                    <label className="flex min-h-11 items-center gap-2 text-[13px] font-medium text-text">
+                      <input
+                        type="checkbox"
+                        className="h-6 w-6"
+                        checked={bulkApply.shopVisible}
+                        onChange={(event) => setBulkApply((prev) => ({ ...prev, shopVisible: event.target.checked }))}
+                      />
+                      商城上架／下架 — 套用這個欄位
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <label className={`flex min-h-11 items-center gap-2 rounded-full border border-border px-3 text-[13px] text-text ${bulkApply.shopVisible ? "" : "opacity-50"}`}>
+                        <input
+                          type="radio"
+                          name="bulk-shop-visible"
+                          className="h-5 w-5"
+                          checked={bulkValues.shopVisible}
+                          disabled={!bulkApply.shopVisible}
+                          onChange={() => setBulkValues((prev) => ({ ...prev, shopVisible: true }))}
+                        />
+                        上架到商城
+                      </label>
+                      <label className={`flex min-h-11 items-center gap-2 rounded-full border border-border px-3 text-[13px] text-text ${bulkApply.shopVisible ? "" : "opacity-50"}`}>
+                        <input
+                          type="radio"
+                          name="bulk-shop-visible"
+                          className="h-5 w-5"
+                          checked={!bulkValues.shopVisible}
+                          disabled={!bulkApply.shopVisible}
+                          onChange={() => setBulkValues((prev) => ({ ...prev, shopVisible: false }))}
+                        />
+                        從商城下架
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-border p-3">
+                    <label className="flex min-h-11 items-center gap-2 text-[13px] font-medium text-text">
+                      <input
+                        type="checkbox"
+                        className="h-6 w-6"
+                        checked={bulkApply.shopBadge}
+                        onChange={(event) => setBulkApply((prev) => ({ ...prev, shopBadge: event.target.checked }))}
+                      />
+                      商城標籤 — 套用這個欄位
+                    </label>
+                    <input
+                      className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text disabled:opacity-50"
+                      value={bulkValues.shopBadge}
+                      disabled={!bulkApply.shopBadge}
+                      onChange={(event) => setBulkValues((prev) => ({ ...prev, shopBadge: event.target.value }))}
+                      placeholder="例：熱賣、新品（留空＝清空標籤）"
+                      maxLength={30}
+                      aria-label="批次套用商城標籤（留空代表清空標籤）"
+                    />
+                  </div>
+
+                  <div className="rounded-2xl border border-border p-3">
+                    <label className="flex min-h-11 items-center gap-2 text-[13px] font-medium text-text">
+                      <input
+                        type="checkbox"
+                        className="h-6 w-6"
+                        checked={bulkApply.isActive}
+                        onChange={(event) => setBulkApply((prev) => ({ ...prev, isActive: event.target.checked }))}
+                      />
+                      啟用／停用 — 套用這個欄位
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <label className={`flex min-h-11 items-center gap-2 rounded-full border border-border px-3 text-[13px] text-text ${bulkApply.isActive ? "" : "opacity-50"}`}>
+                        <input
+                          type="radio"
+                          name="bulk-is-active"
+                          className="h-5 w-5"
+                          checked={bulkValues.isActive}
+                          disabled={!bulkApply.isActive}
+                          onChange={() => setBulkValues((prev) => ({ ...prev, isActive: true }))}
+                        />
+                        啟用
+                      </label>
+                      <label className={`flex min-h-11 items-center gap-2 rounded-full border border-border px-3 text-[13px] text-text ${bulkApply.isActive ? "" : "opacity-50"}`}>
+                        <input
+                          type="radio"
+                          name="bulk-is-active"
+                          className="h-5 w-5"
+                          checked={!bulkValues.isActive}
+                          disabled={!bulkApply.isActive}
+                          onChange={() => setBulkValues((prev) => ({ ...prev, isActive: false }))}
+                        />
+                        停用
+                      </label>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-secondary-text">停用後不可加入新結帳。</p>
+                  </div>
+                </div>
+                {bulkError ? (
+                  <p className="mt-3 text-[13px] text-danger" role="alert">{bulkError}</p>
+                ) : null}
+                <div className="mt-4 flex gap-2">
+                  <Button
+                    className="h-11 min-h-11 flex-1 rounded-full text-[13px]"
+                    onClick={goBulkConfirm}
+                  >
+                    下一步：確認摘要
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="h-11 min-h-11 rounded-full px-4 text-[13px]"
+                    onClick={closeBulkApply}
+                  >
+                    取消
+                  </Button>
+                </div>
+              </>
+            ) : bulkStep === "confirm" ? (
+              <>
+                <div className="mt-3 rounded-2xl border border-border bg-primary-light/20 p-3">
+                  <p className="text-[13px] font-semibold text-text">
+                    將影響 {checkedRows.length} 項商品，只改以下欄位：
+                  </p>
+                  <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-[13px] text-text">
+                    {bulkSummaryLines().map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                  <p className="mt-2 text-[12px] leading-relaxed text-secondary-text">
+                    其他欄位（名稱、價格、庫存、圖片、SKU、說明、排序等）全部保留原值，不會被更改。
+                  </p>
+                  {bulkShopWarnings ? (
+                    <p className="mt-2 text-[12px] leading-relaxed text-[#A67C3D]" role="status">
+                      上架提醒：其中 {bulkShopWarnings.warnedCount} 項有「{bulkShopWarnings.reasons.join("、")}」，可以先上架，之後再補。
+                    </p>
+                  ) : null}
+                </div>
+                <p className="mt-3 text-[12px] font-medium text-secondary-text">受影響的商品：</p>
+                <ul className="mt-1 max-h-36 list-disc space-y-0.5 overflow-y-auto rounded-2xl border border-border p-3 pl-8 text-[13px] text-text">
+                  {checkedRows.map((row) => (
+                    <li key={row.productId}>{row.name}</li>
+                  ))}
+                </ul>
+                {bulkError ? (
+                  <p className="mt-3 text-[13px] text-danger" role="alert">{bulkError}</p>
+                ) : null}
+                <div className="mt-4 flex gap-2">
+                  <Button
+                    className="h-11 min-h-11 flex-1 rounded-full text-[13px]"
+                    disabled={bulkBusy}
+                    onClick={() => void applyBulk()}
+                  >
+                    {bulkBusy ? `套用中… ${bulkProgress.done}／${bulkProgress.total} 項` : `確認套用到 ${checkedRows.length} 項`}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="h-11 min-h-11 rounded-full px-4 text-[13px]"
+                    disabled={bulkBusy}
+                    onClick={() => setBulkStep("edit")}
+                  >
+                    返回修改
+                  </Button>
+                </div>
+              </>
+            ) : bulkResult ? (
+              <>
+                <p
+                  className={`mt-3 text-[14px] font-medium ${bulkResult.failures.length === 0 ? "text-[#5C7F66]" : "text-danger"}`}
+                  role={bulkResult.failures.length === 0 ? "status" : "alert"}
+                >
+                  成功 {bulkResult.successCount} 項
+                  {bulkResult.failures.length > 0 ? `，失敗 ${bulkResult.failures.length} 項` : ""}
+                </p>
+                {bulkResult.successCount > 0 ? (
+                  <p className="mt-1 text-[12px] text-secondary-text">商品列表已重新讀取，成功的項目勾選已清除。</p>
+                ) : null}
+                {bulkResult.failures.length > 0 ? (
+                  <>
+                    <p className="mt-3 text-[12px] font-medium text-secondary-text">
+                      以下項目沒有套用成功，勾選保留，可修正後只重試這些項目：
+                    </p>
+                    <ul className="mt-1 max-h-48 space-y-1.5 overflow-y-auto rounded-2xl border border-border p-3 text-[13px] text-text">
+                      {bulkResult.failures.map((failure, index) => (
+                        <li key={`${failure.name}-${index}`}>
+                          <span className="font-medium">{failure.name}</span>
+                          <span className="text-danger">：{failure.reason}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : null}
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Button
+                    className="h-11 min-h-11 flex-1 rounded-full text-[13px]"
+                    onClick={closeBulkApply}
+                  >
+                    完成
+                  </Button>
+                  {bulkResult.failures.length > 0 ? (
+                    <Button
+                      variant="outline"
+                      className="h-11 min-h-11 rounded-full px-4 text-[13px]"
+                      onClick={() => {
+                        setBulkResult(null);
+                        setBulkError("");
+                        setBulkStep("edit");
+                      }}
+                    >
+                      只重試失敗項
+                    </Button>
+                  ) : null}
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       <ProductFormModal
         key={formOpen ? `${formMode}-${queueCurrentId ?? selectedRow?.productId ?? "new"}-${queueActive ? queueIndex : "single"}` : "closed"}
         open={formOpen}
