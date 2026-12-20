@@ -11,7 +11,7 @@ import { ChevronRight, PackageSearch, Plus, Search } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
-import { ProductFormModal } from "@/features/products/ProductFormModal";
+import { ProductFormModal, productFormFromRow, type ProductFormState } from "@/features/products/ProductFormModal";
 import { ProductSalesPanel } from "@/features/products/ProductSalesPanel";
 import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
 import { ProductQuickView } from "@/features/products/ProductQuickView";
@@ -103,6 +103,13 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
   const statusFilter = filters.status;
   const query = filters.query;
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [queueIds, setQueueIds] = useState<string[]>([]);
+  const [queueIndex, setQueueIndex] = useState(0);
+  const [queueSavedCount, setQueueSavedCount] = useState(0);
+  const [draftCache, setDraftCache] = useState<Record<string, ProductFormState>>({});
+  const [queueRowSnapshots, setQueueRowSnapshots] = useState<Record<string, ProductWorkspaceRow>>({});
+  const [batchMessage, setBatchMessage] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<"create" | "edit">("create");
   const [inventoryBusy, setInventoryBusy] = useState(false);
@@ -327,9 +334,79 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
   }
 
   function openEdit() {
-    if (!selectedRow) return;
+    if (!selectedRow || queueIds.length > 0) return;
     setFormMode("edit");
     setFormOpen(true);
+  }
+
+  const queueActive = queueIds.length > 0;
+  const queueCurrentId = queueActive ? queueIds[queueIndex] : undefined;
+  const queueCurrentRow = queueCurrentId
+    ? rows.find((row) => row.productId === queueCurrentId) ?? queueRowSnapshots[queueCurrentId] ?? null
+    : null;
+
+  function toggleChecked(id: string, checked: boolean) {
+    setCheckedIds((old) => checked ? Array.from(new Set([...old, id])) : old.filter((item) => item !== id));
+  }
+
+  function startQueue() {
+    if (!canManageCatalog || queueActive) return;
+    const queueRows = rows.filter((row) => checkedIds.includes(row.productId));
+    if (!queueRows.length) return;
+    setDraftCache((old) => {
+      const next = { ...old };
+      for (const row of queueRows) if (!next[row.productId]) next[row.productId] = productFormFromRow(row);
+      return next;
+    });
+    setQueueRowSnapshots(Object.fromEntries(queueRows.map((row) => [row.productId, row])));
+    setQueueIds(queueRows.map((row) => row.productId));
+    setQueueIndex(0);
+    setQueueSavedCount(0);
+    setBatchMessage("");
+    setSelectedProductId(queueRows[0]!.productId);
+    setFormMode("edit");
+    setFormOpen(true);
+  }
+
+  function finishQueue(saved: number) {
+    setQueueIds([]);
+    setQueueIndex(0);
+    setCheckedIds([]);
+    setDraftCache({});
+    setQueueRowSnapshots({});
+    setFormOpen(false);
+    setBatchMessage(`依次編輯完成，已更新 ${saved} 項`);
+  }
+
+  function moveQueue(nextIndex: number, draft: ProductFormState) {
+    const currentId = queueIds[queueIndex];
+    if (currentId) setDraftCache((old) => ({ ...old, [currentId]: draft }));
+    if (nextIndex >= queueIds.length) { finishQueue(queueSavedCount); return; }
+    setQueueIndex(nextIndex);
+    setSelectedProductId(queueIds[nextIndex]!);
+    setFormOpen(true);
+  }
+
+  function endQueue(draft: ProductFormState) {
+    const currentId = queueIds[queueIndex];
+    if (currentId) setDraftCache((old) => ({ ...old, [currentId]: draft }));
+    setQueueIds([]);
+    setQueueIndex(0);
+    setFormOpen(false);
+    setBatchMessage(queueSavedCount ? `依次編輯結束，已更新 ${queueSavedCount} 項，勾選保留可再繼續` : "已結束依次編輯，勾選保留可再繼續");
+  }
+
+  function handleQueueSaved(productId: string) {
+    const saved = queueSavedCount + 1;
+    setQueueSavedCount(saved);
+    setReload((value) => value + 1);
+    void productId;
+    if (queueIndex + 1 >= queueIds.length) finishQueue(saved);
+    else {
+      setQueueIndex(queueIndex + 1);
+      setSelectedProductId(queueIds[queueIndex + 1]!);
+      setFormOpen(true);
+    }
   }
 
   async function recordStock(action: "receive" | "stocktake", targetLocationId: string, quantity: number, reason: string) {
@@ -520,6 +597,16 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
             </div>
           </div>
 
+          {canManageCatalog ? (
+            <div className="mb-2.5 flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-surface px-3 py-2">
+              <button type="button" disabled={queueActive || visible.length === 0} onClick={() => setCheckedIds((old) => Array.from(new Set([...old, ...visible.map((row) => row.productId)])))} className="min-h-11 rounded-full border border-border bg-surface px-3 text-[13px] disabled:opacity-50">全選目前顯示</button>
+              <button type="button" disabled={queueActive || checkedIds.length === 0} onClick={() => setCheckedIds([])} className="min-h-11 rounded-full border border-border bg-surface px-3 text-[13px] disabled:opacity-50">取消全選</button>
+              <span className="text-[12px] text-secondary-text">已勾選 {checkedIds.length} 項（換篩選／搜尋勾選保留）</span>
+              <button type="button" disabled={queueActive || checkedIds.length === 0} onClick={startQueue} className="min-h-11 rounded-full bg-primary px-4 text-[13px] font-medium text-white disabled:opacity-50">依次編輯已勾選</button>
+              {batchMessage ? <span className="text-[12px] text-[#5C7F66]" role="status">{batchMessage}</span> : null}
+            </div>
+          ) : batchMessage ? <p className="mb-2.5 text-[12px] text-[#5C7F66]" role="status">{batchMessage}</p> : null}
+
           {!currentCatalog && !catalogError ? (
             <ListSkeleton />
           ) : emptyAll ? (
@@ -555,7 +642,8 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
                 data-products-list
                 className="hidden overflow-hidden rounded-2xl border border-border bg-surface min-[1200px]:block"
               >
-                <div className="grid grid-cols-[minmax(160px,1.2fr)_76px_76px_84px_76px_minmax(240px,1fr)_24px] bg-[#FAF7F5]/80 px-4 py-2 text-[11px] text-secondary-text">
+                <div className={cn("grid bg-[#FAF7F5]/80 px-4 py-2 text-[11px] text-secondary-text", canManageCatalog ? "grid-cols-[36px_minmax(160px,1.2fr)_76px_76px_84px_76px_minmax(240px,1fr)_24px]" : "grid-cols-[minmax(160px,1.2fr)_76px_76px_84px_76px_minmax(240px,1fr)_24px]")}>
+                  {canManageCatalog ? <span className="sr-only">勾選</span> : null}
                   <span>商品</span>
                   <span>分類</span>
                   <span>售價</span>
@@ -570,6 +658,8 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
                     row={row}
                     shop={shopControlProps}
                     selected={selectedProductId === row.productId}
+                    checked={canManageCatalog ? checkedIds.includes(row.productId) : undefined}
+                    onToggleChecked={canManageCatalog && !queueActive ? toggleChecked : undefined}
                     onSelect={selectProduct}
                     onPointerDown={selectFromPointer}
                     onKeyDown={handleRowKeyDown}
@@ -588,6 +678,8 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
                     shop={shopControlProps}
                     last={index === visible.length - 1}
                     selected={selectedProductId === row.productId}
+                    checked={canManageCatalog ? checkedIds.includes(row.productId) : undefined}
+                    onToggleChecked={canManageCatalog && !queueActive ? toggleChecked : undefined}
                     onSelect={selectProduct}
                     onPointerDown={selectFromPointer}
                     onKeyDown={handleRowKeyDown}
@@ -658,14 +750,26 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
       {catalogError && <p role="alert" className="text-sm text-text">{catalogError} <button type="button" className="underline" onClick={() => setReload(value => value + 1)}>重新讀取</button></p>}
       {hasLocalProducts && <p className="text-sm text-secondary-text">此瀏覽器仍有舊商品資料。舊資料已保留，請先核對正式清單再建立商品。</p>}
       <ProductFormModal
-        key={formOpen ? `${formMode}-${selectedRow?.productId ?? "new"}` : "closed"}
+        key={formOpen ? `${formMode}-${queueCurrentId ?? selectedRow?.productId ?? "new"}-${queueActive ? queueIndex : "single"}` : "closed"}
         open={formOpen}
         mode={formMode}
         organizationId={organization.id}
         locationId={locationId}
-        editing={formMode === "edit" ? selectedRow : null}
+        editing={formMode === "edit" ? (queueActive ? queueCurrentRow : selectedRow) : null}
         onClose={() => setFormOpen(false)}
-        onSaved={(productId) => { setSelectedProductId(productId); setReload(value => value + 1); }}
+        onSaved={(productId) => {
+          if (queueActive) handleQueueSaved(productId);
+          else { setSelectedProductId(productId); setReload(value => value + 1); }
+        }}
+        queue={queueActive && queueCurrentId ? {
+          index: queueIndex,
+          total: queueIds.length,
+          savedCount: queueSavedCount,
+          initialForm: draftCache[queueCurrentId],
+          onPrevious: (draft) => moveQueue(queueIndex - 1, draft),
+          onSkip: (draft) => moveQueue(queueIndex + 1, draft),
+          onEnd: endQueue,
+        } : undefined}
       />
     </div>
   );
@@ -820,6 +924,8 @@ interface RowProps {
   row: ProductWorkspaceRow;
   shop: ShopControlProps;
   selected: boolean;
+  checked?: boolean;
+  onToggleChecked?: (id: string, checked: boolean) => void;
   last?: boolean;
   onSelect: (id: string) => void;
   onPointerDown: (event: SyntheticEvent<HTMLElement>) => void;
@@ -830,6 +936,8 @@ function DesktopRow({
   row,
   shop,
   selected,
+  checked,
+  onToggleChecked,
   onSelect,
   onPointerDown,
   onKeyDown,
@@ -840,7 +948,8 @@ function DesktopRow({
       data-product-id={row.productId}
       aria-pressed={selected}
       className={cn(
-        "relative grid min-h-[74px] cursor-pointer grid-cols-[minmax(160px,1.2fr)_76px_76px_84px_76px_minmax(240px,1fr)_24px] items-center py-2 border-b border-[#EFE8E4]/80 px-4 last:border-b-0",
+        "relative grid min-h-[74px] cursor-pointer items-center py-2 border-b border-[#EFE8E4]/80 px-4 last:border-b-0",
+        checked !== undefined ? "grid-cols-[36px_minmax(160px,1.2fr)_76px_76px_84px_76px_minmax(240px,1fr)_24px]" : "grid-cols-[minmax(160px,1.2fr)_76px_76px_84px_76px_minmax(240px,1fr)_24px]",
         "hover:bg-[#F7F2F0]",
         selected && "bg-[#FBF4F3]",
       )}
@@ -869,6 +978,11 @@ function DesktopRow({
         }}
         onKeyDown={(event) => onKeyDown(event, row.productId)}
       />
+      {checked !== undefined ? (
+        <span className="relative z-20 flex min-h-11 items-center" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}>
+          <input type="checkbox" aria-label={`勾選 ${row.name}`} className="h-6 w-6" checked={checked} disabled={!onToggleChecked} onChange={(event) => onToggleChecked?.(row.productId, event.target.checked)} />
+        </span>
+      ) : null}
       <div className="pointer-events-none relative z-0 flex min-w-0 items-center gap-2.5 pr-2">
         <Avatar initials={row.initials} size="sm" className="gap-0" />
         <div className="min-w-0">
@@ -927,6 +1041,8 @@ function MobileCard({
   row,
   shop,
   selected,
+  checked,
+  onToggleChecked,
   last = false,
   onSelect,
   onPointerDown,
@@ -952,7 +1068,12 @@ function MobileCard({
       onKeyDown={(event) => onKeyDown(event, row.productId)}
     >
       <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
+        {checked !== undefined ? (
+          <span className="flex min-h-11 shrink-0 items-center" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}>
+            <input type="checkbox" aria-label={`勾選 ${row.name}`} className="h-6 w-6" checked={checked} disabled={!onToggleChecked} onChange={(event) => onToggleChecked?.(row.productId, event.target.checked)} />
+          </span>
+        ) : null}
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <Avatar initials={row.initials} size="sm" className="gap-0" />
           <div className="min-w-0">
             <p className="truncate text-[14px] font-semibold text-text">{row.name}</p>
