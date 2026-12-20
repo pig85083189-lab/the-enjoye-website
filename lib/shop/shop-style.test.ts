@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { withPriceListStoreName } from "../finance/price-list-store-name";
 import {
+  DEFAULT_SHOP_ALL_ICON,
   DEFAULT_SHOP_CATEGORIES,
   DEFAULT_SHOP_STYLE,
   SHOP_STYLE_COLOR_PRESETS,
@@ -321,6 +322,44 @@ describe("shop style", () => {
       ),
     ).toBe("https://backend.example/api/public/shop-category-icon-image?path=a");
     expect(resolveShopCategoryIconImageUrl("", "https://backend.example")).toBe("");
+  });
+
+  it("allIcon/allIconImageUrl: 「全部」 tile, empty = default, invalid clears", () => {
+    expect(DEFAULT_SHOP_STYLE.allIcon).toBe("");
+    expect(DEFAULT_SHOP_STYLE.allIconImageUrl).toBe("");
+    expect(SHOP_STYLE_EMOJI_OPTIONS).toContain(DEFAULT_SHOP_ALL_ICON);
+    const iconUrl =
+      "https://the-enjoye-website.vercel.app/api/public/shop-category-icon-image?path=org%2Fshop-category-icons%2Fall.png";
+    const style = normalizeShopStyle({
+      allIcon: "🦄",
+      allIconImageUrl: iconUrl,
+    });
+    expect(style.allIcon).toBe("🦄");
+    expect(style.allIconImageUrl).toBe(iconUrl);
+    // Text / multiple emoji / bad image URL clear to unset (member
+    // site then shows the default 🛍️), never reaching the tile.
+    const bad = normalizeShopStyle({
+      allIcon: "全部商品",
+      allIconImageUrl: "javascript:alert(1)",
+    });
+    expect(bad.allIcon).toBe("");
+    expect(bad.allIconImageUrl).toBe("");
+    expect(normalizeShopStyle({ allIcon: "🌿🌸" }).allIcon).toBe("");
+    // Round-trips through the settings bag; 回復預設 clears both.
+    const saved = withShopStyle(
+      { priceListStoreName: "悅享美學" },
+      { ...DEFAULT_SHOP_STYLE, allIcon: "🌸", allIconImageUrl: iconUrl },
+    );
+    expect(readShopStyle(saved)?.allIcon).toBe("🌸");
+    expect(readShopStyle(saved)?.allIconImageUrl).toBe(iconUrl);
+    expect(saved.priceListStoreName).toBe("悅享美學");
+    const cleared = withShopStyle(saved, null);
+    expect(effectiveShopStyle(cleared).allIcon).toBe("");
+    expect(effectiveShopStyle(cleared).allIconImageUrl).toBe("");
+    // Explicitly cleared fields stay cleared (not resurrected).
+    const explicit = normalizeShopStyle({ allIcon: "", allIconImageUrl: "" });
+    expect(explicit.allIcon).toBe("");
+    expect(explicit.allIconImageUrl).toBe("");
   });
 
   it("saving banners/categories preserves priceListStoreName", () => {
