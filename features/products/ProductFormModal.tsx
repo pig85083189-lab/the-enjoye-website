@@ -9,7 +9,7 @@ import { writeFormalProduct } from "@/lib/products/formal-product-client";
 import { shopListingWarnings } from "@/lib/shop/shop-listing";
 import type { ProductWorkspaceRow } from "@/lib/products/products-workspace-derived";
 
-type FormState = {
+export type ProductFormState = {
   name: string;
   price: string;
   sku: string;
@@ -24,7 +24,7 @@ type FormState = {
   shopBadge: string;
 };
 
-const emptyForm = (): FormState => ({
+const emptyForm = (): ProductFormState => ({
   name: "",
   price: "",
   sku: "",
@@ -39,7 +39,7 @@ const emptyForm = (): FormState => ({
   shopBadge: "",
 });
 
-function formFromRow(row: ProductWorkspaceRow): FormState {
+export function productFormFromRow(row: ProductWorkspaceRow): ProductFormState {
   return {
     name: row.name,
     price: String(row.priceMinor),
@@ -56,6 +56,16 @@ function formFromRow(row: ProductWorkspaceRow): FormState {
   };
 }
 
+export interface ProductFormQueue {
+  index: number;
+  total: number;
+  savedCount: number;
+  initialForm?: ProductFormState;
+  onPrevious: (form: ProductFormState) => void;
+  onSkip: (form: ProductFormState) => void;
+  onEnd: (form: ProductFormState) => void;
+}
+
 interface ProductFormModalProps {
   open: boolean;
   mode: "create" | "edit";
@@ -65,6 +75,7 @@ interface ProductFormModalProps {
   editing: ProductWorkspaceRow | null;
   onClose: () => void;
   onSaved: (productId: string) => void;
+  queue?: ProductFormQueue;
 }
 
 export function ProductFormModal({
@@ -75,9 +86,10 @@ export function ProductFormModal({
   editing,
   onClose,
   onSaved,
+  queue,
 }: ProductFormModalProps) {
-  const [form, setForm] = useState<FormState>(() =>
-    mode === "edit" && editing ? formFromRow(editing) : emptyForm(),
+  const [form, setForm] = useState<ProductFormState>(() =>
+    queue?.initialForm ?? (mode === "edit" && editing ? productFormFromRow(editing) : emptyForm()),
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -153,7 +165,7 @@ export function ProductFormModal({
         },
       });
       onSaved(saved.id);
-      onClose();
+      if (!queue) onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "儲存失敗");
     } finally {
@@ -167,25 +179,25 @@ export function ProductFormModal({
         type="button"
         className="absolute inset-0 bg-text/30"
         aria-label="關閉商品表單"
-        onClick={onClose}
+        onClick={() => (queue ? queue.onEnd(form) : onClose())}
       />
       <div
         data-products-form-modal
         data-products-form-mode={mode}
         role="dialog"
         aria-modal="true"
-        aria-label={mode === "edit" ? "編輯商品" : "新增商品"}
+        aria-label={queue ? `依次編輯商品：第 ${queue.index + 1} 項／共 ${queue.total} 項` : mode === "edit" ? "編輯商品" : "新增商品"}
         className="relative z-10 max-h-[min(92vh,720px)] w-full overflow-y-auto rounded-t-3xl border border-border bg-surface px-5 py-5 min-[720px]:max-w-[480px] min-[720px]:rounded-3xl"
       >
         <div className="flex items-center justify-between">
           <h2 className="text-[16px] font-semibold text-text">
-            {mode === "edit" ? "編輯商品" : "新增商品"}
+            {queue ? `依次編輯商品：第 ${queue.index + 1} 項／共 ${queue.total} 項` : mode === "edit" ? "編輯商品" : "新增商品"}
           </h2>
           <button
             type="button"
             className="inline-flex h-8 w-8 items-center justify-center rounded-full text-secondary-text hover:bg-primary-light/50"
             aria-label="關閉"
-            onClick={onClose}
+            onClick={() => (queue ? queue.onEnd(form) : onClose())}
           >
             <X className="h-4 w-4" />
           </button>
@@ -193,6 +205,14 @@ export function ProductFormModal({
         <p className="mt-1 text-[12px] text-secondary-text">
           商品會儲存在正式資料庫。庫存請使用入庫或盤點調整。
         </p>
+        {queue ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-primary-light/20 px-3 py-2">
+            <span className="text-[12px] text-secondary-text">已儲存 {queue.savedCount} 項</span>
+            <button type="button" disabled={busy || queue.index === 0} onClick={() => queue.onPrevious(form)} className="min-h-11 rounded-full border border-border bg-surface px-3 text-[13px] disabled:opacity-50">上一項</button>
+            <button type="button" disabled={busy} onClick={() => queue.onSkip(form)} className="min-h-11 rounded-full border border-border bg-surface px-3 text-[13px] disabled:opacity-50">{queue.index + 1 < queue.total ? "跳過" : "跳過並完成"}</button>
+            <button type="button" disabled={busy} onClick={() => queue.onEnd(form)} className="min-h-11 px-2 text-[13px] disabled:opacity-50">結束依次編輯</button>
+          </div>
+        ) : null}
         <label className="flex min-h-11 items-center gap-2 text-sm text-text">
           <input type="checkbox" checked={form.tracksInventory}
             onChange={event => setForm(previous => ({ ...previous, tracksInventory: event.target.checked }))}/>
@@ -363,15 +383,15 @@ export function ProductFormModal({
             disabled={busy}
             onClick={submit}
           >
-            {busy ? "儲存中…" : "儲存"}
+            {busy ? "儲存中…" : queue ? (queue.index + 1 < queue.total ? "儲存並下一項" : "儲存並完成") : "儲存"}
           </Button>
           <Button
             variant="outline"
             className="h-10 min-h-10 rounded-full px-4 text-[13px]"
             disabled={busy}
-            onClick={onClose}
+            onClick={() => (queue ? queue.onEnd(form) : onClose())}
           >
-            取消
+            {queue ? "結束依次編輯" : "取消"}
           </Button>
         </div>
       </div>
