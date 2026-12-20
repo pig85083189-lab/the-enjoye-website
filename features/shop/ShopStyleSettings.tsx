@@ -13,16 +13,19 @@
  * enforced server-side; this UI only surfaces it. No new SQL.
  *
  * Includes the banner carousel (banners: [{id,imageUrl,linkUrl}]) and
- * managed product categories (categories: [{id,name,icon,visible}]).
- * Banner uploads reuse the Finance storage bucket
- * `special-activity-media` via /api/staff/shop/banner-media. A category
- * name is the value on products.category, so on save, renames/deletes
- * are synced to products first via /api/staff/shop/categories (rename
- * moves products to the new name, delete clears them to 未分類) —
- * products never silently disappear. Existing product categories are
- * merged into the managed list on load for the same reason. The
- * assignment list below sets a shop-visible product's category only;
- * price/stock/visibility are never touched here.
+ * product categories. Categories are AUTO (derived from shop-visible
+ * products' category values by /api/staff/shop/categories); the stored
+ * categories here are only advanced overrides (icon/order/hidden) and
+ * are never a required step — a category with no shop-visible product
+ * is not shown to members. Banner uploads reuse the Finance storage
+ * bucket `special-activity-media` via /api/staff/shop/banner-media. A
+ * category name is the value on products.category, so on save,
+ * renames/deletes are synced to products first via
+ * /api/staff/shop/categories (rename moves products to the new name,
+ * delete clears them to 未分類） — products never silently disappear.
+ * The assignment list below sets a shop-visible product's category
+ * (existing or a new name, which then auto-appears); price/stock/
+ * visibility are never touched here.
  *
  * The member site reads the style from GET /api/public/shop-style.
  * With no banner images it shows the text banner. The free-shipping
@@ -153,6 +156,8 @@ export function ShopStyleSettings({
   const [form, setForm] = useState<ShopStyle>(() => normalizeShopStyle(null));
   const [originalCategories, setOriginalCategories] = useState<ShopCategory[]>([]);
   const [products, setProducts] = useState<ShopProductRow[]>([]);
+  const [autoCategoryIds, setAutoCategoryIds] = useState<Set<string>>(new Set());
+  const [categoryOptions, setCategoryOptions] = useState<string[]>([]);
   const [catalogError, setCatalogError] = useState("");
   const [assignDraft, setAssignDraft] = useState<Record<string, string>>({});
   const [assignBusy, setAssignBusy] = useState<string | null>(null);
@@ -182,9 +187,12 @@ export function ShopStyleSettings({
       return;
     }
     const style = effectiveShopStyle(payload.settings.settings);
-    // Merge categories existing products already use into the managed
-    // list so saving never drops a product's category.
-    let categories = style.categories;
+    // Auto categories (from shop-visible products) plus manual-only
+    // overrides, so saving never drops an override and empty manual
+    // categories are clearly marked as not shown to members.
+    let categories: ShopCategory[] = [];
+    let autoIds = new Set<string>();
+    let options: string[] = [];
     let shopProducts: ShopProductRow[] = [];
     let nextCatalogError = "";
     try {
@@ -194,6 +202,8 @@ export function ShopStyleSettings({
       );
       const data = (await response.json().catch(() => null)) as {
         categories?: ShopCategory[];
+        autoCategories?: ShopCategory[];
+        categoryOptions?: string[];
         products?: ShopProductRow[];
         error?: string;
       } | null;
@@ -202,6 +212,8 @@ export function ShopStyleSettings({
           data?.error || "商品分類清單暫時讀取不到，分類管理與商品指派先不要儲存。";
       } else {
         categories = data.categories;
+        autoIds = new Set((data.autoCategories ?? []).map((c) => c.id));
+        options = data.categoryOptions ?? [];
         shopProducts = data.products ?? [];
       }
     } catch {
@@ -212,6 +224,8 @@ export function ShopStyleSettings({
     setConfigured(hasShopStyle(payload.settings.settings));
     setForm({ ...style, categories });
     setOriginalCategories(categories);
+    setAutoCategoryIds(autoIds);
+    setCategoryOptions(options);
     setProducts(shopProducts);
     setCatalogError(nextCatalogError);
     setAssignDraft({});
@@ -355,10 +369,8 @@ export function ShopStyleSettings({
         return;
       }
     }
-    if (form.categories.length === 0) {
-      setMsg({ ok: false, text: "至少保留一個商品分類，未儲存。" });
-      return;
-    }
+    // Zero manual categories is fine: auto categories come from
+    // shop-visible products and need no manual setup.
     const names = new Set<string>();
     for (const category of form.categories) {
       const name = category.name.trim();
@@ -392,19 +404,19 @@ export function ShopStyleSettings({
     }
     await save(
       normalizeShopStyle(form),
-      "商城樣式已儲存，重新整理後仍會保留；會員站約 1 分鐘內更新",
+      "商城樣式已儲存，重新整理後仍會保留；會員站重新整理後更新",
     );
   }
 
   function resetToDefault() {
     if (
       !window.confirm(
-        "確定回復預設商城樣式？自訂的橫幅圖、標題、顏色與分類設定會清除；商品本身的分類不會改，重新整理後商品用到的分類會再列回分類管理，避免遺失。",
+        "確定回復預設商城樣式？自訂的橫幅圖、標題、顏色與分類圖示／排序／隱藏設定會清除；商品本身的分類不會改，已上架商品的分類仍會自動顯示。",
       )
     ) {
       return;
     }
-    void save(null, "已回復預設商城樣式；會員站約 1 分鐘內更新");
+    void save(null, "已回復預設商城樣式；商品分類仍依已上架商品自動顯示，會員站重新整理後更新");
   }
 
   async function uploadBanners(files: FileList | null) {
@@ -480,9 +492,19 @@ export function ShopStyleSettings({
     setProducts((prev) =>
       prev.map((row) => (row.id === product.id ? { ...row, category } : row)),
     );
+    if (category) {
+      setCategoryOptions((prev) =>
+        prev.includes(category) ? prev : [category, ...prev],
+      );
+    }
     setAssignMsg((prev) => ({
       ...prev,
-      [product.id]: { ok: true, text: "已儲存" },
+      [product.id]: {
+        ok: true,
+        text: category
+          ? `已儲存，「${category}」會自動出現在商城分類`
+          : "已儲存，改為未分類",
+      },
     }));
   }
 
@@ -517,7 +539,9 @@ export function ShopStyleSettings({
     isValidShopBannerImageUrl(banner.imageUrl),
   );
   const previewIndex = Math.min(previewBanner, Math.max(previewBanners.length - 1, 0));
-  const visibleCategories = form.categories.filter((category) => category.visible);
+  const visibleCategories = form.categories.filter(
+    (category) => category.visible && autoCategoryIds.has(category.id),
+  );
 
   return (
     <section className="mt-4 rounded-2xl border border-border bg-surface p-4">
@@ -613,7 +637,7 @@ export function ShopStyleSettings({
               </div>
             ) : (
               <p className="mt-2 text-[12px] text-secondary-text">
-                目前沒有顯示中的分類，會員站不會顯示分類列。
+                目前沒有已上架商品的分類，會員站只顯示全部商品，不顯示空分類。
               </p>
             )}
             <div className="mt-2 grid grid-cols-2 gap-2">
@@ -866,13 +890,21 @@ export function ShopStyleSettings({
             </fieldset>
 
             <fieldset className="grid gap-3">
-              <legend className="text-[14px] font-semibold text-text">商品分類管理</legend>
+              <legend className="text-[14px] font-semibold text-text">
+                商品分類（自動，進階設定選填）
+              </legend>
               <p className="text-[12px] leading-relaxed text-secondary-text">
-                分類依下方順序顯示在會員站商城；關掉「顯示」只是不在分類列出現，商品還在。
+                分類會依已上架商品自動產生，不用先在這裡新增：在商品管理一鍵上架時選／填分類即可，
+                新分類會自己出現在會員站。沒有上架商品的分類不會顯示。
+                這裡只是進階調整圖示、排序與隱藏；關掉「顯示」只是不在分類列出現，商品還在。
                 改名按儲存後，使用該分類的商品會一起改成新名稱，不會消失。
                 刪除分類按儲存後，使用該分類的商品會改為未分類（商品不刪除）。
-                現有商品用到的分類會自動列在這裡，避免遺失。
               </p>
+              {form.categories.length === 0 ? (
+                <p className="text-[13px] text-secondary-text">
+                  目前沒有已上架商品分類，也沒有手動設定。先到商品管理一鍵上架商品並填分類，分類就會自動出現。
+                </p>
+              ) : null}
               {catalogError ? (
                 <p className="text-[13px] text-danger" role="alert">
                   {catalogError}
@@ -883,6 +915,11 @@ export function ShopStyleSettings({
                   key={category.id}
                   className="grid gap-2 rounded-2xl border border-border p-3"
                 >
+                  <span className="text-[11px] font-medium text-secondary-text">
+                    {autoCategoryIds.has(category.id)
+                      ? "自動分類・有已上架商品"
+                      : "進階設定・尚無已上架商品（不會顯示）"}
+                  </span>
                   <div className="flex items-end gap-2">
                     <label className="w-24 shrink-0 text-[12px] text-secondary-text">
                       圖示
@@ -952,7 +989,7 @@ export function ShopStyleSettings({
                     <button
                       type="button"
                       className={smallBtn}
-                      disabled={disabled || form.categories.length <= 1}
+                      disabled={disabled}
                       aria-label={`刪除分類「${category.name}」`}
                       onClick={() => {
                         if (
@@ -988,15 +1025,18 @@ export function ShopStyleSettings({
                         {
                           id: crypto.randomUUID(),
                           name,
-                          icon: "✨",
+                          icon: "🛍️",
                           visible: true,
                         },
                       ],
                     });
                   }}
                 >
-                  新增分類
+                  新增進階分類（選填）
                 </button>
+                <span className="ml-2 text-[12px] text-secondary-text">
+                  一般不用新增；有商品上架到該分類後才會顯示。
+                </span>
               </div>
             </fieldset>
 
@@ -1005,8 +1045,8 @@ export function ShopStyleSettings({
                 商品分類指派（商城上架商品）
               </legend>
               <p className="text-[12px] leading-relaxed text-secondary-text">
-                逐一選分類後按該列「儲存」；只改分類，不動價格、庫存與上架狀態。
-                商品管理裡編輯商品時也能選分類。新增／改名分類請先按下方儲存商城樣式，再回來指派。
+                逐一選分類或直接填新分類名稱後按該列「儲存」，新分類會自動出現在商城，不用先新增分類。
+                只改分類，不動價格、庫存與上架狀態。商品管理裡也能一鍵上架並填分類。
               </p>
               {products.length === 0 ? (
                 <p className="text-[13px] text-secondary-text">
@@ -1030,30 +1070,35 @@ export function ShopStyleSettings({
                       <span className="min-w-32 flex-1 text-[13px] font-medium text-text">
                         {product.name}
                       </span>
-                      <label className="w-40 text-[12px] text-secondary-text">
-                        分類
-                        <select
+                      <label className="w-44 text-[12px] text-secondary-text">
+                        分類（可填新分類）
+                        <input
                           className={inputCls}
                           value={value}
                           disabled={disabled || assignBusy === product.id}
-                          aria-label={`商品「${product.name}」分類`}
+                          list={`assign-categories-${product.id}`}
+                          placeholder="未分類"
+                          aria-label={`商品「${product.name}」分類（可選現有或填新分類）`}
                           onChange={(event) =>
                             setAssignDraft((prev) => ({
                               ...prev,
                               [product.id]: event.target.value,
                             }))
                           }
-                        >
-                          <option value="">未分類</option>
-                          {extra ? <option value={extra}>{extra}（目前）</option> : null}
-                          {optionNames
-                            .filter(Boolean)
-                            .map((name) => (
-                              <option key={name} value={name}>
-                                {name}
-                              </option>
-                            ))}
-                        </select>
+                        />
+                        <datalist id={`assign-categories-${product.id}`}>
+                          {[
+                            ...new Set(
+                              [
+                                ...categoryOptions,
+                                ...form.categories.map((c) => c.name.trim()),
+                                extra ?? "",
+                              ].filter(Boolean),
+                            ),
+                          ].map((name) => (
+                            <option key={name} value={name} />
+                          ))}
+                        </datalist>
                       </label>
                       <button
                         type="button"

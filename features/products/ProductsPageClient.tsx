@@ -33,6 +33,7 @@ import {
   type ProductWorkspaceRow,
 } from "@/lib/products/products-workspace-derived";
 import { listProducts } from "@/lib/products/store";
+import { shopListingWarnings } from "@/lib/shop/shop-listing";
 import type { Product } from "@/lib/products/domain";
 import type { InventoryMovement } from "@/lib/inventory/domain";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
@@ -106,6 +107,36 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
   const [formMode, setFormMode] = useState<"create" | "edit">("create");
   const [inventoryBusy, setInventoryBusy] = useState(false);
   const [inventoryError, setInventoryError] = useState("");
+  // One-click shop listing （一鍵上架/下架） per product row.
+  const [categoryOptions, setCategoryOptions] = useState<string[]>([]);
+  const [shopDraft, setShopDraft] = useState<Record<string, string>>({});
+  const [shopBusy, setShopBusy] = useState<string | null>(null);
+  const [shopMsg, setShopMsg] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
+  useEffect(() => {
+    if (!catalogManager || !organization.id) return;
+    let current = true;
+    fetch(
+      `/api/staff/shop/categories?organizationId=${encodeURIComponent(organization.id)}&locationId=${encodeURIComponent(locationId)}`,
+      { cache: "no-store" },
+    )
+      .then(async (response) => {
+        const data = (await response.json().catch(() => null)) as {
+          categoryOptions?: string[];
+        } | null;
+        if (current && response.ok && data?.categoryOptions) {
+          setCategoryOptions(data.categoryOptions);
+        }
+      })
+      .catch(() => {
+        // Dropdown suggestions only; typing a category still works.
+      });
+    return () => {
+      current = false;
+    };
+  }, [catalogManager, organization.id, locationId]);
+
 
   const locationHints = useMemo(
     () => locations.map((row) => ({ id: row.id, name: row.name })),
@@ -142,6 +173,101 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
   );
 
   const summary = useMemo(() => countProductSummary(rows), [rows]);
+  const shopCategoryOptions = useMemo(
+    () => [
+      ...new Set(
+        [
+          ...categoryOptions,
+          ...rows.map((row) => row.category.trim()),
+          "精油",
+          "保養",
+          "福袋",
+          "沐浴",
+          "新品",
+        ].filter(Boolean),
+      ),
+    ],
+    [categoryOptions, rows],
+  );
+
+  async function setShopVisible(row: ProductWorkspaceRow, visible: boolean) {
+    if (!catalogManager || shopBusy) return;
+    const category = (shopDraft[row.productId] ?? row.category).trim();
+    if (visible && category.length > 20 && category !== row.category.trim()) {
+      setShopMsg((prev) => ({
+        ...prev,
+        [row.productId]: { ok: false, text: "分類名稱請填 20 個字內，未上架" },
+      }));
+      return;
+    }
+    setShopBusy(row.productId);
+    setShopMsg((prev) => {
+      const next = { ...prev };
+      delete next[row.productId];
+      return next;
+    });
+    try {
+      const response = await fetch("/api/staff/shop/categories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          organizationId: organization.id,
+          action: "set-shop-visible",
+          productId: row.productId,
+          isShopVisible: visible,
+          ...(visible ? { category } : {}),
+        }),
+      });
+      const data = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      if (!response.ok) throw new Error(data?.error || "操作未完成，請稍後再試");
+      const warnings = visible
+        ? shopListingWarnings({
+            imageUrl: row.imageUrl,
+            priceMinor: row.priceMinor,
+            category,
+            tracksInventory: row.tracksInventory,
+            stock: row.currentLocationStock,
+            isActive: true,
+          })
+        : [];
+      setShopMsg((prev) => ({
+        ...prev,
+        [row.productId]: {
+          ok: true,
+          text: visible
+            ? warnings.length > 0
+              ? `已上架到商城${category ? `「${category}」` : ""}；提醒：${warnings.join("、")}`
+              : `已上架到商城${category ? `「${category}」` : ""}，會員站重新整理後顯示`
+            : "已從商城下架（商品與分類保留）",
+        },
+      }));
+      setReload((value) => value + 1);
+    } catch (error) {
+      setShopMsg((prev) => ({
+        ...prev,
+        [row.productId]: {
+          ok: false,
+          text: error instanceof Error ? error.message : "操作未完成，請稍後再試",
+        },
+      }));
+    } finally {
+      setShopBusy(null);
+    }
+  }
+
+  const shopControlProps = {
+    canManage: catalogManager,
+    categoryOptions: shopCategoryOptions,
+    draft: shopDraft,
+    busyId: shopBusy,
+    messages: shopMsg,
+    onDraftChange: (productId: string, value: string) =>
+      setShopDraft((prev) => ({ ...prev, [productId]: value })),
+    onSetVisible: (row: ProductWorkspaceRow, visible: boolean) =>
+      void setShopVisible(row, visible),
+  };
 
   const selectedStillVisible = !shouldResetProductSelection({
     selectedProductId,
@@ -300,6 +426,11 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
           <p className="text-sm text-secondary-text">
             管理商品目錄與目前分店庫存
           </p>
+          {catalogManager ? (
+            <p className="text-[12px] text-secondary-text">
+              每列可直接選／填分類並一鍵上架到商城，分類會自動出現在會員站。
+            </p>
+          ) : null}
           {contextLabel ? (
             <p className="text-[12px] text-secondary-text/80">{contextLabel}</p>
           ) : null}
@@ -424,18 +555,20 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
                 data-products-list
                 className="hidden overflow-hidden rounded-2xl border border-border bg-surface min-[1200px]:block"
               >
-                <div className="grid grid-cols-[minmax(180px,1.4fr)_88px_88px_88px_72px_24px] bg-[#FAF7F5]/80 px-4 py-2 text-[11px] text-secondary-text">
+                <div className="grid grid-cols-[minmax(160px,1.2fr)_76px_76px_84px_76px_minmax(240px,1fr)_24px] bg-[#FAF7F5]/80 px-4 py-2 text-[11px] text-secondary-text">
                   <span>商品</span>
                   <span>分類</span>
                   <span>售價</span>
                   <span>目前分店庫存</span>
                   <span>狀態</span>
+                  <span>商城上架</span>
                   <span className="sr-only">開啟</span>
                 </div>
                 {visible.map((row) => (
                   <DesktopRow
                     key={row.productId}
                     row={row}
+                    shop={shopControlProps}
                     selected={selectedProductId === row.productId}
                     onSelect={selectProduct}
                     onPointerDown={selectFromPointer}
@@ -452,6 +585,7 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
                   <MobileCard
                     key={row.productId}
                     row={row}
+                    shop={shopControlProps}
                     last={index === visible.length - 1}
                     selected={selectedProductId === row.productId}
                     onSelect={selectProduct}
@@ -572,8 +706,119 @@ function SummaryCard({
   );
 }
 
+interface ShopControlProps {
+  canManage: boolean;
+  categoryOptions: string[];
+  draft: Record<string, string>;
+  busyId: string | null;
+  messages: Record<string, { ok: boolean; text: string }>;
+  onDraftChange: (productId: string, value: string) => void;
+  onSetVisible: (row: ProductWorkspaceRow, visible: boolean) => void;
+}
+
+function ShopListingControl({
+  row,
+  shop,
+}: {
+  row: ProductWorkspaceRow;
+  shop: ShopControlProps;
+}) {
+  if (!shop.canManage) return null;
+  const category = shop.draft[row.productId] ?? row.category;
+  const categoryChanged = category.trim() !== row.category.trim();
+  const busy = shop.busyId === row.productId;
+  const message = shop.messages[row.productId];
+  const warnings = shopListingWarnings({
+    imageUrl: row.imageUrl,
+    priceMinor: row.priceMinor,
+    category,
+    tracksInventory: row.tracksInventory,
+    stock: row.currentLocationStock,
+    isActive: row.isActive,
+  });
+  const stop = (event: SyntheticEvent<HTMLElement>) => event.stopPropagation();
+  return (
+    <div
+      data-shop-listing-control
+      className="relative z-20 min-w-0"
+      onClick={stop}
+      onPointerDown={stop}
+      onMouseDown={stop}
+      onKeyDown={stop}
+    >
+      <div className="flex flex-wrap items-center gap-1.5">
+        <input
+          className="h-11 min-h-11 w-28 min-w-0 flex-1 rounded-xl border border-border bg-surface px-2.5 text-[13px] text-text"
+          value={category}
+          disabled={busy}
+          list={`shop-categories-${row.productId}`}
+          placeholder="分類（可填新）"
+          aria-label={`商品「${row.name}」商城分類（可選現有或填新分類）`}
+          onChange={(event) => shop.onDraftChange(row.productId, event.target.value)}
+        />
+        <datalist id={`shop-categories-${row.productId}`}>
+          {shop.categoryOptions.map((item) => (
+            <option key={item} value={item} />
+          ))}
+        </datalist>
+        {row.isShopVisible && categoryChanged ? (
+          <>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => shop.onSetVisible(row, true)}
+              className="inline-flex min-h-11 items-center rounded-full bg-[#7a1f2b] px-3 text-[12px] font-medium text-white disabled:opacity-50"
+            >
+              {busy ? "儲存中…" : "更新分類"}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => shop.onSetVisible(row, false)}
+              className="inline-flex min-h-11 items-center rounded-full border border-border bg-surface px-3 text-[12px] font-medium text-text disabled:opacity-50"
+            >
+              下架
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => shop.onSetVisible(row, !row.isShopVisible)}
+            className={
+              row.isShopVisible
+                ? "inline-flex min-h-11 items-center rounded-full border border-border bg-surface px-3 text-[12px] font-medium text-text disabled:opacity-50"
+                : "inline-flex min-h-11 items-center rounded-full bg-[#7a1f2b] px-3 text-[12px] font-medium text-white disabled:opacity-50"
+            }
+          >
+            {busy
+              ? "處理中…"
+              : row.isShopVisible
+                ? "一鍵下架"
+                : "一鍵上架到商城"}
+          </button>
+        )}
+      </div>
+      {!row.isShopVisible && warnings.length > 0 ? (
+        <p className="mt-1 text-[11px] leading-relaxed text-[#A67C3D]">
+          提醒：{warnings.join("、")}（可先上架再補）
+        </p>
+      ) : null}
+      {message ? (
+        <p
+          className={`mt-1 text-[12px] leading-relaxed ${message.ok ? "text-[#5C7F66]" : "text-danger"}`}
+          role={message.ok ? "status" : "alert"}
+        >
+          {message.text}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 interface RowProps {
   row: ProductWorkspaceRow;
+  shop: ShopControlProps;
   selected: boolean;
   last?: boolean;
   onSelect: (id: string) => void;
@@ -583,6 +828,7 @@ interface RowProps {
 
 function DesktopRow({
   row,
+  shop,
   selected,
   onSelect,
   onPointerDown,
@@ -594,7 +840,7 @@ function DesktopRow({
       data-product-id={row.productId}
       aria-pressed={selected}
       className={cn(
-        "relative grid min-h-[74px] cursor-pointer grid-cols-[minmax(180px,1.4fr)_88px_88px_88px_72px_24px] items-center border-b border-[#EFE8E4]/80 px-4 last:border-b-0",
+        "relative grid min-h-[74px] cursor-pointer grid-cols-[minmax(160px,1.2fr)_76px_76px_84px_76px_minmax(240px,1fr)_24px] items-center py-2 border-b border-[#EFE8E4]/80 px-4 last:border-b-0",
         "hover:bg-[#F7F2F0]",
         selected && "bg-[#FBF4F3]",
       )}
@@ -667,6 +913,9 @@ function DesktopRow({
           </span>
         ) : null}
       </div>
+      <div className="relative z-0 pr-1">
+        <ShopListingControl row={row} shop={shop} />
+      </div>
       <div className="pointer-events-none relative z-0 flex justify-end text-secondary-text">
         <ChevronRight className="h-4 w-4" aria-hidden />
       </div>
@@ -676,6 +925,7 @@ function DesktopRow({
 
 function MobileCard({
   row,
+  shop,
   selected,
   last = false,
   onSelect,
@@ -753,6 +1003,11 @@ function MobileCard({
         ) : null}
         <ChevronRight className="h-4 w-4 text-secondary-text" aria-hidden />
       </div>
+      {shop.canManage ? (
+        <div className="mt-2 border-t border-border/60 pt-2">
+          <ShopListingControl row={row} shop={shop} />
+        </div>
+      ) : null}
     </div>
   );
 }
