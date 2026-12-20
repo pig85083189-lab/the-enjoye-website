@@ -56,6 +56,15 @@
  *               /api/public/shop-category-icon-image?path=...). Empty
  *               iconImageUrl = use `icon`. Both fields are always present
  *               in normalized / public-endpoint categories.
+ *   allIcon / allIconImageUrl: the member shop category row's fixed
+ *               「全部」 tile (not a categories[] entry, so it needs its
+ *               own fields for the backend to change it). `allIcon` is a
+ *               single emoji or "" (unset); a non-empty
+ *               `allIconImageUrl` (same upload bucket / proxy / rules as
+ *               categories[].iconImageUrl) takes precedence. Both empty
+ *               means the member site shows the default 🛍️. Both fields
+ *               are always present in normalized / public-endpoint
+ *               shopStyle (and mirrored at the endpoint's top level).
  */
 
 export const SHOP_STYLE_KEY = "shopStyle";
@@ -94,6 +103,10 @@ export interface ShopStyle {
   promo2Title: string;
   promo2Subtitle: string;
   promo2Color: string;
+  /** 「全部」 tile emoji; "" = unset, member site shows 🛍️. */
+  allIcon: string;
+  /** 「全部」 tile uploaded icon image URL; "" = use allIcon / default. */
+  allIconImageUrl: string;
   categoryIcons: Record<ShopStyleCategory, string>;
   banners: ShopBanner[];
   categories: ShopCategory[];
@@ -124,6 +137,9 @@ export const SHOP_BANNER_IMAGE_PATH = "/api/public/shop-banner-image";
 export const SHOP_CATEGORY_ICON_IMAGE_PATH =
   "/api/public/shop-category-icon-image";
 
+/** Emoji the member site shows for 「全部」 when allIcon is unset. */
+export const DEFAULT_SHOP_ALL_ICON = "🛍️";
+
 /** Defaults match what the member shop home shows today. */
 export const DEFAULT_SHOP_STYLE: ShopStyle = {
   bannerTitle: "療癒購物季",
@@ -135,6 +151,8 @@ export const DEFAULT_SHOP_STYLE: ShopStyle = {
   promo2Title: "人氣熱銷",
   promo2Subtitle: "客人最愛回購",
   promo2Color: "#fbe9e4",
+  allIcon: "",
+  allIconImageUrl: "",
   categoryIcons: {
     精油: "🌿",
     保養: "🧴",
@@ -553,6 +571,10 @@ export function normalizeShopStyle(value: unknown): ShopStyle {
       normalizeText(raw.promo2Subtitle, SHOP_STYLE_SUBTITLE_MAX_LENGTH) ??
       DEFAULT_SHOP_STYLE.promo2Subtitle,
     promo2Color: normalizeColor(raw.promo2Color) ?? DEFAULT_SHOP_STYLE.promo2Color,
+    // Invalid / missing 「全部」 icon values clear to unset (default 🛍️
+    // on the member site) rather than smuggling text into the tile.
+    allIcon: normalizeIcon(raw.allIcon) ?? "",
+    allIconImageUrl: normalizeIconImageUrl(raw.allIconImageUrl),
     categoryIcons,
     banners: normalizeShopBanners(raw.banners),
     categories,

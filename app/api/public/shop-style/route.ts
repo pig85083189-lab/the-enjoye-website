@@ -42,7 +42,12 @@ import {
  * category is { id, name, icon, iconImageUrl, visible }: `icon` is a
  * single emoji and a non-empty `iconImageUrl` (uploaded icon image,
  * absolute URL on this origin) takes precedence over the emoji; empty
- * iconImageUrl means show the emoji.
+ * iconImageUrl means show the emoji. The fixed 「全部」 tile is
+ * `shopStyle.allIcon` (single emoji, "" = unset) /
+ * `shopStyle.allIconImageUrl` (uploaded image, absolute URL on this
+ * origin, takes precedence; "" = use the emoji); both empty means the
+ * member site shows the default 🛍️. The same two fields are mirrored
+ * at the top level (allIcon / allIconImageUrl).
  * No cache: a one-click listing shows its category on next refresh.
  *
  * `locationId` may be omitted when the organization has a single
@@ -72,8 +77,14 @@ function reply(
       origin,
     ),
   }));
+  const allIconImageUrl = resolveShopCategoryIconImageUrl(
+    style.allIconImageUrl ?? "",
+    origin,
+  );
   const shopStyle: ShopStyle = {
     ...style,
+    allIcon: style.allIcon ?? "",
+    allIconImageUrl,
     banners: style.banners.map((banner) => ({
       ...banner,
       imageUrl: resolveShopBannerImageUrl(banner.imageUrl, origin),
@@ -81,7 +92,14 @@ function reply(
     categories,
   };
   return Response.json(
-    { shopStyle, source, autoCategories: categories, categories },
+    {
+      shopStyle,
+      source,
+      autoCategories: categories,
+      categories,
+      allIcon: shopStyle.allIcon,
+      allIconImageUrl,
+    },
     { headers },
   );
 }
