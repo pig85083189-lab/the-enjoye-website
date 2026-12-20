@@ -34,7 +34,8 @@
  *               public proxy URL /api/public/shop-banner-image?path=...
  *               (absolute on this backend's origin when stored; the public
  *               endpoint rewrites it to its own origin).
- *   categories: [{ id, name, icon, visible }]  — array order is display
+ *   categories: [{ id, name, icon, iconImageUrl, visible }]  — array
+ *               order is display
  *               order. `name` is the value stored on products.category.
  *               AUTO categories are primary: the public endpoint derives
  *               them from shop-visible products' category values (deduped,
@@ -47,6 +48,14 @@
  *               product category is never blocked by the stored list.
  *               Icons auto-map （精油🌿 保養🧴 福袋🎁 沐浴🛁 新品✨, other
  *               🛍️); a manually stored icon wins over the auto icon.
+ *               `icon` is a single emoji (library or custom); when
+ *               `iconImageUrl` is non-empty the member site shows that
+ *               image instead (uploaded icon, square transparent PNG
+ *               recommended 256x256, stored in the same bucket under
+ *               {organization_id}/shop-category-icons/... and served via
+ *               /api/public/shop-category-icon-image?path=...). Empty
+ *               iconImageUrl = use `icon`. Both fields are always present
+ *               in normalized / public-endpoint categories.
  */
 
 export const SHOP_STYLE_KEY = "shopStyle";
@@ -65,7 +74,13 @@ export interface ShopCategory {
   id: string;
   /** Stored verbatim on products.category. */
   name: string;
+  /** Single emoji; shown when iconImageUrl is empty. */
   icon: string;
+  /**
+   * Uploaded icon image URL; "" (or absent in older stored data) means
+   * use `icon`. Normalized/public categories always carry this field.
+   */
+  iconImageUrl?: string;
   visible: boolean;
 }
 
@@ -86,21 +101,28 @@ export interface ShopStyle {
 
 /** Default managed categories; names/icons match the member shop tiles. */
 export const DEFAULT_SHOP_CATEGORIES: ShopCategory[] = [
-  { id: "cat-essential-oil", name: "精油", icon: "🌿", visible: true },
-  { id: "cat-skincare", name: "保養", icon: "🧴", visible: true },
-  { id: "cat-lucky-bag", name: "福袋", icon: "🎁", visible: true },
-  { id: "cat-bath", name: "沐浴", icon: "🛁", visible: true },
-  { id: "cat-new", name: "新品", icon: "✨", visible: true },
+  { id: "cat-essential-oil", name: "精油", icon: "🌿", iconImageUrl: "", visible: true },
+  { id: "cat-skincare", name: "保養", icon: "🧴", iconImageUrl: "", visible: true },
+  { id: "cat-lucky-bag", name: "福袋", icon: "🎁", iconImageUrl: "", visible: true },
+  { id: "cat-bath", name: "沐浴", icon: "🛁", iconImageUrl: "", visible: true },
+  { id: "cat-new", name: "新品", icon: "✨", iconImageUrl: "", visible: true },
 ];
 
 export const SHOP_BANNER_MAX_COUNT = 10;
 export const SHOP_CATEGORY_MAX_COUNT = 30;
 export const SHOP_CATEGORY_NAME_MAX_LENGTH = 20;
 export const SHOP_BANNER_IMAGE_URL_MAX_LENGTH = 1000;
+export const SHOP_CATEGORY_ICON_IMAGE_URL_MAX_LENGTH = 1000;
+/** Uploaded category-icon size cap (bytes); icons are small artwork. */
+export const SHOP_CATEGORY_ICON_MAX_BYTES = 1024 * 1024;
 export const SHOP_BANNER_LINK_URL_MAX_LENGTH = 500;
 
 /** Public proxy path serving an uploaded shop banner image. */
 export const SHOP_BANNER_IMAGE_PATH = "/api/public/shop-banner-image";
+
+/** Public proxy path serving an uploaded shop category icon image. */
+export const SHOP_CATEGORY_ICON_IMAGE_PATH =
+  "/api/public/shop-category-icon-image";
 
 /** Defaults match what the member shop home shows today. */
 export const DEFAULT_SHOP_STYLE: ShopStyle = {
@@ -138,7 +160,7 @@ export const SHOP_STYLE_COLOR_PRESETS: Array<{ label: string; hex: string }> = [
   { label: "霧藍", hex: "#b9cdd6" },
 ];
 
-/** Healing-themed emoji choices for the category tiles. */
+/** Healing/beauty emoji library for the category tiles (45 choices). */
 export const SHOP_STYLE_EMOJI_OPTIONS: string[] = [
   "🌿",
   "🧴",
@@ -158,6 +180,33 @@ export const SHOP_STYLE_EMOJI_OPTIONS: string[] = [
   "⭐",
   "🛍️",
   "💖",
+  "🌺",
+  "🌻",
+  "🌷",
+  "🪻",
+  "🍀",
+  "🌱",
+  "🫒",
+  "🥥",
+  "🍋",
+  "🍊",
+  "🫐",
+  "🍓",
+  "🌹",
+  "💐",
+  "🧼",
+  "💅",
+  "💄",
+  "🪞",
+  "🎀",
+  "💎",
+  "🔮",
+  "☀️",
+  "🌈",
+  "🦋",
+  "🐚",
+  "🧖",
+  "🪮",
 ];
 
 export const SHOP_STYLE_TITLE_MAX_LENGTH = 30;
@@ -176,12 +225,31 @@ function normalizeColor(value: unknown): string | null {
   return /^#[0-9a-f]{6}$/.test(hex) ? hex : null;
 }
 
-function normalizeIcon(value: unknown): string | null {
-  if (typeof value !== "string") return null;
+/**
+ * A category icon must be exactly one emoji grapheme (ZWJ / skin-tone /
+ * variation-selector sequences count as one). Plain text, CJK, digits,
+ * multiple emoji and markup are rejected, so a custom-emoji field can
+ * never smuggle a long label into the member shop tiles.
+ */
+export function isValidShopCategoryEmoji(value: unknown): value is string {
+  if (typeof value !== "string") return false;
   const icon = value.trim();
-  // One emoji (some are multi-codepoint); reject anything text-like.
-  if (!icon || icon.length > 8 || /[\s<>]/.test(icon)) return null;
-  return icon;
+  if (!icon || icon.length > 16 || /[\s<>]/.test(icon)) return false;
+  if (/[\p{L}\p{N}]/u.test(icon)) return false;
+  if (!/\p{Extended_Pictographic}/u.test(icon)) return false;
+  try {
+    const segmenter = new Intl.Segmenter(undefined, {
+      granularity: "grapheme",
+    });
+    return [...segmenter.segment(icon)].length === 1;
+  } catch {
+    return icon.length <= 8;
+  }
+}
+
+function normalizeIcon(value: unknown): string | null {
+  if (!isValidShopCategoryEmoji(value)) return null;
+  return value.trim();
 }
 
 
@@ -204,6 +272,28 @@ export function isValidShopBannerImageUrl(value: unknown): value is string {
   if (/[\s<>"]/.test(url)) return false;
   if (url.startsWith(`${SHOP_BANNER_IMAGE_PATH}?path=`)) return true;
   return /^https?:\/\/[^/\s]+/.test(url);
+}
+
+/**
+ * A category icon image must be a full http(s) URL or this backend's
+ * public category-icon proxy path (same rule as banner images).
+ * Empty is handled by the caller (means "use the emoji").
+ */
+export function isValidShopCategoryIconImageUrl(
+  value: unknown,
+): value is string {
+  if (typeof value !== "string") return false;
+  const url = value.trim();
+  if (!url || url.length > SHOP_CATEGORY_ICON_IMAGE_URL_MAX_LENGTH) {
+    return false;
+  }
+  if (/[\s<>"]/.test(url)) return false;
+  if (url.startsWith(`${SHOP_CATEGORY_ICON_IMAGE_PATH}?path=`)) return true;
+  return /^https?:\/\/[^/\s]+/.test(url);
+}
+
+function normalizeIconImageUrl(value: unknown): string {
+  return isValidShopCategoryIconImageUrl(value) ? value.trim() : "";
 }
 
 /** Banner link: empty, a site path ("/...", never "//...") or http(s). */
@@ -275,6 +365,7 @@ export function normalizeShopCategories(
       id,
       name,
       icon: normalizeIcon(raw.icon) ?? "✨",
+      iconImageUrl: normalizeIconImageUrl(raw.iconImageUrl),
       visible: raw.visible !== false,
     });
   }
@@ -332,6 +423,7 @@ export function deriveAutoShopCategories(
       id,
       name,
       icon: manual?.icon || defaultShopCategoryIcon(name),
+      iconImageUrl: normalizeIconImageUrl(manual?.iconImageUrl),
       visible: manual ? manual.visible !== false : true,
     };
   });
@@ -346,7 +438,10 @@ export function mergeProductCategories(
   categories: ShopCategory[],
   productCategoryNames: Iterable<string | null | undefined>,
 ): ShopCategory[] {
-  const merged = categories.map((category) => ({ ...category }));
+  const merged = categories.map((category) => ({
+    ...category,
+    iconImageUrl: normalizeIconImageUrl(category.iconImageUrl),
+  }));
   const seen = new Set(merged.map((category) => category.name));
   for (const rawName of productCategoryNames) {
     if (merged.length >= SHOP_CATEGORY_MAX_COUNT) break;
@@ -354,7 +449,13 @@ export function mergeProductCategories(
     if (!name || name.length > SHOP_CATEGORY_NAME_MAX_LENGTH) continue;
     if (seen.has(name)) continue;
     seen.add(name);
-    merged.push({ id: `cat-${name}`, name, icon: defaultShopCategoryIcon(name), visible: true });
+    merged.push({
+      id: `cat-${name}`,
+      name,
+      icon: defaultShopCategoryIcon(name),
+      iconImageUrl: "",
+      visible: true,
+    });
   }
   return merged;
 }
@@ -366,16 +467,37 @@ export function mergeProductCategories(
  * its own origin so a domain change does not break saved banners.
  * External image URLs pass through unchanged.
  */
-export function resolveShopBannerImageUrl(
+function resolveProxyImageUrl(
   imageUrl: string,
   origin: string,
+  proxyPath: string,
 ): string {
-  const proxyAt = imageUrl.indexOf(`${SHOP_BANNER_IMAGE_PATH}?path=`);
+  const proxyAt = imageUrl.indexOf(`${proxyPath}?path=`);
   if (proxyAt === 0) return `${origin}${imageUrl}`;
   if (proxyAt > 0 && /^https?:\/\/[^/]+$/.test(imageUrl.slice(0, proxyAt))) {
     return `${origin}${imageUrl.slice(proxyAt)}`;
   }
   return imageUrl;
+}
+
+export function resolveShopBannerImageUrl(
+  imageUrl: string,
+  origin: string,
+): string {
+  return resolveProxyImageUrl(imageUrl, origin, SHOP_BANNER_IMAGE_PATH);
+}
+
+/** Same origin rewrite for an uploaded category icon image URL. */
+export function resolveShopCategoryIconImageUrl(
+  imageUrl: string,
+  origin: string,
+): string {
+  if (!imageUrl) return "";
+  return resolveProxyImageUrl(
+    imageUrl,
+    origin,
+    SHOP_CATEGORY_ICON_IMAGE_PATH,
+  );
 }
 
 /**

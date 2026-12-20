@@ -9,6 +9,7 @@ import {
   normalizeShopStyle,
   readShopStyle,
   resolveShopBannerImageUrl,
+  resolveShopCategoryIconImageUrl,
   type ShopCategory,
   type ShopStyle,
 } from "@/lib/shop/shop-style";
@@ -37,7 +38,11 @@ import {
  * category is never blocked by the stored list. `shopStyle.categories`,
  * `autoCategories` and top-level `categories` all carry this same auto
  * list; the member site shows 全部 plus these (visible only). Icons
- * auto-map （精油🌿 保養🧴 福袋🎁 沐浴🛁 新品✨, other 🛍️).
+ * auto-map （精油🌿 保養🧴 福袋🎁 沐浴🛁 新品✨, other 🛍️). Each
+ * category is { id, name, icon, iconImageUrl, visible }: `icon` is a
+ * single emoji and a non-empty `iconImageUrl` (uploaded icon image,
+ * absolute URL on this origin) takes precedence over the emoji; empty
+ * iconImageUrl means show the emoji.
  * No cache: a one-click listing shows its category on next refresh.
  *
  * `locationId` may be omitted when the organization has a single
@@ -60,7 +65,13 @@ function reply(
   autoCategories: ShopCategory[],
 ) {
   const origin = new URL(request.url).origin;
-  const categories = autoCategories.map((category) => ({ ...category }));
+  const categories = autoCategories.map((category) => ({
+    ...category,
+    iconImageUrl: resolveShopCategoryIconImageUrl(
+      category.iconImageUrl ?? "",
+      origin,
+    ),
+  }));
   const shopStyle: ShopStyle = {
     ...style,
     banners: style.banners.map((banner) => ({

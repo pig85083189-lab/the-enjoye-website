@@ -18,7 +18,14 @@
  * categories here are only advanced overrides (icon/order/hidden) and
  * are never a required step — a category with no shop-visible product
  * is not shown to members. Banner uploads reuse the Finance storage
- * bucket `special-activity-media` via /api/staff/shop/banner-media. A
+ * bucket `special-activity-media` via /api/staff/shop/banner-media.
+ * Category icons: pick from the emoji library, type one custom emoji,
+ * or upload an icon image (square transparent PNG 256x256 recommended,
+ * 1 MB max) via /api/staff/shop/category-icon-media into the same
+ * bucket under {org}/shop-category-icons/...; stored as
+ * categories[].iconImageUrl ("" = use the emoji in categories[].icon).
+ * Picking/typing an emoji clears the image; removing the image falls
+ * back to the emoji. A
  * category name is the value on products.category, so on save,
  * renames/deletes are synced to products first via
  * /api/staff/shop/categories (rename moves products to the new name,
@@ -51,6 +58,8 @@ import {
   effectiveShopStyle,
   hasShopStyle,
   isValidShopBannerImageUrl,
+  isValidShopCategoryEmoji,
+  isValidShopCategoryIconImageUrl,
   isValidShopBannerLinkUrl,
   normalizeShopStyle,
   withShopStyle,
@@ -165,6 +174,13 @@ export function ShopStyleSettings({
     Record<string, { ok: boolean; text: string }>
   >({});
   const [uploading, setUploading] = useState(false);
+  const [iconUploadingId, setIconUploadingId] = useState<string | null>(null);
+  const [iconMsg, setIconMsg] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
+  const [customEmojiDraft, setCustomEmojiDraft] = useState<
+    Record<string, string>
+  >({});
   const [uploadMsg, setUploadMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [previewBanner, setPreviewBanner] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -386,6 +402,23 @@ export function ShopStyleSettings({
         return;
       }
       names.add(name);
+      if (!isValidShopCategoryEmoji(category.icon)) {
+        setMsg({
+          ok: false,
+          text: `分類「${name}」的圖示請選一個 emoji 或輸入單一 emoji（不要文字），未儲存。`,
+        });
+        return;
+      }
+      if (
+        category.iconImageUrl &&
+        !isValidShopCategoryIconImageUrl(category.iconImageUrl)
+      ) {
+        setMsg({
+          ok: false,
+          text: `分類「${name}」的圖示圖片不正確，請重新上傳或移除圖片，未儲存。`,
+        });
+        return;
+      }
     }
     if (catalogError) {
       setMsg({ ok: false, text: `${catalogError}未儲存。` });
@@ -411,7 +444,7 @@ export function ShopStyleSettings({
   function resetToDefault() {
     if (
       !window.confirm(
-        "確定回復預設商城樣式？自訂的橫幅圖、標題、顏色與分類圖示／排序／隱藏設定會清除；商品本身的分類不會改，已上架商品的分類仍會自動顯示。",
+        "確定回復預設商城樣式？自訂的橫幅圖、標題、顏色與分類圖示（emoji 與上傳圖片）／排序／隱藏設定會清除；商品本身的分類不會改，已上架商品的分類仍會自動顯示。",
       )
     ) {
       return;
@@ -471,6 +504,80 @@ export function ShopStyleSettings({
         });
       }
     }
+  }
+
+  async function uploadCategoryIcon(index: number, file: File | null) {
+    if (!file) return;
+    const category = form.categories[index];
+    if (!category) return;
+    setIconUploadingId(category.id);
+    setIconMsg((prev) => {
+      const next = { ...prev };
+      delete next[category.id];
+      return next;
+    });
+    try {
+      const body = new FormData();
+      body.set("organizationId", organizationId);
+      body.set("file", file);
+      const response = await fetch("/api/staff/shop/category-icon-media", {
+        method: "POST",
+        body,
+      });
+      const data = (await response.json().catch(() => null)) as {
+        imageUrl?: string;
+        error?: string;
+      } | null;
+      if (!response.ok || !data?.imageUrl) {
+        setIconMsg((prev) => ({
+          ...prev,
+          [category.id]: {
+            ok: false,
+            text: data?.error || "圖示圖片上傳失敗，請稍後再試。",
+          },
+        }));
+        return;
+      }
+      setCategory(index, { iconImageUrl: data.imageUrl });
+      setIconMsg((prev) => ({
+        ...prev,
+        [category.id]: {
+          ok: true,
+          text: "圖示圖片已上傳，按下方「儲存商城樣式」後會員站才會顯示。",
+        },
+      }));
+    } catch {
+      setIconMsg((prev) => ({
+        ...prev,
+        [category.id]: { ok: false, text: "圖示圖片上傳失敗，請稍後再試。" },
+      }));
+    } finally {
+      setIconUploadingId(null);
+    }
+  }
+
+  function applyCustomEmoji(index: number) {
+    const category = form.categories[index];
+    if (!category) return;
+    const draft = (customEmojiDraft[category.id] ?? "").trim();
+    if (!isValidShopCategoryEmoji(draft)) {
+      setIconMsg((prev) => ({
+        ...prev,
+        [category.id]: {
+          ok: false,
+          text: "請輸入單一 emoji（例如 🦄），不要文字或多個 emoji。",
+        },
+      }));
+      return;
+    }
+    setCategory(index, { icon: draft, iconImageUrl: "" });
+    setIconMsg((prev) => ({
+      ...prev,
+      [category.id]: {
+        ok: true,
+        text: `已改用 ${draft}，按下方「儲存商城樣式」後生效。`,
+      },
+    }));
   }
 
   async function assignProductCategory(product: ShopProductRow) {
@@ -628,9 +735,18 @@ export function ShopStyleSettings({
                     key={category.id}
                     className="min-w-16 flex-1 rounded-xl border border-border px-1 py-2 text-[12px] font-medium text-text"
                   >
-                    <span aria-hidden className="block text-[20px]">
-                      {category.icon}
-                    </span>
+                    {category.iconImageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={category.iconImageUrl}
+                        alt=""
+                        className="mx-auto block h-7 w-7 object-contain"
+                      />
+                    ) : (
+                      <span aria-hidden className="block text-[20px]">
+                        {category.icon}
+                      </span>
+                    )}
                     {category.name || "（分類）"}
                   </div>
                 ))}
@@ -897,6 +1013,9 @@ export function ShopStyleSettings({
                 分類會依已上架商品自動產生，不用先在這裡新增：在商品管理一鍵上架時選／填分類即可，
                 新分類會自己出現在會員站。沒有上架商品的分類不會顯示。
                 這裡只是進階調整圖示、排序與隱藏；關掉「顯示」只是不在分類列出現，商品還在。
+                圖示可從圖示庫選 emoji、自己輸入單一 emoji，或上傳自己的圖示圖片
+                （正方形透明 PNG、建議 256×256，1 MB 以內）；有圖片時會員站顯示圖片，
+                移除圖片就改回 emoji。
                 改名按儲存後，使用該分類的商品會一起改成新名稱，不會消失。
                 刪除分類按儲存後，使用該分類的商品會改為未分類（商品不刪除）。
               </p>
@@ -921,18 +1040,39 @@ export function ShopStyleSettings({
                       : "進階設定・尚無已上架商品（不會顯示）"}
                   </span>
                   <div className="flex items-end gap-2">
+                    <span
+                      aria-hidden
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border text-[22px]"
+                    >
+                      {category.iconImageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={category.iconImageUrl}
+                          alt=""
+                          className="h-8 w-8 object-contain"
+                        />
+                      ) : (
+                        category.icon
+                      )}
+                    </span>
                     <label className="w-24 shrink-0 text-[12px] text-secondary-text">
-                      圖示
+                      圖示庫
                       <select
                         className={inputCls}
                         value={category.icon}
-                        disabled={disabled}
-                        aria-label={`分類「${category.name}」圖示`}
+                        disabled={disabled || iconUploadingId === category.id}
+                        aria-label={`分類「${category.name}」圖示庫`}
                         onChange={(event) =>
-                          setCategory(index, { icon: event.target.value })
+                          setCategory(index, {
+                            icon: event.target.value,
+                            iconImageUrl: "",
+                          })
                         }
                       >
-                        {SHOP_STYLE_EMOJI_OPTIONS.map((emoji) => (
+                        {(SHOP_STYLE_EMOJI_OPTIONS.includes(category.icon)
+                          ? SHOP_STYLE_EMOJI_OPTIONS
+                          : [category.icon, ...SHOP_STYLE_EMOJI_OPTIONS]
+                        ).map((emoji) => (
                           <option key={emoji} value={emoji}>
                             {emoji}
                           </option>
@@ -963,6 +1103,89 @@ export function ShopStyleSettings({
                       顯示
                     </label>
                   </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label className="w-32 shrink-0 text-[12px] text-secondary-text">
+                      自訂 emoji
+                      <input
+                        className={inputCls}
+                        value={customEmojiDraft[category.id] ?? ""}
+                        maxLength={16}
+                        disabled={disabled || iconUploadingId === category.id}
+                        placeholder="例：🦄"
+                        aria-label={`分類「${category.name}」自訂 emoji`}
+                        onChange={(event) =>
+                          setCustomEmojiDraft((prev) => ({
+                            ...prev,
+                            [category.id]: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className={smallBtn}
+                      disabled={disabled || iconUploadingId === category.id}
+                      onClick={() => applyCustomEmoji(index)}
+                    >
+                      套用 emoji
+                    </button>
+                    <label
+                      className={`${smallBtn} cursor-pointer ${
+                        disabled || iconUploadingId === category.id
+                          ? "pointer-events-none opacity-50"
+                          : ""
+                      }`}
+                    >
+                      {iconUploadingId === category.id
+                        ? "上傳中…"
+                        : category.iconImageUrl
+                          ? "換圖示圖片"
+                          : "上傳圖示圖片"}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        className="hidden"
+                        disabled={disabled || iconUploadingId === category.id}
+                        aria-label={`分類「${category.name}」上傳圖示圖片`}
+                        onChange={(event) => {
+                          void uploadCategoryIcon(
+                            index,
+                            event.target.files?.[0] ?? null,
+                          );
+                          event.target.value = "";
+                        }}
+                      />
+                    </label>
+                    {category.iconImageUrl ? (
+                      <button
+                        type="button"
+                        className={smallBtn}
+                        disabled={disabled || iconUploadingId === category.id}
+                        onClick={() =>
+                          setCategory(index, { iconImageUrl: "" })
+                        }
+                      >
+                        移除圖片（改用 emoji）
+                      </button>
+                    ) : null}
+                  </div>
+                  <p className="text-[12px] leading-relaxed text-secondary-text">
+                    圖示圖片建議正方形透明 PNG 256×256，png／jpg／webp／gif、1
+                    MB 以內。有圖片時會員站顯示圖片；選圖示庫或套用自訂 emoji
+                    會改回 emoji。改完按下方「儲存商城樣式」。
+                  </p>
+                  {iconMsg[category.id] ? (
+                    <p
+                      className={`text-[13px] ${
+                        iconMsg[category.id].ok
+                          ? "text-[#5C7F66]"
+                          : "text-danger"
+                      }`}
+                      role={iconMsg[category.id].ok ? undefined : "alert"}
+                    >
+                      {iconMsg[category.id].text}
+                    </p>
+                  ) : null}
                   <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
@@ -1026,6 +1249,7 @@ export function ShopStyleSettings({
                           id: crypto.randomUUID(),
                           name,
                           icon: "🛍️",
+                          iconImageUrl: "",
                           visible: true,
                         },
                       ],
@@ -1127,7 +1351,7 @@ export function ShopStyleSettings({
             <button
               type="button"
               className={primaryBtn}
-              disabled={disabled || uploading}
+              disabled={disabled || uploading || iconUploadingId !== null}
               onClick={() => void saveForm()}
             >
               {busy ? "儲存中…" : "儲存商城樣式"}
