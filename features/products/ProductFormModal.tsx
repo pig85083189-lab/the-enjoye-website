@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { parseMoneyInput } from "@/lib/commerce/money";
 import { PRODUCT_CATEGORY_SUGGESTIONS } from "@/lib/products/domain";
 import { writeFormalProduct } from "@/lib/products/formal-product-client";
+import { shopListingWarnings } from "@/lib/shop/shop-listing";
 import type { ProductWorkspaceRow } from "@/lib/products/products-workspace-derived";
 
 type FormState = {
@@ -80,10 +81,13 @@ export function ProductFormModal({
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  // Managed shop categories (商城樣式 → 商品分類管理) for this store.
-  // Null = not loaded / unavailable: fall back to the free-text field so
-  // product editing never breaks because of the category list.
-  const [managedCategories, setManagedCategories] = useState<string[] | null>(null);
+  // Existing category names for the dropdown (auto categories from
+  // shop-visible products, every product category, manual overrides and
+  // defaults). Typing a new name is always allowed: after saving a
+  // shop-visible product it becomes a new auto category by itself.
+  const [categoryOptions, setCategoryOptions] = useState<string[]>([
+    ...PRODUCT_CATEGORY_SUGGESTIONS,
+  ]);
 
   useEffect(() => {
     if (!open || !organizationId) return;
@@ -94,16 +98,21 @@ export function ProductFormModal({
     )
       .then(async (response) => {
         const data = (await response.json().catch(() => null)) as {
+          categoryOptions?: string[];
           categories?: Array<{ name?: string }>;
         } | null;
-        if (!current) return;
-        const names = (data?.categories ?? [])
-          .map((category) => category.name?.trim() ?? "")
+        if (!current || !response.ok) return;
+        const names = [
+          ...(data?.categoryOptions ?? []),
+          ...(data?.categories ?? []).map((category) => category.name ?? ""),
+          ...PRODUCT_CATEGORY_SUGGESTIONS,
+        ]
+          .map((name) => name.trim())
           .filter(Boolean);
-        setManagedCategories(response.ok && names.length > 0 ? names : null);
+        if (names.length > 0) setCategoryOptions([...new Set(names)]);
       })
       .catch(() => {
-        if (current) setManagedCategories(null);
+        // Keep the suggestion fallback; editing never breaks on this.
       });
     return () => {
       current = false;
@@ -123,6 +132,14 @@ export function ProductFormModal({
     }
     if (!form.name.trim()) {
       setError("請輸入商品名稱");
+      return;
+    }
+    const category = form.category.trim();
+    if (
+      category.length > 20 &&
+      category !== (editing?.category.trim() ?? "")
+    ) {
+      setError("分類名稱請填 20 個字內，商城分類才會自動顯示");
       return;
     }
     setBusy(true);
@@ -203,43 +220,25 @@ export function ProductFormModal({
               />
             </label>
             <label className="text-[12px] text-secondary-text">
-              分類
-              {managedCategories ? (
-                <select
-                  className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text bg-surface"
-                  value={form.category}
-                  onChange={(event) =>
-                    setForm((prev) => ({ ...prev, category: event.target.value }))
-                  }
-                >
-                  <option value="">未分類</option>
-                  {form.category && !managedCategories.includes(form.category) ? (
-                    <option value={form.category}>{form.category}（目前）</option>
-                  ) : null}
-                  {managedCategories.map((item) => (
-                    <option key={item} value={item}>
-                      {item}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <>
-                  <input
-                    className="mt-1 h-10 min-h-10 w-full rounded-xl border border-border px-3 text-[14px] text-text"
-                    value={form.category}
-                    onChange={(event) =>
-                      setForm((prev) => ({ ...prev, category: event.target.value }))
-                    }
-                    list="product-workspace-categories"
-                    placeholder="精油"
-                  />
-                  <datalist id="product-workspace-categories">
-                    {PRODUCT_CATEGORY_SUGGESTIONS.map((item) => (
-                      <option key={item} value={item} />
-                    ))}
-                  </datalist>
-                </>
-              )}
+              分類（可選現有，或直接填新分類）
+              <input
+                className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                value={form.category}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, category: event.target.value }))
+                }
+                list="product-workspace-categories"
+                placeholder="例：精油（填新名稱也可以）"
+                aria-label="分類（可選現有，或直接填新分類）"
+              />
+              <datalist id="product-workspace-categories">
+                {categoryOptions.map((item) => (
+                  <option key={item} value={item} />
+                ))}
+              </datalist>
+              <span className="mt-1 block text-[11px] leading-relaxed">
+                商品上架到商城後，這個分類會自動出現在會員站，不用另外新增分類。
+              </span>
             </label>
           </div>
           <div className="grid gap-3 min-[480px]:grid-cols-2">
@@ -294,6 +293,27 @@ export function ProductFormModal({
               />
               在會員商城上架（客人可加入購物車）
             </label>
+            {form.isShopVisible
+              ? (() => {
+                  const warnings = shopListingWarnings({
+                    imageUrl: form.imageUrl,
+                    priceMinor: parseMoneyInput(form.price) ?? 0,
+                    category: form.category,
+                    tracksInventory: form.tracksInventory,
+                    stock: null,
+                    isActive: form.isActive,
+                  });
+                  return warnings.length > 0 ? (
+                    <p className="mb-2 text-[12px] leading-relaxed text-[#A67C3D]" role="status">
+                      上架提醒：{warnings.join("、")}。可以先上架，之後再補。
+                    </p>
+                  ) : (
+                    <p className="mb-2 text-[12px] text-[#5C7F66]" role="status">
+                      圖片、價格與分類都有，儲存後就會出現在商城對應分類。
+                    </p>
+                  );
+                })()
+              : null}
             <label className="text-[12px] text-secondary-text">
               商品圖片網址
               <input

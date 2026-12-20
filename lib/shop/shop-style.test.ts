@@ -9,6 +9,8 @@ import {
   hasShopStyle,
   isValidShopBannerImageUrl,
   isValidShopBannerLinkUrl,
+  defaultShopCategoryIcon,
+  deriveAutoShopCategories,
   mergeProductCategories,
   normalizeShopStyle,
   readShopStyle,
@@ -160,9 +162,9 @@ describe("shop style", () => {
     expect(style.categories[2].visible).toBe(true);
     // Legacy categoryIcons stay in step with managed categories.
     expect(style.categoryIcons["精油"]).toBe("🪷");
-    expect(normalizeShopStyle({ categories: [] }).categories).toEqual(
-      DEFAULT_SHOP_CATEGORIES,
-    );
+    // Explicitly stored empty = no manual overrides (auto categories
+    // from products still show); missing/invalid still gains defaults.
+    expect(normalizeShopStyle({ categories: [] }).categories).toEqual([]);
     expect(normalizeShopStyle({ categories: "nope" }).categories).toEqual(
       DEFAULT_SHOP_CATEGORIES,
     );
@@ -190,7 +192,38 @@ describe("shop style", () => {
       "新品",
       "臉部保養",
     ]);
-    expect(merged.at(-1)).toMatchObject({ visible: true, icon: "✨" });
+    expect(merged.at(-1)).toMatchObject({ visible: true, icon: "🧴" });
+  });
+
+  it("auto categories come only from shop-visible product categories", () => {
+    const auto = deriveAutoShopCategories(
+      ["精油", "", null, "香氛", "精油", "  保養 ", undefined],
+      [
+        { id: "m1", name: "保養", icon: "🪷", visible: true },
+        { id: "m2", name: "沐浴", icon: "🛁", visible: true },
+        { id: "m3", name: "香氛", icon: "🕯️", visible: false },
+      ],
+    );
+    // Manual order first for covered names, then first appearance;
+    // 沐浴 has no product so it never shows; hidden stays hidden.
+    expect(auto.map((c) => [c.name, c.icon, c.visible])).toEqual([
+      ["保養", "🪷", true],
+      ["香氛", "🕯️", false],
+      ["精油", "🌿", true],
+    ]);
+    expect(deriveAutoShopCategories([], DEFAULT_SHOP_CATEGORIES)).toEqual([]);
+    expect(deriveAutoShopCategories(["", null])).toEqual([]);
+  });
+
+  it("auto icons map known categories and default others to 🛍️", () => {
+    expect(defaultShopCategoryIcon("精油")).toBe("🌿");
+    expect(defaultShopCategoryIcon("保養")).toBe("🧴");
+    expect(defaultShopCategoryIcon("福袋")).toBe("🎁");
+    expect(defaultShopCategoryIcon("沐浴")).toBe("🛁");
+    expect(defaultShopCategoryIcon("新品")).toBe("✨");
+    expect(defaultShopCategoryIcon("臉部保養")).toBe("🧴");
+    expect(defaultShopCategoryIcon("香氛蠟燭")).toBe("🛍️");
+    expect(deriveAutoShopCategories(["香氛蠟燭"])[0].icon).toBe("🛍️");
   });
 
   it("rewrites uploaded banner images onto the serving origin only", () => {

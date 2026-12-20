@@ -35,13 +35,18 @@
  *               (absolute on this backend's origin when stored; the public
  *               endpoint rewrites it to its own origin).
  *   categories: [{ id, name, icon, visible }]  — array order is display
- *               order. `name` is the value stored on products.category, so
- *               renaming a category must also rename it on products (the
- *               backend does this via /api/staff/shop/categories) or those
- *               products would fall out of every category. Unset means the
- *               five defaults below; product categories that are not in the
- *               managed list are merged in (mergeProductCategories) so an
- *               existing product's category is never silently lost.
+ *               order. `name` is the value stored on products.category.
+ *               AUTO categories are primary: the public endpoint derives
+ *               them from shop-visible products' category values (deduped,
+ *               empty excluded), so listing a product with a category is
+ *               enough — no manual category setup step. The stored
+ *               categories are only advanced overrides (icon / order /
+ *               hidden, plus rename/delete syncing products via
+ *               /api/staff/shop/categories); a stored category with no
+ *               shop-visible product is never shown to members, and a new
+ *               product category is never blocked by the stored list.
+ *               Icons auto-map （精油🌿 保養🧴 福袋🎁 沐浴🛁 新品✨, other
+ *               🛍️); a manually stored icon wins over the auto icon.
  */
 
 export const SHOP_STYLE_KEY = "shopStyle";
@@ -245,7 +250,10 @@ export function normalizeShopCategories(
       icon:
         categoryIcons[category.name as ShopStyleCategory] ?? category.icon,
     }));
-  if (!Array.isArray(value) || value.length === 0) return defaults();
+  if (!Array.isArray(value)) return defaults();
+  // An explicitly stored empty list means "no manual overrides" — auto
+  // categories from products still show; do not resurrect the defaults.
+  if (value.length === 0) return [];
   const categories: ShopCategory[] = [];
   const seenNames = new Set<string>();
   const seenIds = new Set<string>();
@@ -270,7 +278,63 @@ export function normalizeShopCategories(
       visible: raw.visible !== false,
     });
   }
-  return categories.length > 0 ? categories : defaults();
+  return categories;
+}
+
+/** Auto icon for a category name; manual stored icons override this. */
+export function defaultShopCategoryIcon(name: string): string {
+  const text = name.trim();
+  for (const category of DEFAULT_SHOP_CATEGORIES) {
+    if (text === category.name) return category.icon;
+  }
+  // e.g. 臉部保養 -> 🧴, 精油禮盒 -> 🌿 (first known keyword wins).
+  for (const category of DEFAULT_SHOP_CATEGORIES) {
+    if (text.includes(category.name)) return category.icon;
+  }
+  return "🛍️";
+}
+
+/**
+ * Auto shop categories: deduped category values of shop-visible products
+ * (pass them in display order, e.g. shop_sort then name), empty excluded.
+ * Manual overrides only adjust icon / order / visibility for names that
+ * actually have products — they never add an empty category and never
+ * block a new product category. Manual order comes first for names it
+ * covers; the rest keep first-appearance order.
+ */
+export function deriveAutoShopCategories(
+  productCategoryNames: Iterable<string | null | undefined>,
+  manualCategories: ShopCategory[] = [],
+): ShopCategory[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const rawName of productCategoryNames) {
+    const name = typeof rawName === "string" ? rawName.replace(/\s+/g, " ").trim() : "";
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+    if (names.length >= SHOP_CATEGORY_MAX_COUNT) break;
+  }
+  const manualByName = new Map(manualCategories.map((c) => [c.name, c]));
+  const ordered = [
+    ...new Set([
+      ...manualCategories.map((c) => c.name).filter((name) => seen.has(name)),
+      ...names.filter((name) => !manualByName.has(name)),
+    ]),
+  ];
+  const seenIds = new Set<string>();
+  return ordered.map((name) => {
+    const manual = manualByName.get(name);
+    let id = manual?.id || `cat-${name}`;
+    if (seenIds.has(id)) id = `${id}-${seenIds.size + 1}`;
+    seenIds.add(id);
+    return {
+      id,
+      name,
+      icon: manual?.icon || defaultShopCategoryIcon(name),
+      visible: manual ? manual.visible !== false : true,
+    };
+  });
 }
 
 /**
@@ -290,7 +354,7 @@ export function mergeProductCategories(
     if (!name || name.length > SHOP_CATEGORY_NAME_MAX_LENGTH) continue;
     if (seen.has(name)) continue;
     seen.add(name);
-    merged.push({ id: `cat-${name}`, name, icon: "✨", visible: true });
+    merged.push({ id: `cat-${name}`, name, icon: defaultShopCategoryIcon(name), visible: true });
   }
   return merged;
 }
