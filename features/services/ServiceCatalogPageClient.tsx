@@ -45,6 +45,7 @@ import {
   shouldRenderServiceQuickView,
   shouldResetServiceCatalogSelection,
   canManageServices,
+  type ServiceCatalogDraft,
   type ServiceCatalogListFilter,
   type ServiceCatalogWorkspaceRow,
 } from "@/lib/services/service-catalog-derived";
@@ -107,6 +108,12 @@ export function ServiceCatalogPageClient({
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<"create" | "edit">("create");
   const [actionError, setActionError] = useState("");
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [queueIds, setQueueIds] = useState<string[]>([]);
+  const [queueIndex, setQueueIndex] = useState(0);
+  const [queueSavedCount, setQueueSavedCount] = useState(0);
+  const [draftCache, setDraftCache] = useState<Record<string, ServiceCatalogDraft>>({});
+  const [batchMessage, setBatchMessage] = useState("");
 
   const services = useMemo(() => {
     void commerceRev;
@@ -219,6 +226,65 @@ export function ServiceCatalogPageClient({
     setActionError("");
   }
 
+  const queueActive = queueIds.length > 0;
+  const visibleCheckedCount = visible.filter((row) => checkedIds.includes(row.serviceId)).length;
+
+  function toggleChecked(id: string, checked: boolean) {
+    setCheckedIds((old) => checked ? Array.from(new Set([...old, id])) : old.filter((item) => item !== id));
+  }
+
+  function startQueue() {
+    if (!mutation.edit || queueActive) return;
+    const ids = rows.filter((row) => checkedIds.includes(row.serviceId)).map((row) => row.serviceId);
+    if (!ids.length) return;
+    setDraftCache((old) => {
+      const next = { ...old };
+      for (const id of ids) {
+        const service = services.find((item) => item.id === id);
+        if (service && !next[id]) next[id] = draftFromService(service);
+      }
+      return next;
+    });
+    setQueueIds(ids);
+    setQueueIndex(0);
+    setQueueSavedCount(0);
+    setBatchMessage("");
+    setActionError("");
+    setSelectedServiceId(ids[0]!);
+    setFormMode("edit");
+    setFormOpen(true);
+  }
+
+  function finishQueue(saved: number, skippedLast = false) {
+    setQueueIds([]);
+    setQueueIndex(0);
+    setCheckedIds([]);
+    setDraftCache({});
+    setFormOpen(false);
+    setBatchMessage(skippedLast ? `依次編輯完成，已更新 ${saved} 項` : `依次編輯完成，已更新 ${saved} 項`);
+  }
+
+  function moveQueue(nextIndex: number, draft: ServiceCatalogDraft) {
+    const currentId = queueIds[queueIndex];
+    if (currentId) setDraftCache((old) => ({ ...old, [currentId]: draft }));
+    if (nextIndex >= queueIds.length) {
+      finishQueue(queueSavedCount, true);
+      return;
+    }
+    setQueueIndex(nextIndex);
+    setSelectedServiceId(queueIds[nextIndex]!);
+    setFormOpen(true);
+  }
+
+  function endQueue(draft: ServiceCatalogDraft) {
+    const currentId = queueIds[queueIndex];
+    if (currentId) setDraftCache((old) => ({ ...old, [currentId]: draft }));
+    setQueueIds([]);
+    setQueueIndex(0);
+    setFormOpen(false);
+    setBatchMessage(queueSavedCount ? `依次編輯結束，已更新 ${queueSavedCount} 項，勾選保留可再繼續` : "已結束依次編輯，勾選保留可再繼續");
+  }
+
   async function setActive(isActive: boolean, targetId = selectedServiceId) {
     if (!mutation.toggleActive || !targetId || !staffId) return;
     try {
@@ -242,9 +308,12 @@ export function ServiceCatalogPageClient({
     category: filters.category,
     query: filters.query,
   });
-  const editing = selectedRow
-    ? services.find((service) => service.id === selectedRow.serviceId)
-    : undefined;
+  const queueCurrentId = queueActive ? queueIds[queueIndex] : undefined;
+  const editing = queueCurrentId
+    ? services.find((service) => service.id === queueCurrentId)
+    : selectedRow
+      ? services.find((service) => service.id === selectedRow.serviceId)
+      : undefined;
 
   if(addonTab&&canManage)return <div className="space-y-4"><button type="button" onClick={()=>setAddonTab(false)} className="text-primary">‹ 主要課程</button><BookingAddonManager/></div>;
   return (
@@ -367,6 +436,31 @@ export function ServiceCatalogPageClient({
             </p>
           ) : null}
 
+          {batchMessage ? (
+            <p role="status" className="mb-3 rounded-2xl border border-border bg-surface px-3.5 py-2.5 text-[13px] text-text">{batchMessage}</p>
+          ) : null}
+
+          {mutation.edit && catalogReady && rows.length > 0 ? (
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-surface px-3 py-2">
+              <label className="flex min-h-11 items-center gap-2 text-[13px]">
+                <input
+                  type="checkbox"
+                  className="h-6 w-6 shrink-0"
+                  disabled={queueActive || visible.length === 0}
+                  checked={visible.length > 0 && visibleCheckedCount === visible.length}
+                  onChange={(event) => {
+                    const visibleIds = visible.map((row) => row.serviceId);
+                    setCheckedIds((old) => event.target.checked ? Array.from(new Set([...old, ...visibleIds])) : old.filter((id) => !visibleIds.includes(id)));
+                  }}
+                />
+                全選目前顯示
+              </label>
+              <span className="text-[13px] text-secondary-text">已勾選 {checkedIds.length} 項（目前顯示 {visible.length} 項，換篩選/搜尋仍保留勾選）</span>
+              <button type="button" disabled={queueActive || checkedIds.length === 0} onClick={startQueue} className="min-h-11 rounded-full bg-primary px-4 text-[13px] font-medium text-white disabled:opacity-50">依次編輯已勾選</button>
+              {checkedIds.length > 0 ? <button type="button" disabled={queueActive} onClick={() => setCheckedIds([])} className="min-h-11 px-2 text-[13px] disabled:opacity-50">取消全選</button> : null}
+            </div>
+          ) : null}
+
           {remote.status === "error" ? (
             <p role="alert" className="mb-3 text-[13px] text-[#C49A9A]">
               {remote.message}
@@ -401,7 +495,8 @@ export function ServiceCatalogPageClient({
                 data-service-catalog-list
                 className="hidden rounded-2xl border border-border bg-surface min-[1200px]:block"
               >
-                <div className="grid grid-cols-[minmax(160px,1.5fr)_88px_72px_88px_72px_minmax(180px,1.2fr)_24px] bg-[#FAF7F5]/80 px-4 py-2 text-[11px] text-secondary-text">
+                <div className="grid grid-cols-[36px_minmax(160px,1.5fr)_88px_72px_88px_72px_minmax(180px,1.2fr)_24px] bg-[#FAF7F5]/80 px-4 py-2 text-[11px] text-secondary-text">
+                  <span className="sr-only">勾選</span>
                   <span>服務名稱</span>
                   <span>分類</span>
                   <span>時長</span>
@@ -415,6 +510,8 @@ export function ServiceCatalogPageClient({
                     key={row.serviceId}
                     row={row}
                     selected={selectedServiceId === row.serviceId}
+                    checked={mutation.edit ? checkedIds.includes(row.serviceId) : undefined}
+                    onToggleChecked={mutation.edit && !queueActive ? toggleChecked : undefined}
                     onSelect={selectService}
                     onPointerDown={selectFromPointer}
                     onKeyDown={handleRowKeyDown}
@@ -432,6 +529,8 @@ export function ServiceCatalogPageClient({
                     key={row.serviceId}
                     row={row}
                     selected={selectedServiceId === row.serviceId}
+                    checked={mutation.edit ? checkedIds.includes(row.serviceId) : undefined}
+                    onToggleChecked={mutation.edit && !queueActive ? toggleChecked : undefined}
                     onSelect={selectService}
                     onPointerDown={selectFromPointer}
                     onKeyDown={handleRowKeyDown}
@@ -490,22 +589,46 @@ export function ServiceCatalogPageClient({
         </div>
       ) : null}
 
-      {formOpen ? (
+      {formOpen && (!queueActive || (queueCurrentId && (draftCache[queueCurrentId] || editing))) ? (
         <ServiceFormDialog
-          key={`${formMode}-${selectedRow?.serviceId ?? "new"}`}
+          key={`${formMode}-${queueCurrentId ?? selectedRow?.serviceId ?? "new"}-${queueActive ? queueIndex : "single"}`}
           open={formOpen}
           mode={formMode}
           remoteWritePilot={remoteWritePilot}
           organizationId={organization.id}
           staffId={staffId}
-          serviceId={formMode === "edit" ? selectedRow?.serviceId : undefined}
+          serviceId={formMode === "edit" ? queueCurrentId ?? selectedRow?.serviceId : undefined}
           draft={
-            formMode === "edit" && editing
-              ? draftFromService(editing)
-              : emptyServiceCatalogDraft()
+            formMode === "edit" && queueCurrentId && draftCache[queueCurrentId]
+              ? draftCache[queueCurrentId]!
+              : formMode === "edit" && editing
+                ? draftFromService(editing)
+                : emptyServiceCatalogDraft()
           }
+          queue={queueActive ? {
+            index: queueIndex,
+            total: queueIds.length,
+            savedCount: queueSavedCount,
+            onPrevious: (draft) => moveQueue(queueIndex - 1, draft),
+            onSkip: (draft) => moveQueue(queueIndex + 1, draft),
+            onEnd: endQueue,
+          } : undefined}
           onClose={() => setFormOpen(false)}
           onSaved={(id) => {
+            if (queueActive) {
+              const saved = queueSavedCount + 1;
+              setQueueSavedCount(saved);
+              setDraftCache((old) => { const next = { ...old }; delete next[id]; return next; });
+              if (queueIndex + 1 < queueIds.length) {
+                setQueueIndex(queueIndex + 1);
+                setSelectedServiceId(queueIds[queueIndex + 1]!);
+                setFormOpen(true);
+              } else {
+                setSelectedServiceId(id);
+                finishQueue(saved);
+              }
+              return;
+            }
             setFormOpen(false);
             setSelectedServiceId(id);
             setFilters({ status: "all", category: "", query: "" });
@@ -544,6 +667,8 @@ function SummaryCard({
 }
 
 interface RowProps {
+  checked?: boolean;
+  onToggleChecked?: (id: string, checked: boolean) => void;
   actions?: (row: ServiceCatalogWorkspaceRow) => React.ReactNode;
   row: ServiceCatalogWorkspaceRow;
   selected: boolean;
@@ -552,14 +677,14 @@ interface RowProps {
   onKeyDown: (event: KeyboardEvent<HTMLElement>, id: string) => void;
 }
 
-function DesktopRow({ row, selected, onSelect, onPointerDown, onKeyDown, actions }: RowProps) {
+function DesktopRow({ row, selected, checked, onToggleChecked, onSelect, onPointerDown, onKeyDown, actions }: RowProps) {
   return (
     <div
       data-service-catalog-row
       data-service-id={row.serviceId}
       aria-pressed={selected}
       className={cn(
-        "relative grid min-h-[78px] cursor-pointer grid-cols-[minmax(160px,1.5fr)_88px_72px_88px_72px_minmax(180px,1.2fr)_24px] items-center border-b border-[#EFE8E4]/80 px-4 last:border-b-0",
+        "relative grid min-h-[78px] cursor-pointer grid-cols-[36px_minmax(160px,1.5fr)_88px_72px_88px_72px_minmax(180px,1.2fr)_24px] items-center border-b border-[#EFE8E4]/80 px-4 last:border-b-0",
         "hover:bg-[#F7F2F0]",
         selected && "bg-[#FBF4F3]",
       )}
@@ -588,6 +713,9 @@ function DesktopRow({ row, selected, onSelect, onPointerDown, onKeyDown, actions
         }}
         onKeyDown={(event) => onKeyDown(event, row.serviceId)}
       />
+      <div className="relative z-20 flex items-center" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}>
+        {checked !== undefined ? <input type="checkbox" aria-label={`勾選 ${row.name}`} className="h-6 w-6" checked={checked} disabled={!onToggleChecked} onChange={(event) => onToggleChecked?.(row.serviceId, event.target.checked)} /> : null}
+      </div>
       <div className="pointer-events-none relative z-0 min-w-0 pr-2">
         <p className="truncate text-[14px] font-semibold text-text">{row.name}</p>
       </div>
@@ -624,7 +752,7 @@ function DesktopRow({ row, selected, onSelect, onPointerDown, onKeyDown, actions
   );
 }
 
-function MobileCard({ row, selected, onSelect, onPointerDown, onKeyDown, actions }: RowProps) {
+function MobileCard({ row, selected, checked, onToggleChecked, onSelect, onPointerDown, onKeyDown, actions }: RowProps) {
   return (
     <div
       data-service-catalog-row
@@ -644,7 +772,8 @@ function MobileCard({ row, selected, onSelect, onPointerDown, onKeyDown, actions
       onKeyDown={(event) => onKeyDown(event, row.serviceId)}
     >
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
+        {checked !== undefined ? <span className="flex min-h-11 shrink-0 items-center" onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}><input type="checkbox" aria-label={`勾選 ${row.name}`} className="h-6 w-6" checked={checked} disabled={!onToggleChecked} onChange={(event) => onToggleChecked?.(row.serviceId, event.target.checked)} /></span> : null}
+        <div className="min-w-0 flex-1">
           <p className="truncate text-[14px] font-semibold text-text">{row.name}</p>
           <p className="mt-0.5 truncate text-[12px] text-[#6E6666]">
             {row.category || "未分類"} · {row.durationMinutes} 分鐘
