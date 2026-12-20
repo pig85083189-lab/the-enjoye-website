@@ -9,6 +9,9 @@ import {
   hasShopStyle,
   isValidShopBannerImageUrl,
   isValidShopBannerLinkUrl,
+  isValidShopCategoryEmoji,
+  isValidShopCategoryIconImageUrl,
+  resolveShopCategoryIconImageUrl,
   defaultShopCategoryIcon,
   deriveAutoShopCategories,
   mergeProductCategories,
@@ -58,8 +61,15 @@ describe("shop style", () => {
     expect(style.categoryIcons["新品"]).toBe(DEFAULT_SHOP_STYLE.categoryIcons["新品"]);
   });
 
-  it("offers at least 12 emoji options and presets covering the defaults", () => {
-    expect(SHOP_STYLE_EMOJI_OPTIONS.length).toBeGreaterThanOrEqual(12);
+  it("offers a 36-48 emoji library and presets covering the defaults", () => {
+    expect(SHOP_STYLE_EMOJI_OPTIONS.length).toBeGreaterThanOrEqual(36);
+    expect(SHOP_STYLE_EMOJI_OPTIONS.length).toBeLessThanOrEqual(48);
+    expect(new Set(SHOP_STYLE_EMOJI_OPTIONS).size).toBe(
+      SHOP_STYLE_EMOJI_OPTIONS.length,
+    );
+    for (const emoji of SHOP_STYLE_EMOJI_OPTIONS) {
+      expect(isValidShopCategoryEmoji(emoji)).toBe(true);
+    }
     const hexes = SHOP_STYLE_COLOR_PRESETS.map((preset) => preset.hex);
     expect(hexes).toContain(DEFAULT_SHOP_STYLE.bannerColor);
     expect(hexes).toContain(DEFAULT_SHOP_STYLE.promo1Color);
@@ -245,6 +255,72 @@ describe("shop style", () => {
         "https://backend.example",
       ),
     ).toBe("https://cdn.example/banner.jpg");
+  });
+
+  it("custom emoji must be a single emoji, never text", () => {
+    expect(isValidShopCategoryEmoji("🦄")).toBe(true);
+    expect(isValidShopCategoryEmoji("❤️")).toBe(true);
+    expect(isValidShopCategoryEmoji("🧖‍♀️")).toBe(true);
+    expect(isValidShopCategoryEmoji("精油")).toBe(false);
+    expect(isValidShopCategoryEmoji("abc")).toBe(false);
+    expect(isValidShopCategoryEmoji("🌿🌸")).toBe(false);
+    expect(isValidShopCategoryEmoji("🌿 精油")).toBe(false);
+    expect(isValidShopCategoryEmoji("1")).toBe(false);
+    expect(isValidShopCategoryEmoji("")).toBe(false);
+    expect(isValidShopCategoryEmoji("<b>")).toBe(false);
+    const style = normalizeShopStyle({
+      categories: [
+        { id: "c1", name: "精油", icon: "🦄", visible: true },
+        { id: "c2", name: "禮盒", icon: "精油福袋", visible: true },
+      ],
+    });
+    expect(style.categories[0].icon).toBe("🦄");
+    expect(style.categories[1].icon).toBe("✨");
+  });
+
+  it("iconImageUrl: kept when valid, cleared when invalid, carried to auto categories", () => {
+    const iconUrl =
+      "https://the-enjoye-website.vercel.app/api/public/shop-category-icon-image?path=org%2Fshop-category-icons%2Fx.png";
+    const style = normalizeShopStyle({
+      categories: [
+        { id: "c1", name: "精油", icon: "🌿", iconImageUrl: iconUrl, visible: true },
+        {
+          id: "c2",
+          name: "禮盒",
+          icon: "🎁",
+          iconImageUrl: "javascript:alert(1)",
+          visible: true,
+        },
+        { id: "c3", name: "保養", icon: "🧴", visible: true },
+      ],
+    });
+    expect(style.categories[0].iconImageUrl).toBe(iconUrl);
+    expect(style.categories[1].iconImageUrl).toBe("");
+    expect(style.categories[2].iconImageUrl).toBe("");
+    expect(isValidShopCategoryIconImageUrl(iconUrl)).toBe(true);
+    expect(
+      isValidShopCategoryIconImageUrl(
+        "/api/public/shop-category-icon-image?path=x",
+      ),
+    ).toBe(true);
+    expect(isValidShopCategoryIconImageUrl("data:image/png;base64,xx")).toBe(false);
+    expect(isValidShopCategoryIconImageUrl("")).toBe(false);
+    // Auto categories carry the manual image; new product categories get "".
+    const auto = deriveAutoShopCategories(["精油", "香氛"], style.categories);
+    expect(auto[0]).toMatchObject({ name: "精油", icon: "🌿", iconImageUrl: iconUrl });
+    expect(auto[1]).toMatchObject({ name: "香氛", iconImageUrl: "" });
+    expect(
+      mergeProductCategories(style.categories, ["香氛"]).at(-1)?.iconImageUrl,
+    ).toBe("");
+    // Defaults / reset carry empty iconImageUrl (emoji shows).
+    expect(DEFAULT_SHOP_CATEGORIES.every((c) => c.iconImageUrl === "")).toBe(true);
+    expect(
+      resolveShopCategoryIconImageUrl(
+        "https://old.example/api/public/shop-category-icon-image?path=a",
+        "https://backend.example",
+      ),
+    ).toBe("https://backend.example/api/public/shop-category-icon-image?path=a");
+    expect(resolveShopCategoryIconImageUrl("", "https://backend.example")).toBe("");
   });
 
   it("saving banners/categories preserves priceListStoreName", () => {
