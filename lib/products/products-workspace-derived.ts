@@ -6,6 +6,7 @@
 import type { InventoryMovement } from "@/lib/inventory/domain";
 import { sortInventoryMovementsChronologically } from "@/lib/inventory/ordering";
 import type { Product } from "@/lib/products/domain";
+import type { ShopVariantGroup } from "@/lib/products/shop-variants";
 
 export const PRODUCTS_PANEL_WIDTH_PX = 400;
 export const PRODUCTS_INLINE_MIN_PX = 1200;
@@ -85,6 +86,7 @@ export interface ProductWorkspaceRow {
   isShopVisible: boolean;
   shopSort: number;
   shopBadge: string;
+  shopVariants: ShopVariantGroup[];
   initials: string;
   currentLocationId: string;
   currentLocationName: string;
@@ -209,6 +211,7 @@ export function buildProductWorkspaceRows(input: {
         isShopVisible: product.isShopVisible === true,
         shopSort: product.shopSort ?? 0,
         shopBadge: product.shopBadge ?? "",
+        shopVariants: Array.isArray(product.shopVariants) ? product.shopVariants : [],
         initials: productInitials(product.name),
         currentLocationId: input.locationId,
         currentLocationName: locationName,

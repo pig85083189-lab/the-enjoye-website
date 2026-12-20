@@ -7,6 +7,15 @@ import { parseMoneyInput } from "@/lib/commerce/money";
 import { PRODUCT_CATEGORY_SUGGESTIONS } from "@/lib/products/domain";
 import { writeFormalProduct } from "@/lib/products/formal-product-client";
 import { shopListingWarnings } from "@/lib/shop/shop-listing";
+import {
+  SHOP_VARIANT_MAX_GROUPS,
+  SHOP_VARIANT_MAX_OPTIONS,
+  emptyShopVariantGroupForm,
+  emptyShopVariantOptionForm,
+  shopVariantFormFromValue,
+  validateShopVariantForm,
+  type ShopVariantGroupForm,
+} from "@/lib/products/shop-variants";
 import type { ProductWorkspaceRow } from "@/lib/products/products-workspace-derived";
 
 export type ProductFormState = {
@@ -22,6 +31,8 @@ export type ProductFormState = {
   isShopVisible: boolean;
   shopSort: string;
   shopBadge: string;
+  /** 商品規格 form rows; [] = no variants. Ids stay stable across renames. */
+  shopVariants: ShopVariantGroupForm[];
 };
 
 const emptyForm = (): ProductFormState => ({
@@ -37,6 +48,7 @@ const emptyForm = (): ProductFormState => ({
   isShopVisible: false,
   shopSort: "0",
   shopBadge: "",
+  shopVariants: [],
 });
 
 export function productFormFromRow(row: ProductWorkspaceRow): ProductFormState {
@@ -53,6 +65,7 @@ export function productFormFromRow(row: ProductWorkspaceRow): ProductFormState {
     isShopVisible: row.isShopVisible === true,
     shopSort: String(row.shopSort ?? 0),
     shopBadge: row.shopBadge ?? "",
+    shopVariants: shopVariantFormFromValue(row.shopVariants),
   };
 }
 
@@ -92,6 +105,7 @@ export function ProductFormModal({
     queue?.initialForm ?? (mode === "edit" && editing ? productFormFromRow(editing) : emptyForm()),
   );
   const [error, setError] = useState("");
+  const [variantErrors, setVariantErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   // Existing category names for the dropdown (auto categories from
   // shop-visible products, every product category, manual overrides and
@@ -146,6 +160,16 @@ export function ProductFormModal({
       setError("請輸入商品名稱");
       return;
     }
+    if (form.description.length > 1000) {
+      setError("商品介紹請填 1000 個字內，未儲存");
+      return;
+    }
+    const variantCheck = validateShopVariantForm(form.shopVariants);
+    setVariantErrors(variantCheck.errors);
+    if (!variantCheck.value) {
+      setError("商品規格有地方沒填好，請看規格欄位旁的紅字提示，未儲存");
+      return;
+    }
     const category = form.category.trim();
     if (
       category.length > 20 &&
@@ -160,7 +184,7 @@ export function ProductFormModal({
       const saved = await writeFormalProduct(organizationId, {
         action: mode, productId: editing?.productId ?? createId,
         product: {
-          ...form, priceMinor: price,
+          ...form, shopVariants: variantCheck.value, priceMinor: price,
           shopSort: Number.isSafeInteger(shopSort) ? shopSort : 0,
         },
       });
@@ -172,6 +196,28 @@ export function ProductFormModal({
       setBusy(false);
     }
   }
+
+  function clearVariantError(key: string) {
+    setVariantErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function updateVariantGroups(
+    update: (groups: ShopVariantGroupForm[]) => ShopVariantGroupForm[],
+  ) {
+    setForm((prev) => ({ ...prev, shopVariants: update(prev.shopVariants) }));
+  }
+
+  const variantFieldError = (key: string) =>
+    variantErrors[key] ? (
+      <span className="mt-1 block text-[12px] leading-relaxed text-danger" role="alert">
+        {variantErrors[key]}
+      </span>
+    ) : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center min-[720px]:items-center">
@@ -282,14 +328,19 @@ export function ProductFormModal({
             </label>
           </div>
           <label className="text-[12px] text-secondary-text">
-            說明
+            商品介紹（選填，會員商城商品頁會顯示）
             <textarea
-              className="mt-1 min-h-20 w-full rounded-xl border border-border px-3 py-2 text-[14px] text-text"
+              className="mt-1 min-h-24 w-full rounded-xl border border-border px-3 py-2 text-[14px] text-text"
               value={form.description}
               onChange={(event) =>
                 setForm((prev) => ({ ...prev, description: event.target.value }))
               }
+              placeholder="例：適合乾燥肌膚，洗完臉後取適量輕拍吸收。可換行分段。"
+              aria-label="商品介紹"
             />
+            <span className="mt-1 block text-[11px] leading-relaxed">
+              介紹客人這件商品的用途、用法或注意事項，1000 個字內；留空也可以。
+            </span>
           </label>
           <label className="flex min-h-10 items-center gap-2 text-[13px] text-text">
             <input
@@ -370,6 +421,226 @@ export function ProductFormModal({
                 />
               </label>
             </div>
+          </div>
+          <div className="rounded-2xl border border-border bg-primary-light/20 p-3">
+            <p className="text-[13px] font-semibold text-text">商品規格（選填）</p>
+            <p className="mt-1 text-[12px] leading-relaxed text-secondary-text">
+              沒有規格就不用填，客人直接買。有的話例：一組「容量」，選項「30ml」不加價、「50ml」加價 NT$100，
+              客人下單時每一組選一個。選項庫存留空＝和商品共用庫存；填數字＝只賣這麼多個這個選項。
+              最多 {SHOP_VARIANT_MAX_GROUPS} 組、每組最多 {SHOP_VARIANT_MAX_OPTIONS} 個選項。
+            </p>
+            {variantFieldError("groups")}
+            <div className="mt-3 grid gap-3">
+              {form.shopVariants.map((group, groupIndex) => (
+                <div key={group.id} className="rounded-2xl border border-border bg-surface p-3">
+                  <div className="flex items-start gap-2">
+                    <label className="min-w-0 flex-1 text-[12px] text-secondary-text">
+                      規格名稱（例：容量、顏色）
+                      <input
+                        className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                        value={group.name}
+                        aria-label={`第 ${groupIndex + 1} 組規格名稱`}
+                        aria-invalid={Boolean(variantErrors[`group:${groupIndex}:name`])}
+                        onChange={(event) => {
+                          clearVariantError(`group:${groupIndex}:name`);
+                          updateVariantGroups((groups) =>
+                            groups.map((row, index) =>
+                              index === groupIndex ? { ...row, name: event.target.value } : row,
+                            ),
+                          );
+                        }}
+                      />
+                      {variantFieldError(`group:${groupIndex}:name`)}
+                      {variantFieldError(`group:${groupIndex}:id`)}
+                    </label>
+                    <button
+                      type="button"
+                      className="mt-5 min-h-11 shrink-0 rounded-full border border-border px-3 text-[13px] text-danger"
+                      aria-label={`刪除第 ${groupIndex + 1} 組規格`}
+                      onClick={() =>
+                        updateVariantGroups((groups) =>
+                          groups.filter((_, index) => index !== groupIndex),
+                        )
+                      }
+                    >
+                      刪這組
+                    </button>
+                  </div>
+                  {variantFieldError(`group:${groupIndex}:options`)}
+                  <div className="mt-2 grid gap-2">
+                    {group.options.map((option, optionIndex) => (
+                      <div
+                        key={option.id}
+                        className="rounded-xl border border-border/70 bg-primary-light/10 p-2.5"
+                      >
+                        <div className="flex items-start gap-2">
+                          <label className="min-w-0 flex-1 text-[12px] text-secondary-text">
+                            選項名稱（例：30ml、紅色）
+                            <input
+                              className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-[14px] text-text"
+                              value={option.name}
+                              aria-label={`${group.name || `第 ${groupIndex + 1} 組`}第 ${optionIndex + 1} 個選項名稱`}
+                              aria-invalid={Boolean(
+                                variantErrors[`option:${groupIndex}:${optionIndex}:name`],
+                              )}
+                              onChange={(event) => {
+                                clearVariantError(
+                                  `option:${groupIndex}:${optionIndex}:name`,
+                                );
+                                updateVariantGroups((groups) =>
+                                  groups.map((row, index) =>
+                                    index === groupIndex
+                                      ? {
+                                          ...row,
+                                          options: row.options.map((opt, optIndex) =>
+                                            optIndex === optionIndex
+                                              ? { ...opt, name: event.target.value }
+                                              : opt,
+                                          ),
+                                        }
+                                      : row,
+                                  ),
+                                );
+                              }}
+                            />
+                            {variantFieldError(
+                              `option:${groupIndex}:${optionIndex}:name`,
+                            )}
+                            {variantFieldError(`option:${groupIndex}:${optionIndex}:id`)}
+                          </label>
+                          <button
+                            type="button"
+                            className="mt-5 flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full border border-border text-[13px] text-danger"
+                            aria-label={`刪除選項 ${option.name || optionIndex + 1}`}
+                            onClick={() =>
+                              updateVariantGroups((groups) =>
+                                groups.map((row, index) =>
+                                  index === groupIndex
+                                    ? {
+                                        ...row,
+                                        options: row.options.filter(
+                                          (_, optIndex) => optIndex !== optionIndex,
+                                        ),
+                                      }
+                                    : row,
+                                ),
+                              )
+                            }
+                          >
+                            刪除
+                          </button>
+                        </div>
+                        <div className="mt-2 grid grid-cols-2 gap-2">
+                          <label className="text-[12px] text-secondary-text">
+                            加價（NT$，不加價留空）
+                            <input
+                              className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-[14px] text-text"
+                              value={option.priceDelta}
+                              inputMode="numeric"
+                              placeholder="0"
+                              aria-label={`${option.name || "選項"}加價 NT$`}
+                              aria-invalid={Boolean(
+                                variantErrors[
+                                  `option:${groupIndex}:${optionIndex}:priceDelta`
+                                ],
+                              )}
+                              onChange={(event) => {
+                                clearVariantError(
+                                  `option:${groupIndex}:${optionIndex}:priceDelta`,
+                                );
+                                updateVariantGroups((groups) =>
+                                  groups.map((row, index) =>
+                                    index === groupIndex
+                                      ? {
+                                          ...row,
+                                          options: row.options.map((opt, optIndex) =>
+                                            optIndex === optionIndex
+                                              ? { ...opt, priceDelta: event.target.value }
+                                              : opt,
+                                          ),
+                                        }
+                                      : row,
+                                  ),
+                                );
+                              }}
+                            />
+                            {variantFieldError(
+                              `option:${groupIndex}:${optionIndex}:priceDelta`,
+                            )}
+                          </label>
+                          <label className="text-[12px] text-secondary-text">
+                            這個選項庫存（留空＝共用）
+                            <input
+                              className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-[14px] text-text"
+                              value={option.stock}
+                              inputMode="numeric"
+                              placeholder="共用商品庫存"
+                              aria-label={`${option.name || "選項"}庫存，留空共用商品庫存`}
+                              aria-invalid={Boolean(
+                                variantErrors[`option:${groupIndex}:${optionIndex}:stock`],
+                              )}
+                              onChange={(event) => {
+                                clearVariantError(
+                                  `option:${groupIndex}:${optionIndex}:stock`,
+                                );
+                                updateVariantGroups((groups) =>
+                                  groups.map((row, index) =>
+                                    index === groupIndex
+                                      ? {
+                                          ...row,
+                                          options: row.options.map((opt, optIndex) =>
+                                            optIndex === optionIndex
+                                              ? { ...opt, stock: event.target.value }
+                                              : opt,
+                                          ),
+                                        }
+                                      : row,
+                                  ),
+                                );
+                              }}
+                            />
+                            {variantFieldError(
+                              `option:${groupIndex}:${optionIndex}:stock`,
+                            )}
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={group.options.length >= SHOP_VARIANT_MAX_OPTIONS}
+                    className="mt-2 min-h-11 rounded-full border border-border bg-surface px-4 text-[13px] text-text disabled:opacity-50"
+                    onClick={() =>
+                      updateVariantGroups((groups) =>
+                        groups.map((row, index) =>
+                          index === groupIndex
+                            ? { ...row, options: [...row.options, emptyShopVariantOptionForm()] }
+                            : row,
+                        ),
+                      )
+                    }
+                  >
+                    ＋新增選項
+                  </button>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={form.shopVariants.length >= SHOP_VARIANT_MAX_GROUPS}
+              className="mt-3 min-h-11 rounded-full border border-[#7a1f2b] bg-surface px-4 text-[13px] font-medium text-[#7a1f2b] disabled:opacity-50"
+              onClick={() =>
+                updateVariantGroups((groups) => [...groups, emptyShopVariantGroupForm()])
+              }
+            >
+              ＋新增規格組（例：容量、顏色）
+            </button>
+            {form.shopVariants.length >= SHOP_VARIANT_MAX_GROUPS ? (
+              <p className="mt-1 text-[12px] text-secondary-text">
+                已達最多 {SHOP_VARIANT_MAX_GROUPS} 組。
+              </p>
+            ) : null}
           </div>
         </div>
         {error ? (

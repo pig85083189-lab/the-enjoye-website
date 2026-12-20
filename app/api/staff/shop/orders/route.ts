@@ -1,5 +1,6 @@
 import { canReadShopOrders } from "@/lib/staff-auth/operational-capabilities";
 import { shopDbError, shopResponse, shopScope } from "@/lib/shop/server";
+import { isShopVariantsMissingError } from "@/lib/products/shop-variants";
 
 const STATUSES = ["pending_confirmation", "confirmed", "shipped", "completed", "cancelled"];
 
@@ -29,18 +30,32 @@ export async function GET(request: Request) {
     image_url: string | null; unit_price_minor: number; quantity: number;
     line_subtotal_minor: number; line_discount_minor: number;
     line_total_minor: number; is_designated_bag: boolean;
+    variant_snapshot?: unknown;
   };
   type CustomerRow = { id: string; full_name: string | null; phone: string | null };
+  const loadItems = async (): Promise<{ data: ItemRow[]; error: unknown }> => {
+    if (!orderIds.length) return { data: [], error: null };
+    const columns =
+      "id,order_id,product_id,name_snapshot,image_url,unit_price_minor,quantity,line_subtotal_minor,line_discount_minor,line_total_minor,is_designated_bag";
+    const query = (select: string) =>
+      db
+        .from("shop_order_items")
+        .select(select)
+        .eq("organization_id", org)
+        .in("order_id", orderIds);
+    let result = await query(`${columns},variant_snapshot`);
+    // Before the variants SQL runs the snapshot column does not exist;
+    // orders stay readable and simply show no variant line.
+    if (result.error && isShopVariantsMissingError(result.error)) {
+      result = await query(columns);
+    }
+    return {
+      data: (result.data ?? []) as unknown as ItemRow[],
+      error: result.error,
+    };
+  };
   const [items, customers] = await Promise.all([
-    orderIds.length
-      ? db
-          .from("shop_order_items")
-          .select(
-            "id,order_id,product_id,name_snapshot,image_url,unit_price_minor,quantity,line_subtotal_minor,line_discount_minor,line_total_minor,is_designated_bag",
-          )
-          .eq("organization_id", org)
-          .in("order_id", orderIds)
-      : Promise.resolve({ data: [] as ItemRow[], error: null }),
+    loadItems(),
     customerIds.length
       ? db
           .from("customers")
@@ -56,7 +71,12 @@ export async function GET(request: Request) {
   const itemsByOrder = new Map<string, ItemRow[]>();
   for (const item of items.data) {
     const list = itemsByOrder.get(item.order_id) ?? [];
-    list.push(item);
+    list.push({
+      ...item,
+      variant_snapshot: Array.isArray(item.variant_snapshot)
+        ? item.variant_snapshot
+        : [],
+    });
     itemsByOrder.set(item.order_id, list);
   }
   return shopResponse({

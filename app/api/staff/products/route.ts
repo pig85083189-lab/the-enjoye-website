@@ -2,6 +2,12 @@ import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { idPattern } from "@/lib/special-activities/qualification";
 import { isShopNotEnabledError, SHOP_NOT_ENABLED_MESSAGE } from "@/lib/shop/domain";
+import {
+  SHOP_VARIANTS_NOT_ENABLED_MESSAGE,
+  isShopVariantsMissingError,
+  validateShopVariantsValue,
+  type ShopVariantGroup,
+} from "@/lib/products/shop-variants";
 
 const response = (data: unknown, status = 200) => Response.json(data, {
   status, headers: { "Cache-Control": "no-store" },
@@ -31,6 +37,7 @@ export async function GET(request: Request) {
     currency: string; is_active: boolean; tracks_inventory: boolean;
     image_url?: string | null; is_shop_visible?: boolean;
     shop_sort?: number; shop_badge?: string | null;
+    shop_variants?: ShopVariantGroup[] | null;
     created_at: string; updated_at: string;
   };
   const catalogQuery = async (columns: string) => {
@@ -42,12 +49,17 @@ export async function GET(request: Request) {
     };
   };
   let [catalog, branches] = await Promise.all([
-    catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,image_url,is_shop_visible,shop_sort,shop_badge,created_at,updated_at"),
+    catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,image_url,is_shop_visible,shop_sort,shop_badge,shop_variants,created_at,updated_at"),
     db.from("locations").select("id,app_id").eq("organization_id", org).limit(500),
   ]);
   // Before the shop SQL runs the new columns do not exist; keep the existing
   // catalog readable and report shop fields as unavailable instead of failing.
   let shopFieldsAvailable = true;
+  // Before the variants SQL runs shop_variants does not exist; keep the
+  // catalog (and shop fields) readable with variants reported as none.
+  if (catalog.error && isShopVariantsMissingError(catalog.error)) {
+    catalog = await catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,image_url,is_shop_visible,shop_sort,shop_badge,created_at,updated_at");
+  }
   if (catalog.error && isShopNotEnabledError(catalog.error)) {
     shopFieldsAvailable = false;
     catalog = await catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,created_at,updated_at");
@@ -80,6 +92,7 @@ export async function GET(request: Request) {
     barcode: row.barcode ?? undefined, category: row.category ?? undefined,
     imageUrl: row.image_url ?? undefined, isShopVisible: row.is_shop_visible === true,
     shopSort: Number(row.shop_sort ?? 0), shopBadge: row.shop_badge ?? undefined,
+    shopVariants: Array.isArray(row.shop_variants) ? row.shop_variants : [],
   })), movements });
 }
 
@@ -120,6 +133,15 @@ export async function POST(request: Request) {
       return reject("商品文字資料格式有誤", 400);
     }
   }
+  // 商品規格： absent = keep each product's own variants untouched (bulk
+  // apply relies on this); present = strict contract validation, and any
+  // malformed group/option rejects the whole save (no partial variants).
+  let shopVariants: ShopVariantGroup[] | undefined;
+  if (product.shopVariants !== undefined) {
+    const check = validateShopVariantsValue(product.shopVariants);
+    if (!check.ok) return reject(check.error, 400);
+    shopVariants = check.value;
+  }
   const shop = {
     imageUrl: typeof product.imageUrl === "string" ? product.imageUrl.trim() : "",
     isShopVisible: product.isShopVisible === true,
@@ -143,20 +165,32 @@ export async function POST(request: Request) {
   };
   const shopTouched = shop.isShopVisible || shop.imageUrl !== "" ||
     shop.shopBadge !== "" || shop.shopSort !== 0;
+  const variantsTouched = shopVariants !== undefined && shopVariants.length > 0;
   if (typeof body.productId !== "string" || !idPattern.test(body.productId)) return reject("無效商品編號", 400);
-  const save = (withShop: boolean) => {
-    const payload = withShop ? { ...columns, ...shopColumns } : columns;
+  const save = (withShop: boolean, withVariants = true) => {
+    const payload = {
+      ...(withShop ? { ...columns, ...shopColumns } : columns),
+      ...(withVariants && shopVariants !== undefined
+        ? { shop_variants: shopVariants }
+        : {}),
+    };
     const query = body.action === "create"
       ? db.from("products").insert({ ...payload, id: body.productId, organization_id: org, currency: "TWD" })
       : db.from("products").update(payload).eq("organization_id", org).eq("id", body.productId);
     return query.select("id").maybeSingle();
   };
   let result = await save(true);
+  if (result.error && isShopVariantsMissingError(result.error)) {
+    // Variants SQL not applied yet: never pretend variants saved. Plain
+    // edits (no variants, or variants untouched) still work without them.
+    if (variantsTouched) return reject(SHOP_VARIANTS_NOT_ENABLED_MESSAGE, 409);
+    result = await save(true, false);
+  }
   if (result.error && isShopNotEnabledError(result.error)) {
     // SQL not applied yet: never pretend shop fields saved. Plain product
     // edits still work when no shop field was touched.
     if (shopTouched) return reject(SHOP_NOT_ENABLED_MESSAGE, 409);
-    result = await save(false);
+    result = await save(false, false);
   }
   if (result.error?.code === "23505" && body.action === "create") {
     return reject("商品可能已儲存，請關閉表單後重新整理清單", 409);
