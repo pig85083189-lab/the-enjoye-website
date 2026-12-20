@@ -8,10 +8,11 @@ import {
   type SyntheticEvent,
 } from "react";
 import { BookingAddonManager } from "./BookingAddonManager";
-import { ChevronRight, MoreVertical, Plus, Search } from "lucide-react";
+import { ChevronRight, MoreVertical, Plus, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { submitServiceRemoteUpdate } from "@/features/services/use-service-remote-write";
+import { serviceWriteUserMessage } from "@/lib/services/service-write-ui-error";
 import { ServiceFormDialog } from "@/features/services/ServiceFormDialog";
 import { ServiceQuickView } from "@/features/services/ServiceQuickView";
 import {
@@ -40,6 +41,7 @@ import {
   filterServiceCatalogRows,
   isServiceRowKeyboardActivation,
   listServiceCatalogCategories,
+  parseServiceCatalogDraft,
   resolveSelectedServiceRow,
   serviceCatalogEmptyCopy,
   shouldRenderServiceQuickView,
@@ -53,6 +55,7 @@ import {
   deactivateService,
   getServicesForOrganization,
   reactivateService,
+  updateService,
 } from "@/lib/services/store";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { PLATFORM_NAME } from "@/lib/tenant/constants";
@@ -114,6 +117,17 @@ export function ServiceCatalogPageClient({
   const [queueSavedCount, setQueueSavedCount] = useState(0);
   const [draftCache, setDraftCache] = useState<Record<string, ServiceCatalogDraft>>({});
   const [batchMessage, setBatchMessage] = useState("");
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkPhase, setBulkPhase] = useState<"edit" | "confirm" | "done">("edit");
+  const [bulkApplyCategory, setBulkApplyCategory] = useState(false);
+  const [bulkCategory, setBulkCategory] = useState("");
+  const [bulkApplyActive, setBulkApplyActive] = useState(false);
+  const [bulkIsActive, setBulkIsActive] = useState(true);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState("");
+  const [bulkTargetCount, setBulkTargetCount] = useState(0);
+  const [bulkSuccessCount, setBulkSuccessCount] = useState(0);
+  const [bulkFailures, setBulkFailures] = useState<{ name: string; reason: string }[]>([]);
 
   const services = useMemo(() => {
     void commerceRev;
@@ -228,6 +242,7 @@ export function ServiceCatalogPageClient({
 
   const queueActive = queueIds.length > 0;
   const visibleCheckedCount = visible.filter((row) => checkedIds.includes(row.serviceId)).length;
+  const checkedRows = rows.filter((row) => checkedIds.includes(row.serviceId));
 
   function toggleChecked(id: string, checked: boolean) {
     setCheckedIds((old) => checked ? Array.from(new Set([...old, id])) : old.filter((item) => item !== id));
@@ -283,6 +298,89 @@ export function ServiceCatalogPageClient({
     setQueueIndex(0);
     setFormOpen(false);
     setBatchMessage(queueSavedCount ? `依次編輯結束，已更新 ${queueSavedCount} 項，勾選保留可再繼續` : "已結束依次編輯，勾選保留可再繼續");
+  }
+
+  function openBulkApply() {
+    if (!mutation.edit || queueActive || checkedIds.length === 0) return;
+    // 防誤改：每次開啟都回到「沒有任何欄位被勾選套用」，要套用哪欄重新勾。
+    setBulkApplyCategory(false);
+    setBulkCategory("");
+    setBulkApplyActive(false);
+    setBulkIsActive(true);
+    setBulkPhase("edit");
+    setBulkError("");
+    setBulkTargetCount(checkedIds.length);
+    setBulkSuccessCount(0);
+    setBulkFailures([]);
+    setBulkOpen(true);
+  }
+
+  async function applyBulk() {
+    if (!mutation.edit || queueActive || bulkBusy) return;
+    if (!bulkApplyCategory && !bulkApplyActive) return;
+    if (!staffId) {
+      setBulkError("找不到員工身分，無法套用，請重新登入後再試。");
+      return;
+    }
+    const targetIds = [...checkedIds];
+    if (targetIds.length === 0) return;
+    setBulkBusy(true);
+    setBulkError("");
+    let successCount = 0;
+    const succeededIds: string[] = [];
+    const failures: { name: string; reason: string }[] = [];
+    // 逐項呼叫現有儲存 API：每項先用 draftFromService 帶出自己目前的
+    // 名稱/分類/時長/價格/販售狀態，只覆寫有勾「套用這個欄位」的欄位，
+    // 再用與 ServiceFormDialog 相同的 parse 與完整 payload 儲存，
+    // 所以沒勾的欄位一律保留該項原值。
+    for (const id of targetIds) {
+      const service = services.find((item) => item.id === id);
+      const name = rows.find((row) => row.serviceId === id)?.name ?? id;
+      try {
+        if (!service) throw new Error("找不到這項課程，可能已被移除");
+        const draft = draftFromService(service);
+        if (bulkApplyCategory) draft.category = bulkCategory.trim();
+        if (bulkApplyActive) draft.isActive = bulkIsActive;
+        const parsed = parseServiceCatalogDraft(draft);
+        if (!parsed.ok) throw new Error(parsed.error);
+        const payload = {
+          name: parsed.value.name,
+          category: parsed.value.category || null,
+          durationMinutes: parsed.value.durationMinutes,
+          priceMinor: parsed.value.priceMinor,
+          isActive: parsed.value.isActive,
+        };
+        if (remoteWritePilot) {
+          await submitServiceRemoteUpdate(organization.id, id, staffId, payload);
+        } else {
+          updateService(organization.id, id, payload, staffId);
+        }
+        successCount += 1;
+        succeededIds.push(id);
+      } catch (err) {
+        failures.push({
+          name,
+          reason: remoteWritePilot
+            ? serviceWriteUserMessage(err)
+            : err instanceof Error
+              ? err.message
+              : "儲存失敗",
+        });
+      }
+    }
+    setBulkSuccessCount(successCount);
+    setBulkFailures(failures);
+    setBulkPhase("done");
+    setBulkBusy(false);
+    // 成功的取消勾選，失敗的保留勾選方便重試；清單經現有儲存路徑的
+    // store/remote 訂閱刷新（與單項儲存、停售/復售相同機制）。
+    setCheckedIds((old) => old.filter((id) => !succeededIds.includes(id)));
+    setBatchMessage(
+      [
+        `一次套用完成：成功 ${successCount} 項，失敗 ${failures.length} 項`,
+        ...failures.map((failure) => `失敗：${failure.name}（${failure.reason}）`),
+      ].join("\n"),
+    );
   }
 
   async function setActive(isActive: boolean, targetId = selectedServiceId) {
@@ -437,7 +535,7 @@ export function ServiceCatalogPageClient({
           ) : null}
 
           {batchMessage ? (
-            <p role="status" className="mb-3 rounded-2xl border border-border bg-surface px-3.5 py-2.5 text-[13px] text-text">{batchMessage}</p>
+            <p role="status" className="mb-3 whitespace-pre-line rounded-2xl border border-border bg-surface px-3.5 py-2.5 text-[13px] text-text">{batchMessage}</p>
           ) : null}
 
           {mutation.edit && catalogReady && rows.length > 0 ? (
@@ -457,6 +555,7 @@ export function ServiceCatalogPageClient({
               </label>
               <span className="text-[13px] text-secondary-text">已勾選 {checkedIds.length} 項（目前顯示 {visible.length} 項，換篩選/搜尋仍保留勾選）</span>
               <button type="button" disabled={queueActive || checkedIds.length === 0} onClick={startQueue} className="min-h-11 rounded-full bg-primary px-4 text-[13px] font-medium text-white disabled:opacity-50">依次編輯已勾選</button>
+              <button type="button" disabled={queueActive || checkedIds.length === 0} onClick={openBulkApply} className="min-h-11 rounded-full border border-primary px-4 text-[13px] font-medium text-primary disabled:opacity-50">一次套用到已勾選</button>
               {checkedIds.length > 0 ? <button type="button" disabled={queueActive} onClick={() => setCheckedIds([])} className="min-h-11 px-2 text-[13px] disabled:opacity-50">取消全選</button> : null}
             </div>
           ) : null}
@@ -586,6 +685,237 @@ export function ServiceCatalogPageClient({
             <Plus className="h-4 w-4" aria-hidden />
             新增服務
           </Button>
+        </div>
+      ) : null}
+
+      {bulkOpen ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center min-[720px]:items-center">
+          <button
+            type="button"
+            className="absolute inset-0 bg-text/30"
+            aria-label="關閉一次套用面板"
+            disabled={bulkBusy}
+            onClick={() => setBulkOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="一次套用到已勾選"
+            className="relative z-10 mb-[calc(3.5rem+env(safe-area-inset-bottom))] flex max-h-[min(92vh,calc(100dvh-3.5rem-env(safe-area-inset-bottom)))] w-full max-w-full flex-col overflow-hidden rounded-t-3xl border border-border bg-surface min-[720px]:mb-0 min-[720px]:max-h-[min(88vh,720px)] min-[720px]:max-w-[520px] min-[720px]:rounded-3xl"
+          >
+            <div className="flex shrink-0 items-center justify-between px-5 pb-2 pt-4">
+              <h2 className="text-[16px] font-semibold text-text">
+                一次套用到已勾選（{bulkTargetCount} 項）
+              </h2>
+              <button
+                type="button"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-secondary-text hover:bg-primary-light/50 disabled:opacity-50"
+                aria-label="關閉"
+                disabled={bulkBusy}
+                onClick={() => setBulkOpen(false)}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 pb-4">
+              {bulkPhase === "edit" ? (
+                <>
+                  <p className="text-[13px] leading-5 text-secondary-text">
+                    只有勾了「套用這個欄位」的欄位，才會覆寫所有已勾選課程；沒勾的欄位完全不動。名稱、價格、時長不會批次修改，要改請用依次編輯或單項編輯。
+                  </p>
+                  <div className="rounded-2xl border border-border px-3.5 py-3">
+                    <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-text">
+                      <input
+                        type="checkbox"
+                        className="h-6 w-6 shrink-0"
+                        checked={bulkApplyCategory}
+                        onChange={(event) => setBulkApplyCategory(event.target.checked)}
+                      />
+                      套用這個欄位：分類
+                    </label>
+                    <input
+                      value={bulkCategory}
+                      disabled={!bulkApplyCategory}
+                      onChange={(event) => setBulkCategory(event.target.value)}
+                      list="bulk-apply-categories"
+                      placeholder="輸入分類名稱（留空＝清除分類，變成未分類）"
+                      aria-label="要套用的分類"
+                      className="mt-1 h-11 min-h-11 w-full min-w-0 rounded-xl border border-border bg-surface px-3 text-[14px] text-text outline-none ring-primary/30 focus-visible:ring-2 disabled:opacity-50"
+                    />
+                    <datalist id="bulk-apply-categories">
+                      {categories.map((category) => (
+                        <option key={category} value={category} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div className="rounded-2xl border border-border px-3.5 py-3">
+                    <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-text">
+                      <input
+                        type="checkbox"
+                        className="h-6 w-6 shrink-0"
+                        checked={bulkApplyActive}
+                        onChange={(event) => setBulkApplyActive(event.target.checked)}
+                      />
+                      套用這個欄位：販售狀態
+                    </label>
+                    <div className="mt-1 flex gap-2">
+                      <label className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-border text-[13px] has-[:disabled]:opacity-50">
+                        <input
+                          type="radio"
+                          name="bulk-apply-active"
+                          className="h-5 w-5"
+                          disabled={!bulkApplyActive}
+                          checked={bulkIsActive}
+                          onChange={() => setBulkIsActive(true)}
+                        />
+                        販售中
+                      </label>
+                      <label className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-border text-[13px] has-[:disabled]:opacity-50">
+                        <input
+                          type="radio"
+                          name="bulk-apply-active"
+                          className="h-5 w-5"
+                          disabled={!bulkApplyActive}
+                          checked={!bulkIsActive}
+                          onChange={() => setBulkIsActive(false)}
+                        />
+                        已停售
+                      </label>
+                    </div>
+                    <p className="mt-2 text-[12px] leading-5 text-secondary-text">
+                      可預約、可銷售跟著「販售中」成立，沒有另外的開關；可加入套票也沒有另外標記，套票方案可選任何課程。
+                    </p>
+                  </div>
+                  <p className="rounded-2xl bg-[#FAF7F5] px-3.5 py-3 text-[13px] leading-5 text-secondary-text">
+                    {bulkApplyCategory || bulkApplyActive
+                      ? `將影響已勾選的 ${bulkTargetCount} 項，下一步會先列出要套用的欄位與新值，確認後才執行。`
+                      : "尚未勾選任何「套用這個欄位」，勾了才能下一步。"}
+                  </p>
+                </>
+              ) : null}
+
+              {bulkPhase === "confirm" ? (
+                <>
+                  <p className="text-[13px] leading-5 text-secondary-text">
+                    請確認：以下欄位會一次覆寫已勾選的 {bulkTargetCount} 項課程，其他欄位（名稱、價格、時長與沒勾的欄位）保持各項原值。
+                  </p>
+                  <ul className="space-y-1.5 rounded-2xl border border-border px-3.5 py-3 text-[13px] text-text">
+                    {bulkApplyCategory ? (
+                      <li>
+                        分類 →{" "}
+                        <strong>{bulkCategory.trim() || "（清除分類，變成未分類）"}</strong>
+                      </li>
+                    ) : null}
+                    {bulkApplyActive ? (
+                      <li>
+                        販售狀態 → <strong>{bulkIsActive ? "販售中" : "已停售"}</strong>
+                        {bulkIsActive ? "（同時可預約、可銷售）" : "（同時不可預約、不可銷售）"}
+                      </li>
+                    ) : null}
+                  </ul>
+                  <div className="max-h-40 overflow-y-auto rounded-2xl bg-[#FAF7F5] px-3.5 py-3">
+                    <p className="text-[12px] text-secondary-text">受影響課程：</p>
+                    <ul className="mt-1 space-y-0.5 text-[13px] text-text">
+                      {checkedRows.map((row) => (
+                        <li key={row.serviceId} className="truncate">
+                          {row.name}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </>
+              ) : null}
+
+              {bulkPhase === "done" ? (
+                <>
+                  <p role="status" className="text-[14px] font-medium text-text">
+                    套用完成：成功 {bulkSuccessCount} 項，失敗 {bulkFailures.length} 項
+                  </p>
+                  {bulkFailures.length > 0 ? (
+                    <>
+                      <ul className="space-y-1.5 rounded-2xl border border-border px-3.5 py-3 text-[13px] text-text">
+                        {bulkFailures.map((failure, index) => (
+                          <li key={`${failure.name}-${index}`}>
+                            {failure.name}：{failure.reason}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="text-[12px] leading-5 text-secondary-text">
+                        失敗的項目沒有被改動，勾選已保留，可以修正後再套用一次；成功的項目已取消勾選。
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-[12px] leading-5 text-secondary-text">
+                      全部套用成功，勾選已清除，清單已刷新。
+                    </p>
+                  )}
+                </>
+              ) : null}
+
+              {bulkError ? (
+                <p role="alert" className="text-[13px] text-[#C49A9A]">
+                  {bulkError}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="flex shrink-0 gap-2 border-t border-border px-5 py-3">
+              {bulkPhase === "edit" ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-11 min-h-11 flex-1 rounded-2xl"
+                    onClick={() => setBulkOpen(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    className="h-11 min-h-11 flex-1 rounded-2xl"
+                    disabled={!bulkApplyCategory && !bulkApplyActive}
+                    onClick={() => {
+                      setBulkError("");
+                      setBulkPhase("confirm");
+                    }}
+                  >
+                    下一步：確認套用內容
+                  </Button>
+                </>
+              ) : null}
+              {bulkPhase === "confirm" ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-11 min-h-11 flex-1 rounded-2xl"
+                    disabled={bulkBusy}
+                    onClick={() => setBulkPhase("edit")}
+                  >
+                    返回修改
+                  </Button>
+                  <Button
+                    type="button"
+                    className="h-11 min-h-11 flex-1 rounded-2xl"
+                    disabled={bulkBusy}
+                    onClick={() => void applyBulk()}
+                  >
+                    {bulkBusy ? "套用中…請勿關閉" : `確認套用 ${bulkTargetCount} 項`}
+                  </Button>
+                </>
+              ) : null}
+              {bulkPhase === "done" ? (
+                <Button
+                  type="button"
+                  className="h-11 min-h-11 flex-1 rounded-2xl"
+                  onClick={() => setBulkOpen(false)}
+                >
+                  完成
+                </Button>
+              ) : null}
+            </div>
+          </div>
         </div>
       ) : null}
 
