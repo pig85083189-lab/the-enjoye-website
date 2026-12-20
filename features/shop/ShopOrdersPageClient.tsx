@@ -1,12 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { ShopStyleSettings } from "./ShopStyleSettings";
 import {
+  COUPON_SCOPE_OPTIONS,
   SHOP_DELIVERY_METHOD_LABEL,
   SHOP_ORDER_STATUS_LABEL,
   SHOP_PAYMENT_METHOD_LABEL,
+  couponScopeSnapshotSummary,
+  couponScopeSummary,
+  deriveCouponCategories,
+  isCategoryCouponScope,
+  isProductCouponScope,
+  normalizeProductCategory,
+  type CouponScope,
   type ShopOrderStatus,
 } from "@/lib/shop/domain";
 import { formatVariantSnapshot } from "@/lib/products/shop-variants";
@@ -33,6 +41,7 @@ type Order = {
   total_minor: number;
   coupon_name: string | null;
   coupon_code: string | null;
+  coupon_scope_snapshot?: unknown;
   delivery_method: "convenience" | "home";
   recipient_name: string;
   recipient_phone: string;
@@ -61,7 +70,19 @@ type Coupon = {
   is_active: boolean;
   total_limit: number | null;
   per_customer_limit: number | null;
+  scope?: CouponScope;
+  scope_category_names?: string[];
+  scope_product_ids?: string[];
   used_count: number;
+};
+type ScopeProduct = {
+  id: string;
+  name: string;
+  sku: string | null;
+  category: string | null;
+  price_minor: number;
+  is_active: boolean;
+  is_shop_visible: boolean;
 };
 type Settings = {
   location_id: string | null;
@@ -121,6 +142,24 @@ const STATUS_FILTERS: { value: string; label: string }[] = [
   { value: "cancelled", label: "已取消" },
 ];
 
+const EMPTY_COUPON_FORM = {
+  id: "",
+  name: "",
+  code: "",
+  discountType: "fixed" as "fixed" | "percent",
+  discountValue: "",
+  minSpendMinor: "0",
+  maxDiscountMinor: "",
+  startsAt: "",
+  endsAt: "",
+  isActive: true,
+  totalLimit: "",
+  perCustomerLimit: "",
+  scope: "all" as CouponScope,
+  scopeCategoryNames: [] as string[],
+  scopeProductIds: [] as string[],
+};
+
 export function ShopOrdersPageClient() {
   const { organization, currentLocation, locations: orgLocations, membership } =
     useOrganization();
@@ -140,20 +179,12 @@ export function ShopOrdersPageClient() {
   const [orderMsg, setOrderMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
 
   const [coupons, setCoupons] = useState<Coupon[]>([]);
-  const [couponForm, setCouponForm] = useState({
-    id: "",
-    name: "",
-    code: "",
-    discountType: "fixed" as "fixed" | "percent",
-    discountValue: "",
-    minSpendMinor: "0",
-    maxDiscountMinor: "",
-    startsAt: "",
-    endsAt: "",
-    isActive: true,
-    totalLimit: "",
-    perCustomerLimit: "",
-  });
+  const [scopeProducts, setScopeProducts] = useState<ScopeProduct[]>([]);
+  const [scopeProductsTruncated, setScopeProductsTruncated] = useState(false);
+  const [couponForm, setCouponForm] = useState(EMPTY_COUPON_FORM);
+  const [categorySearch, setCategorySearch] = useState("");
+  const [productSearch, setProductSearch] = useState("");
+  const [scopeError, setScopeError] = useState("");
   const [couponBusy, setCouponBusy] = useState(false);
   const [couponMsg, setCouponMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -181,13 +212,19 @@ export function ShopOrdersPageClient() {
         api<{ orders: Order[] }>(
           `/api/staff/shop/orders?${query}${statusFilter ? `&status=${statusFilter}` : ""}`,
         ),
-        api<{ coupons: Coupon[] }>(`/api/staff/shop/coupons?${query}`),
+        api<{
+          coupons: Coupon[];
+          scopeProducts?: ScopeProduct[];
+          scopeProductsTruncated?: boolean;
+        }>(`/api/staff/shop/coupons?${query}`),
         api<{ settings: Settings | null; locations: LocationOption[] }>(
           `/api/staff/shop/settings?${query}`,
         ),
       ]);
       setOrders(orderData.orders);
       setCoupons(couponData.coupons);
+      setScopeProducts(couponData.scopeProducts ?? []);
+      setScopeProductsTruncated(couponData.scopeProductsTruncated === true);
       setLocations(settingsData.locations);
       if (settingsData.settings) setSettings(settingsData.settings);
       setNotEnabled("");
@@ -255,7 +292,90 @@ export function ShopOrdersPageClient() {
     }
   }
 
+
+  // Categories come from Finance products.category (blank = 其他), the same
+  // names the coupon matches on — not the manual shop-style categories.
+  // Selected categories with no current product stay visible so an existing
+  // coupon can be reviewed/unticked instead of silently losing its scope.
+  const scopeCategories = useMemo(() => {
+    const derived = deriveCouponCategories(scopeProducts);
+    const known = new Set(derived.map((c) => c.name.toLowerCase()));
+    for (const name of couponForm.scopeCategoryNames) {
+      if (!known.has(name.toLowerCase())) derived.push({ name, count: 0 });
+    }
+    return derived;
+  }, [scopeProducts, couponForm.scopeCategoryNames]);
+  const filteredCategories = scopeCategories.filter((category) =>
+    category.name.toLowerCase().includes(categorySearch.trim().toLowerCase()),
+  );
+  const scopeProductById = useMemo(
+    () => new Map(scopeProducts.map((product) => [product.id, product])),
+    [scopeProducts],
+  );
+  const filteredScopeProducts = useMemo(() => {
+    const keyword = productSearch.trim().toLowerCase();
+    if (!keyword) return scopeProducts;
+    return scopeProducts.filter((product) =>
+      [product.name, product.sku ?? "", normalizeProductCategory(product.category)]
+        .join(" ")
+        .toLowerCase()
+        .includes(keyword),
+    );
+  }, [scopeProducts, productSearch]);
+
+  function toggleScopeCategory(name: string, checked: boolean) {
+    setScopeError("");
+    setCouponForm((prev) => {
+      const rest = prev.scopeCategoryNames.filter(
+        (entry) => entry.toLowerCase() !== name.toLowerCase(),
+      );
+      if (!checked) return { ...prev, scopeCategoryNames: rest };
+      if (rest.length >= 200) {
+        setScopeError("分類最多勾選 200 個");
+        return prev;
+      }
+      return { ...prev, scopeCategoryNames: [...rest, name] };
+    });
+  }
+
+  function toggleScopeProduct(id: string, checked: boolean) {
+    setScopeError("");
+    setCouponForm((prev) => {
+      const rest = prev.scopeProductIds.filter((entry) => entry !== id);
+      if (!checked) return { ...prev, scopeProductIds: rest };
+      if (rest.length >= 500) {
+        setScopeError("商品最多勾選 500 項");
+        return prev;
+      }
+      return { ...prev, scopeProductIds: [...rest, id] };
+    });
+  }
+
+  function resetCouponForm() {
+    setCouponForm(EMPTY_COUPON_FORM);
+    setCategorySearch("");
+    setProductSearch("");
+    setScopeError("");
+  }
+
   async function saveCoupon() {
+    if (
+      isCategoryCouponScope(couponForm.scope) &&
+      couponForm.scopeCategoryNames.length === 0
+    ) {
+      setScopeError("請至少勾選一個分類，才能儲存");
+      setCouponMsg({ ok: false, text: "請至少勾選一個分類，才能儲存" });
+      return;
+    }
+    if (
+      isProductCouponScope(couponForm.scope) &&
+      couponForm.scopeProductIds.length === 0
+    ) {
+      setScopeError("請至少勾選一項商品，才能儲存");
+      setCouponMsg({ ok: false, text: "請至少勾選一項商品，才能儲存" });
+      return;
+    }
+    setScopeError("");
     setCouponBusy(true);
     setCouponMsg(null);
     try {
@@ -281,14 +401,26 @@ export function ShopOrdersPageClient() {
           perCustomerLimit: couponForm.perCustomerLimit
             ? Number(couponForm.perCustomerLimit)
             : null,
+          scope: couponForm.scope,
+          // Only the array for the chosen scope is sent; the other stays
+          // empty so the DB scope constraint always holds.
+          scopeCategoryNames: isCategoryCouponScope(couponForm.scope)
+            ? couponForm.scopeCategoryNames
+            : [],
+          scopeProductIds: isProductCouponScope(couponForm.scope)
+            ? couponForm.scopeProductIds
+            : [],
         }),
       });
-      setCouponMsg({ ok: true, text: "優惠券已儲存" });
-      setCouponForm({
-        id: "", name: "", code: "", discountType: "fixed", discountValue: "",
-        minSpendMinor: "0", maxDiscountMinor: "", startsAt: "", endsAt: "",
-        isActive: true, totalLimit: "", perCustomerLimit: "",
+      setCouponMsg({
+        ok: true,
+        text: `優惠券已儲存（適用範圍：${couponScopeSummary(
+          couponForm.scope,
+          couponForm.scopeCategoryNames,
+          couponForm.scopeProductIds,
+        )}）`,
       });
+      resetCouponForm();
       await load();
     } catch (error) {
       setCouponMsg({
@@ -512,6 +644,14 @@ export function ShopOrdersPageClient() {
                               <dd className="tabular-nums">-{fmt(order.discount_minor)}</dd>
                             </div>
                           ) : null}
+                          {couponScopeSnapshotSummary(order.coupon_scope_snapshot) ? (
+                            <div className="flex justify-between gap-3">
+                              <dt className="shrink-0">券適用範圍</dt>
+                              <dd className="text-right">
+                                {couponScopeSnapshotSummary(order.coupon_scope_snapshot)}
+                              </dd>
+                            </div>
+                          ) : null}
                           <div className="flex justify-between">
                             <dt>運費</dt>
                             <dd className="tabular-nums">
@@ -710,6 +850,14 @@ export function ShopOrdersPageClient() {
                           ? `・每人限 ${coupon.per_customer_limit} 張`
                           : ""}
                       </p>
+                      <p className="mt-1 text-[12px] font-medium leading-relaxed text-[#7a1f2b]">
+                        適用範圍：
+                        {couponScopeSummary(
+                          coupon.scope,
+                          coupon.scope_category_names,
+                          coupon.scope_product_ids,
+                        )}
+                      </p>
                     </div>
                   </div>
                   {canManage ? (
@@ -717,7 +865,11 @@ export function ShopOrdersPageClient() {
                       <button
                         type="button"
                         className={outlineBtn}
-                        onClick={() =>
+                        onClick={() => {
+                          setCategorySearch("");
+                          setProductSearch("");
+                          setScopeError("");
+                          setCouponMsg(null);
                           setCouponForm({
                             id: coupon.id,
                             name: coupon.name,
@@ -735,8 +887,11 @@ export function ShopOrdersPageClient() {
                             perCustomerLimit: coupon.per_customer_limit
                               ? String(coupon.per_customer_limit)
                               : "",
-                          })
-                        }
+                            scope: coupon.scope ?? "all",
+                            scopeCategoryNames: coupon.scope_category_names ?? [],
+                            scopeProductIds: coupon.scope_product_ids ?? [],
+                          });
+                        }}
                       >
                         編輯
                       </button>
@@ -874,6 +1029,236 @@ export function ShopOrdersPageClient() {
                     />
                   </label>
                 </div>
+                <fieldset className="rounded-2xl border border-border p-3">
+                  <legend className="px-1 text-[13px] font-semibold text-text">
+                    適用範圍
+                  </legend>
+                  <p className="text-[12px] leading-relaxed text-secondary-text">
+                    滿額門檻與折扣只看適用範圍內的商品金額；範圍外商品不折抵、也不算滿額。
+                  </p>
+                  <div className="mt-2 grid gap-2 min-[480px]:grid-cols-2">
+                    {COUPON_SCOPE_OPTIONS.map((option) => (
+                      <label
+                        key={option.value}
+                        className={`flex min-h-11 cursor-pointer items-start gap-2 rounded-xl border p-3 ${
+                          couponForm.scope === option.value
+                            ? "border-[#7a1f2b] bg-[#F8F1E8]"
+                            : "border-border bg-surface"
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="coupon-scope"
+                          className="mt-0.5 shrink-0"
+                          checked={couponForm.scope === option.value}
+                          onChange={() => {
+                            setScopeError("");
+                            setCouponForm({ ...couponForm, scope: option.value });
+                          }}
+                        />
+                        <span className="min-w-0">
+                          <span className="block text-[13px] font-semibold text-text">
+                            {option.label}
+                          </span>
+                          <span className="block text-[12px] leading-relaxed text-secondary-text">
+                            {option.description}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+
+                  {isCategoryCouponScope(couponForm.scope) ? (
+                    <div className="mt-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[13px] font-medium text-text">
+                          {couponForm.scope === "categories"
+                            ? "勾選可以折抵的分類"
+                            : "勾選不能折抵的分類"}
+                          （已選 {couponForm.scopeCategoryNames.length} 個）
+                        </p>
+                        <span className="flex gap-2">
+                          <button
+                            type="button"
+                            className={outlineBtn}
+                            onClick={() => {
+                              setScopeError("");
+                              setCouponForm((prev) => ({
+                                ...prev,
+                                scopeCategoryNames: [
+                                  ...new Set([
+                                    ...prev.scopeCategoryNames,
+                                    ...filteredCategories.map((c) => c.name),
+                                  ]),
+                                ].slice(0, 200),
+                              }));
+                            }}
+                          >
+                            全選目前顯示
+                          </button>
+                          <button
+                            type="button"
+                            className={outlineBtn}
+                            onClick={() =>
+                              setCouponForm((prev) => ({
+                                ...prev,
+                                scopeCategoryNames: [],
+                              }))
+                            }
+                          >
+                            清除
+                          </button>
+                        </span>
+                      </div>
+                      <input
+                        className={inputCls}
+                        value={categorySearch}
+                        onChange={(e) => setCategorySearch(e.target.value)}
+                        placeholder="搜尋分類"
+                        aria-label="搜尋分類"
+                      />
+                      {scopeCategories.length === 0 ? (
+                        <p className="mt-2 text-[13px] text-secondary-text">
+                          目前還沒有商品分類，請先在商品管理建立商品並填分類。
+                        </p>
+                      ) : filteredCategories.length === 0 ? (
+                        <p className="mt-2 text-[13px] text-secondary-text">
+                          找不到符合的分類。
+                        </p>
+                      ) : (
+                        <div className="mt-2 max-h-64 overflow-y-auto rounded-xl border border-border">
+                          {filteredCategories.map((category) => (
+                            <label
+                              key={category.name}
+                              className="flex min-h-11 items-center gap-2 border-b border-border px-3 py-2 last:border-b-0"
+                            >
+                              <input
+                                type="checkbox"
+                                className="shrink-0"
+                                checked={couponForm.scopeCategoryNames.some(
+                                  (name) =>
+                                    name.toLowerCase() === category.name.toLowerCase(),
+                                )}
+                                onChange={(e) =>
+                                  toggleScopeCategory(category.name, e.target.checked)
+                                }
+                              />
+                              <span className="min-w-0 flex-1 truncate text-[13px] text-text">
+                                {category.name}
+                              </span>
+                              <span className="shrink-0 text-[12px] text-secondary-text">
+                                {category.count > 0
+                                  ? `${category.count} 項商品`
+                                  : "目前沒有商品"}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+
+                  {isProductCouponScope(couponForm.scope) ? (
+                    <div className="mt-3">
+                      <p className="text-[13px] font-medium text-text">
+                        {couponForm.scope === "products"
+                          ? "勾選可以折抵的商品"
+                          : "勾選不能折抵的商品"}
+                        （已選 {couponForm.scopeProductIds.length} 項）
+                      </p>
+                      {couponForm.scopeProductIds.length > 0 ? (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {couponForm.scopeProductIds.map((id) => (
+                            <span
+                              key={id}
+                              className="inline-flex max-w-full items-center gap-1 rounded-full bg-[#F8F1E8] py-1 pl-3 pr-1 text-[12px] text-text"
+                            >
+                              <span className="truncate">
+                                {scopeProductById.get(id)?.name ?? "已不存在的商品"}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`移除 ${scopeProductById.get(id)?.name ?? "已不存在的商品"}`}
+                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[14px] text-[#7a1f2b]"
+                                onClick={() => toggleScopeProduct(id, false)}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                      <input
+                        className={inputCls}
+                        value={productSearch}
+                        onChange={(e) => setProductSearch(e.target.value)}
+                        placeholder="搜尋商品名稱、SKU 或分類"
+                        aria-label="搜尋商品"
+                      />
+                      {scopeProducts.length === 0 ? (
+                        <p className="mt-2 text-[13px] text-secondary-text">
+                          目前還沒有商品，請先在商品管理建立商品。
+                        </p>
+                      ) : filteredScopeProducts.length === 0 ? (
+                        <p className="mt-2 text-[13px] text-secondary-text">
+                          找不到符合的商品。
+                        </p>
+                      ) : (
+                        <>
+                          <div className="mt-2 max-h-72 overflow-y-auto rounded-xl border border-border">
+                            {filteredScopeProducts.slice(0, 100).map((product) => (
+                              <label
+                                key={product.id}
+                                className="flex min-h-11 items-center gap-2 border-b border-border px-3 py-2 last:border-b-0"
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="shrink-0"
+                                  checked={couponForm.scopeProductIds.includes(product.id)}
+                                  onChange={(e) =>
+                                    toggleScopeProduct(product.id, e.target.checked)
+                                  }
+                                />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate text-[13px] text-text">
+                                    {product.name}
+                                  </span>
+                                  <span className="block truncate text-[12px] text-secondary-text">
+                                    {normalizeProductCategory(product.category)}
+                                    {product.sku ? `・SKU ${product.sku}` : ""}・
+                                    {fmt(product.price_minor)}・
+                                    {!product.is_active
+                                      ? "已停用"
+                                      : product.is_shop_visible
+                                        ? "商城上架中"
+                                        : "未上架商城"}
+                                  </span>
+                                </span>
+                              </label>
+                            ))}
+                          </div>
+                          {filteredScopeProducts.length > 100 ? (
+                            <p className="mt-1 text-[12px] text-secondary-text">
+                              符合 {filteredScopeProducts.length}{" "}
+                              項，先顯示前 100 項，請用搜尋縮小範圍。
+                            </p>
+                          ) : null}
+                        </>
+                      )}
+                      {scopeProductsTruncated ? (
+                        <p className="mt-1 text-[12px] text-danger" role="alert">
+                          商品數量太多，清單只載入前 5000 項，搜尋可能不完整。
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {scopeError ? (
+                    <p className="mt-2 text-[13px] text-danger" role="alert">
+                      {scopeError}
+                    </p>
+                  ) : null}
+                </fieldset>
                 <label className="flex min-h-11 items-center gap-2 text-[13px] text-text">
                   <input
                     type="checkbox"
@@ -898,14 +1283,7 @@ export function ShopOrdersPageClient() {
                   <button
                     type="button"
                     className={outlineBtn}
-                    onClick={() =>
-                      setCouponForm({
-                        id: "", name: "", code: "", discountType: "fixed",
-                        discountValue: "", minSpendMinor: "0", maxDiscountMinor: "",
-                        startsAt: "", endsAt: "", isActive: true, totalLimit: "",
-                        perCustomerLimit: "",
-                      })
-                    }
+                    onClick={resetCouponForm}
                   >
                     取消編輯
                   </button>

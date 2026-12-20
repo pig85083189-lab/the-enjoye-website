@@ -1,6 +1,7 @@
 import { canReadShopOrders } from "@/lib/staff-auth/operational-capabilities";
 import { shopDbError, shopResponse, shopScope } from "@/lib/shop/server";
 import { isShopVariantsMissingError } from "@/lib/products/shop-variants";
+import { isCouponScopeMissingError } from "@/lib/shop/domain";
 
 const STATUSES = ["pending_confirmation", "confirmed", "shipped", "completed", "cancelled"];
 
@@ -11,17 +12,33 @@ export async function GET(request: Request) {
   const { db, org } = context;
   const status = params.get("status");
 
-  let query = db
-    .from("shop_orders")
-    .select(
-      "id,order_number,status,payment_method,payment_status,subtotal_minor,discount_minor,shipping_fee_minor,total_minor,coupon_name,coupon_code,delivery_method,recipient_name,recipient_phone,postal_code,address,store_name,note,transaction_id,tracking_no,cancel_reason,created_at,confirmed_at,shipped_at,completed_at,cancelled_at,paid_at,customer_id,location_id",
-    )
-    .eq("organization_id", org)
-    .order("created_at", { ascending: false })
-    .limit(200);
-  if (status && STATUSES.includes(status)) query = query.eq("status", status);
-  const orders = await query;
-  if (orders.error) return shopDbError(orders.error, "訂單暫時無法讀取");
+  const orderColumns =
+    "id,order_number,status,payment_method,payment_status,subtotal_minor,discount_minor,shipping_fee_minor,total_minor,coupon_name,coupon_code,delivery_method,recipient_name,recipient_phone,postal_code,address,store_name,note,transaction_id,tracking_no,cancel_reason,created_at,confirmed_at,shipped_at,completed_at,cancelled_at,paid_at,customer_id,location_id";
+  const loadOrders = (select: string) => {
+    let query = db
+      .from("shop_orders")
+      .select(select)
+      .eq("organization_id", org)
+      .order("created_at", { ascending: false })
+      .limit(200);
+    if (status && STATUSES.includes(status)) query = query.eq("status", status);
+    return query;
+  };
+  let ordersResult = await loadOrders(`${orderColumns},coupon_scope_snapshot`);
+  // Before the coupon-scope SQL runs the snapshot column does not exist;
+  // orders stay readable and simply show no scope summary.
+  if (ordersResult.error && isCouponScopeMissingError(ordersResult.error)) {
+    ordersResult = await loadOrders(orderColumns);
+  }
+  if (ordersResult.error) return shopDbError(ordersResult.error, "訂單暫時無法讀取");
+  type OrderRow = {
+    id: string; customer_id: string;
+    coupon_scope_snapshot?: unknown;
+    [key: string]: unknown;
+  };
+  const orders = {
+    data: (ordersResult.data ?? []) as unknown as OrderRow[],
+  };
 
   const orderIds = orders.data.map((row) => row.id);
   const customerIds = [...new Set(orders.data.map((row) => row.customer_id))];
@@ -82,6 +99,12 @@ export async function GET(request: Request) {
   return shopResponse({
     orders: orders.data.map((row) => ({
       ...row,
+      coupon_scope_snapshot:
+        row.coupon_scope_snapshot &&
+        typeof row.coupon_scope_snapshot === "object" &&
+        !Array.isArray(row.coupon_scope_snapshot)
+          ? row.coupon_scope_snapshot
+          : {},
       customer_name: customerById.get(row.customer_id)?.full_name ?? null,
       customer_phone: customerById.get(row.customer_id)?.phone ?? null,
       items: itemsByOrder.get(row.id) ?? [],

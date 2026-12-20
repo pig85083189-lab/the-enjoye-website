@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   couponDiscountMinor,
+  couponScopeSnapshotSummary,
+  couponScopeSummary,
+  deriveCouponCategories,
+  isCouponScopeMissingError,
   isShopNotEnabledError,
+  normalizeCouponScope,
   shippingFeeMinor,
   shopOrderActionBlockReason,
   type ShopOrderGuardState,
@@ -144,5 +149,119 @@ describe("isShopNotEnabledError", () => {
     expect(isShopNotEnabledError({ code: "PGRST205", message: "Could not find the table 'public.shop_coupons'" })).toBe(true);
     expect(isShopNotEnabledError({ code: "23505", message: "duplicate key" })).toBe(false);
     expect(isShopNotEnabledError(null)).toBe(false);
+  });
+});
+
+
+describe("normalizeCouponScope", () => {
+  const productId = "123e4567-e89b-12d3-a456-426614174000";
+  it("missing scope and all clear both arrays", () => {
+    expect(normalizeCouponScope({})).toEqual({
+      ok: true,
+      value: { scope: "all", scope_category_names: [], scope_product_ids: [] },
+    });
+    expect(
+      normalizeCouponScope({
+        scope: "all",
+        scopeCategoryNames: ["精油"],
+        scopeProductIds: [productId],
+      }),
+    ).toEqual({
+      ok: true,
+      value: { scope: "all", scope_category_names: [], scope_product_ids: [] },
+    });
+  });
+  it("category scopes keep trimmed deduped categories only", () => {
+    expect(
+      normalizeCouponScope({
+        scope: "exclude_categories",
+        scopeCategoryNames: [" 精油 ", "精油", "福袋"],
+        scopeProductIds: [productId],
+      }),
+    ).toEqual({
+      ok: true,
+      value: {
+        scope: "exclude_categories",
+        scope_category_names: ["精油", "福袋"],
+        scope_product_ids: [],
+      },
+    });
+  });
+  it("product scopes keep deduped ids only", () => {
+    expect(
+      normalizeCouponScope({
+        scope: "products",
+        scopeCategoryNames: ["精油"],
+        scopeProductIds: [productId, productId.toUpperCase()],
+      }),
+    ).toEqual({
+      ok: true,
+      value: { scope: "products", scope_category_names: [], scope_product_ids: [productId] },
+    });
+  });
+  it("non-all without a selection is rejected with a plain reason", () => {
+    expect(normalizeCouponScope({ scope: "categories", scopeCategoryNames: [] })).toEqual({
+      ok: false,
+      error: "請至少勾選一個分類",
+    });
+    expect(normalizeCouponScope({ scope: "exclude_products", scopeProductIds: [] })).toEqual({
+      ok: false,
+      error: "請至少勾選一項商品",
+    });
+    expect(normalizeCouponScope({ scope: "nope" }).ok).toBe(false);
+    expect(
+      normalizeCouponScope({ scope: "products", scopeProductIds: ["not-a-uuid"] }).ok,
+    ).toBe(false);
+  });
+});
+
+describe("coupon scope summary / categories / snapshot", () => {
+  it("summarizes each scope for lists", () => {
+    expect(couponScopeSummary("all", [], [])).toBe("全部商品");
+    expect(couponScopeSummary(undefined)).toBe("全部商品");
+    expect(couponScopeSummary("categories", ["精油", "福袋"], [])).toBe(
+      "指定分類：精油、福袋",
+    );
+    expect(couponScopeSummary("exclude_products", [], ["a", "b", "c"])).toBe(
+      "排除商品 3 項",
+    );
+    expect(
+      couponScopeSummary("exclude_categories", ["a", "b", "c", "d"], []),
+    ).toBe("排除分類：a、b、c等 4 個分類");
+  });
+  it("blank category becomes 其他 and sorts last", () => {
+    expect(
+      deriveCouponCategories([
+        { category: "精油" },
+        { category: " " },
+        { category: null },
+        { category: "精油" },
+        { category: "福袋" },
+      ]),
+    ).toEqual([
+      { name: "福袋", count: 1 },
+      { name: "精油", count: 2 },
+      { name: "其他", count: 2 },
+    ]);
+  });
+  it("snapshot summary is null without a real snapshot", () => {
+    expect(couponScopeSnapshotSummary({})).toBeNull();
+    expect(couponScopeSnapshotSummary(null)).toBeNull();
+    expect(
+      couponScopeSnapshotSummary({
+        scope: "categories",
+        scope_category_names: ["精油"],
+        scope_product_ids: [],
+      }),
+    ).toBe("指定分類：精油");
+  });
+  it("scope-column errors are not reported as cart-not-enabled", () => {
+    const error = {
+      code: "PGRST204",
+      message:
+        "Could not find the 'scope_category_names' column of 'shop_coupons' in the schema cache",
+    };
+    expect(isCouponScopeMissingError(error)).toBe(true);
+    expect(isShopNotEnabledError(error)).toBe(false);
   });
 });
