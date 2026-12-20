@@ -26,6 +26,14 @@ interface ServiceFormDialogProps {
   draft: ServiceCatalogDraft;
   onClose: () => void;
   onSaved: (serviceId: string) => void;
+  queue?: {
+    index: number;
+    total: number;
+    savedCount: number;
+    onPrevious: (draft: ServiceCatalogDraft) => void;
+    onSkip: (draft: ServiceCatalogDraft) => void;
+    onEnd: (draft: ServiceCatalogDraft) => void;
+  };
 }
 
 const FOCUSABLE =
@@ -45,6 +53,7 @@ export function ServiceFormDialog({
   draft: initialDraft,
   onClose,
   onSaved,
+  queue,
 }: ServiceFormDialogProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -52,6 +61,11 @@ export function ServiceFormDialog({
   const [draft, setDraft] = useState<ServiceCatalogDraft>(initialDraft);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const handleCloseRef = useRef<() => void>(() => {});
+  handleCloseRef.current = () => {
+    if (queue) queue.onEnd(draft);
+    else onClose();
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -63,7 +77,7 @@ export function ServiceFormDialog({
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        handleCloseRef.current();
         return;
       }
       if (event.key !== "Tab" || !dialogRef.current) return;
@@ -92,7 +106,12 @@ export function ServiceFormDialog({
 
   if (!open) return null;
 
-  const title = mode === "edit" ? "編輯服務" : "新增服務";
+  function handleClose() {
+    if (queue) queue.onEnd(draft);
+    else onClose();
+  }
+
+  const title = queue ? `依次編輯主要課程：第 ${queue.index + 1} 項／共 ${queue.total} 項` : mode === "edit" ? "編輯服務" : "新增服務";
 
   function setField<K extends keyof ServiceCatalogDraft>(key: K, value: ServiceCatalogDraft[K]) {
     setDraft((prev) => ({ ...prev, [key]: value }));
@@ -130,7 +149,7 @@ export function ServiceFormDialog({
             isActive: parsed.value.isActive,
           });
           onSaved(serviceId);
-          onClose();
+          if (!queue) onClose();
           return;
         }
         const created = await submitServiceRemoteCreate({
@@ -143,7 +162,7 @@ export function ServiceFormDialog({
           createdByStaffId: staffId,
         });
         onSaved(created.id);
-        onClose();
+        if (!queue) onClose();
         return;
       }
       if (mode === "edit" && serviceId) {
@@ -171,7 +190,7 @@ export function ServiceFormDialog({
         });
         onSaved(created.id);
       }
-      onClose();
+      if (!queue) onClose();
     } catch (err) {
       setError(remoteWritePilot ? serviceWriteUserMessage(err) : err instanceof Error ? err.message : "儲存失敗");
     } finally {
@@ -185,7 +204,7 @@ export function ServiceFormDialog({
         type="button"
         className="absolute inset-0 bg-text/30"
         aria-label="關閉服務表單"
-        onClick={onClose}
+        onClick={handleClose}
       />
       <div
         ref={dialogRef}
@@ -209,7 +228,7 @@ export function ServiceFormDialog({
             type="button"
             className="inline-flex h-8 w-8 items-center justify-center rounded-full text-secondary-text hover:bg-primary-light/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             aria-label="關閉"
-            onClick={onClose}
+            onClick={handleClose}
           >
             <X className="h-4 w-4" />
           </button>
@@ -236,6 +255,15 @@ export function ServiceFormDialog({
             </li>
           ))}
         </ol>
+
+        {queue ? (
+          <div className="mx-5 mb-3 flex flex-wrap items-center gap-2 rounded-2xl bg-[#FAF7F5] px-3 py-2">
+            <span className="text-[12px] text-secondary-text">已儲存 {queue.savedCount} 項</span>
+            <button type="button" disabled={busy || queue.index === 0} onClick={() => queue.onPrevious(draft)} className="min-h-11 rounded-lg border border-border bg-surface px-3 text-[13px] disabled:opacity-50">上一項</button>
+            <button type="button" disabled={busy} onClick={() => queue.onSkip(draft)} className="min-h-11 rounded-lg border border-border bg-surface px-3 text-[13px] disabled:opacity-50">{queue.index + 1 < queue.total ? "跳過" : "跳過並完成"}</button>
+            <button type="button" disabled={busy} onClick={() => queue.onEnd(draft)} className="min-h-11 px-2 text-[13px] disabled:opacity-50">結束依次編輯</button>
+          </div>
+        ) : null}
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">
           {step === 1 ? (
@@ -337,9 +365,9 @@ export function ServiceFormDialog({
               type="button"
               variant="outline"
               className="h-11 min-h-11 flex-1 rounded-2xl"
-              onClick={onClose}
+              onClick={handleClose}
             >
-              取消
+              {queue ? "結束依次編輯" : "取消"}
             </Button>
           )}
           {step === 1 ? (
@@ -358,7 +386,7 @@ export function ServiceFormDialog({
               disabled={busy}
               onClick={submit}
             >
-              {busy ? "儲存中…" : "儲存"}
+              {busy ? "儲存中…" : queue ? (queue.index + 1 < queue.total ? "儲存並下一項" : "儲存並完成") : "儲存"}
             </Button>
           )}
         </div>

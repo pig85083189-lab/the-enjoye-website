@@ -130,6 +130,18 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     roles: ["OWNER", "MANAGER", "RECEPTIONIST", "STAFF"],
   },
   {
+    id: "shop-orders",
+    label: "商城訂單",
+    href: "/staff/shop-orders",
+    icon: ShoppingBag,
+    group: "sales",
+    status: "ready",
+    badge: "NEW",
+    description: "會員購物車訂單、優惠券與配送設定",
+    requiredPermissions: ["checkout.create"],
+    roles: ["OWNER", "MANAGER", "RECEPTIONIST", "STAFF"],
+  },
+  {
     id: "stored-value",
     label: "儲值管理",
     href: "/staff/stored-value",

@@ -14,6 +14,7 @@ import {
   wheelLabelLayout,
   type ActivityAppearance,
 } from "@/lib/tickets/ticket-appearance";
+import { FortuneBoardPreview } from "./FortuneBoardPreview";
 import {
   MAX_LIST_CAROUSEL_SLIDES,
   normalizeListCarousel,
@@ -24,11 +25,12 @@ const inputClass =
   "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900";
 const labelClass = "block text-sm font-medium text-stone-700";
 const colorPresets = ["#be123c", "#db2777", "#ea580c", "#15803d", "#0369a1", "#7c3aed", "#886652"];
-const emojiPresets = ["🧧", "🎁", "🌸", "🍀", "🎡", "🎟️", "✨", "💝"];
+const emojiPresets = ["🧧", "🎁", "🌸", "🍀", "🎡", "🎟️", "🎲", "✨", "💝"];
 const gameSwitchLabels: Record<TicketGameType, string> = {
   buy_bag_draw: "買福袋抽獎",
   wheel: "幸運轉盤",
   scratch: "刮刮樂",
+  fortune_board: "好運環遊（大富翁）",
   direct: "直接發送",
 };
 const statusLabels: Record<TicketGameActivity["status"], string> = {
@@ -521,7 +523,7 @@ export function ActivityAppearanceClient() {
                         type="button"
                         aria-pressed={gameType === value}
                         onClick={() => switchGame(value)}
-                        className={`rounded-xl px-4 py-2 text-sm font-bold ${
+                        className={`max-w-full whitespace-normal break-words rounded-xl px-4 py-2 text-center text-sm font-bold ${
                           gameType === value
                             ? "bg-pink-100 text-pink-800 ring-2 ring-pink-600"
                             : "border border-stone-300 text-stone-700"
@@ -611,7 +613,7 @@ export function ActivityAppearanceClient() {
             <div>
               <p className={labelClass}>遊戲區背景圖（遊戲大區塊底圖）</p>
               <p className="mt-1 text-xs text-stone-500">
-                鋪滿轉盤／福袋／刮刮樂所在那一整塊的底圖，跟下面輪盤背景圖不同，
+                鋪滿轉盤／福袋／刮刮樂／好運環遊棋盤所在那一整塊的底圖，跟下面輪盤背景圖不同，
                 兩張分開設定、互不影響。建議尺寸 1080 × 1080（正方形），會裁切填滿遊戲區，
                 上面加半透明遮罩確保文字清楚。沒設定就用預設卡片底色。
               </p>
@@ -802,6 +804,14 @@ export function ActivityAppearanceClient() {
                 <p className="mt-2 text-sm text-stone-600">
                   會員站是原創森林轉盤：金框木轉盤、粉彩獎品格、燈泡與紅寶石指針，
                   格數依獎品池。右邊手機預覽即時顯示；遊戲區、輪盤兩種背景圖在上方分別上傳。
+                </p>
+              ) : null}
+              {gameType === "fortune_board" ? (
+                <p className="mt-2 text-sm text-stone-600">
+                  療癒森林好運環遊：正方形 20 格棋盤，格子依獎品池自動排（常見獎品多格、
+                  最稀有獎品是金色大獎格），客人擲兩顆骰子走棋，停在哪格抽中哪格；
+                  停在機會／命運格會翻牌揭曉。右邊手機預覽可以按「擲骰子」試玩，
+                  試玩不會真的抽獎。按鈕文字在上方改，預設「擲骰子」。
                 </p>
               ) : null}
               {gameType === "buy_bag_draw" ? (
@@ -1020,8 +1030,13 @@ export function ActivityAppearanceClient() {
                     background:
                       gameType === "wheel"
                         ? "linear-gradient(90deg,#b91c1c,#dc2626,#b91c1c)"
-                        : appearance.primaryColor,
-                    border: gameType === "wheel" ? "2px solid #fbbf24" : undefined,
+                        : gameType === "fortune_board"
+                          ? "#1e4a3a"
+                          : appearance.primaryColor,
+                    border:
+                      gameType === "wheel" || gameType === "fortune_board"
+                        ? "2px solid #fbbf24"
+                        : undefined,
                   }}
                 >
                   你有 1 次機會（示意）
@@ -1046,6 +1061,15 @@ export function ActivityAppearanceClient() {
                     backgroundSrc={wheelBackgroundSrc}
                   />
                 ) : null}
+                {gameType === "fortune_board" ? (
+                  <FortuneBoardPreview
+                    prizes={(activity?.prizes ?? []).map((prize) => ({
+                      name: ticketNames[prize.ticketId] || "獎品票券",
+                      weight: prize.weight,
+                    }))}
+                    buttonText={appearance.buttonText}
+                  />
+                ) : null}
                 {gameType === "scratch" ? (
                   <div
                     className="rounded-2xl border-2 border-dashed bg-cover bg-center p-8 text-center font-bold"
@@ -1067,6 +1091,8 @@ export function ActivityAppearanceClient() {
                   </div>
                 ) : null}
 
+                {/* 好運環遊的按鈕在棋盤中心（可試玩），下方不再重複一顆。 */}
+                {gameType === "fortune_board" ? null : (
                 <button
                   type="button"
                   className="w-full rounded-full px-4 py-3.5 font-bold text-white"
@@ -1080,6 +1106,7 @@ export function ActivityAppearanceClient() {
                 >
                   {appearance.buttonText}
                 </button>
+                )}
                 </div>
 
                 <div className="mx-3 rounded-2xl bg-white/90 p-4 text-left">

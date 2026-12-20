@@ -2,6 +2,9 @@
  * Product catalog domain — Phase 4.10B.
  * Product ≠ Inventory. No stock quantity on Product.
  */
+import type { ShopVariantGroup } from "./shop-variants";
+
+export type { ShopVariantGroup, ShopVariantOption } from "./shop-variants";
 
 export interface Product {
   id: string;
@@ -16,6 +19,13 @@ export interface Product {
   currency: string;
   isActive: boolean;
   tracksInventory?: boolean;
+  /** Member shop listing (Finance products.image_url / is_shop_visible / shop_sort / shop_badge) */
+  imageUrl?: string;
+  isShopVisible?: boolean;
+  shopSort?: number;
+  shopBadge?: string;
+  /** Member shop variants (Finance products.shop_variants); [] = no variants. */
+  shopVariants?: ShopVariantGroup[];
   createdAt: string;
   updatedAt: string;
 }

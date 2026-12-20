@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ticketKindLabels,
   ticketSummary,
@@ -17,6 +17,7 @@ import {
   type TicketGameType,
 } from "@/lib/tickets/ticket-game";
 import { ticketTemplateSets } from "@/lib/tickets/ticket-templates";
+import { FortuneBoardPreview } from "./FortuneBoardPreview";
 
 type WalletEntry = {
   id: string;
@@ -75,6 +76,9 @@ export function TicketGameDesignerClient() {
   const [directTicketId, setDirectTicketId] = useState("");
   const [directConfirm, setDirectConfirm] = useState(false);
   const [directReference, setDirectReference] = useState("");
+  // 好運環遊代抽演出：伺服器先決定結果，棋盤再把棋子走到對應獎品格。
+  const [boardResult, setBoardResult] = useState<{ prizeIndex: number; nonce: number } | null>(null);
+  const boardDoneRef = useRef<(() => void) | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -188,6 +192,20 @@ export function TicketGameDesignerClient() {
         setWheelRotation((prev) => prev + 1440 + ((targetMod - (prev % 360) + 360) % 360));
         await new Promise((resolve) => setTimeout(resolve, 3000));
       }
+      if (playActivity.gameType === "fortune_board") {
+        const prizeIndex = playActivity.prizes.findIndex(
+          (prize) => prize.ticketId === data.ticket.id,
+        );
+        if (prizeIndex >= 0) {
+          await new Promise<void>((resolve) => {
+            boardDoneRef.current = resolve;
+            setBoardResult((prev) => ({ prizeIndex, nonce: (prev?.nonce ?? 0) + 1 }));
+            // 動畫異常時不要卡住發票流程：逾時直接顯示結果（票已由伺服器發出）。
+            setTimeout(resolve, 9000);
+          });
+          boardDoneRef.current = null;
+        }
+      }
       if (playActivity.gameType === "scratch") setScratchRevealed(true);
       setPlayResult(data.ticket.name);
       setMessage(
@@ -293,7 +311,7 @@ export function TicketGameDesignerClient() {
                 key={gameType}
                 type="button"
                 onClick={() => chooseGameType(gameType)}
-                className={`rounded-full px-3 py-1.5 text-sm ${
+                className={`max-w-full whitespace-normal break-words rounded-full px-3 py-1.5 text-center text-sm ${
                   draft.gameType === gameType
                     ? "bg-pink-700 font-bold text-white"
                     : "border border-stone-300 text-stone-700"
@@ -303,6 +321,20 @@ export function TicketGameDesignerClient() {
               </button>
             ))}
           </div>
+
+          {draft.gameType === "fortune_board" ? (
+            <div className="mt-4 rounded-2xl border border-emerald-900/20 bg-emerald-50/60 p-3">
+              <p className="mb-2 text-center text-sm font-bold text-emerald-950">
+                療癒森林好運環遊預覽（格子依下面獎品池自動排）
+              </p>
+              <FortuneBoardPreview
+                prizes={draft.prizes.map((prize) => ({
+                  name: ticketById.get(prize.ticketId)?.name ?? "獎品票券",
+                  weight: prize.weight,
+                }))}
+              />
+            </div>
+          ) : null}
 
           <div className="mt-4 grid gap-4">
             <label className={labelClass}>
@@ -604,6 +636,7 @@ export function TicketGameDesignerClient() {
                     setScratchRevealed(false);
                     setDirectConfirm(false);
                     setDirectReference("");
+                    setBoardResult(null);
                     const next = activities.find((activity) => activity.id === e.target.value);
                     setDirectTicketId(next?.prizes[0]?.ticketId ?? "");
                   }}
@@ -659,6 +692,20 @@ export function TicketGameDesignerClient() {
                     {playActivity.prizes.map((prize) => ticketById.get(prize.ticketId)?.name ?? "票券").join(" · ")}
                   </p>
                 </div>
+              ) : null}
+
+              {playActivity?.gameType === "fortune_board" ? (
+                <FortuneBoardPreview
+                  prizes={playActivity.prizes.map((prize) => ({
+                    name: ticketById.get(prize.ticketId)?.name ?? "獎品票券",
+                    weight: prize.weight,
+                  }))}
+                  trial={false}
+                  resultPrizeIndex={boardResult?.prizeIndex ?? null}
+                  resultNonce={boardResult?.nonce ?? 0}
+                  onAnimationDone={() => boardDoneRef.current?.()}
+                  idleStatus="確認付款後按「擲骰子」，結果由系統決定，棋子會走到抽中的格子。"
+                />
               ) : null}
 
               {playActivity?.gameType === "scratch" ? (
@@ -737,7 +784,7 @@ export function TicketGameDesignerClient() {
                   </button>
                 </>
               )}
-              {playResult && playGameType !== "wheel" && playGameType !== "scratch" ? (
+              {playResult && playGameType !== "wheel" && playGameType !== "scratch" && playGameType !== "fortune_board" ? (
                 <p className="rounded-xl bg-green-50 px-3 py-2 text-center font-bold text-green-800">
                   🎟 {playResult}
                 </p>
