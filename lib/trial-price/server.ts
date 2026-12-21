@@ -117,14 +117,20 @@ async function authorizeTrialDraft(draftId: string) {
     organizationId: organizationAppId,
   });
   if (identity.status === "unauthenticated") {
-    throw new TrialPriceError("沒有權限結帳", 401);
+    throw new TrialPriceError("登入已失效，請重新登入後再結帳，先不要收款。", 401);
   }
   if (identity.status !== "ok" || !canCheckout(identity.membership)) {
-    throw new TrialPriceError("沒有權限結帳", 403);
+    throw new TrialPriceError(
+      "目前登入帳號在這家店沒有可結帳的員工角色，請確認登入帳號，或請主管檢查員工設定，先不要收款。",
+      403,
+    );
   }
   const actor = await getServerStaffAuthUser();
   if (!actor || actor.id !== identity.membership.authUserId) {
-    throw new TrialPriceError("沒有權限結帳", 403);
+    throw new TrialPriceError(
+      "登入身分與員工資料對不上，請重新登入後再結帳，先不要收款。",
+      403,
+    );
   }
   const locationAppId = await appIdOf(admin, "locations", draftRow.location_id);
   if (!locationAppId) {
@@ -134,7 +140,10 @@ async function authorizeTrialDraft(draftId: string) {
     identity.membership.role !== "OWNER" &&
     !identity.membership.locationIds.includes(locationAppId)
   ) {
-    throw new TrialPriceError("沒有權限結帳", 403);
+    throw new TrialPriceError(
+      "目前登入帳號不在這家分店的範圍內，不能結這張單，請確認分店或請主管檢查員工設定，先不要收款。",
+      403,
+    );
   }
   return { admin, draft: draftRow, identity };
 }
@@ -176,6 +185,7 @@ async function loadService(
 interface TrialContext {
   admin: Admin;
   draft: DraftRow;
+  identity: Awaited<ReturnType<typeof authorizeTrialDraft>>["identity"];
   items: ItemRow[];
   serviceItem: ItemRow | null;
   service: ServiceRow | null;
@@ -183,7 +193,7 @@ interface TrialContext {
 }
 
 async function loadTrialContext(draftId: string): Promise<TrialContext> {
-  const { admin, draft } = await authorizeTrialDraft(draftId);
+  const { admin, draft, identity } = await authorizeTrialDraft(draftId);
   const items = await loadItems(admin, draft.id);
   const serviceItems = items.filter((row) => row.type === "SERVICE");
   const serviceItem = serviceItems.length === 1 ? serviceItems[0] : null;
@@ -267,7 +277,7 @@ async function loadTrialContext(draftId: string): Promise<TrialContext> {
     triedComponentNames,
     componentsInvalid,
   });
-  return { admin, draft, items, serviceItem, service, status };
+  return { admin, draft, identity, items, serviceItem, service, status };
 }
 
 export async function getTrialPriceStatusForDraft(
@@ -455,15 +465,15 @@ export async function applyTrialPriceMode(input: {
 }
 
 /**
- * 體驗價完成結帳：驗證後用 service_role 呼叫
- * settle_checkout_with_trial（驗額度→收款→寫紀錄扣次，失敗整筆退回）。
+ * 體驗價完成結帳：驗證後用 service_role 呼叫 4 參數版
+ * settle_checkout_with_trial（帶收款員工 id 驗身分→驗額度→收款→寫紀錄扣次，失敗整筆退回）。
  */
 export async function settleTrialCheckout(input: {
   draftId: string;
   expectedUpdatedAt: string;
 }) {
   const ctx = await loadTrialContext(input.draftId);
-  const { admin, draft, items, serviceItem, service, status } = ctx;
+  const { admin, draft, identity, items, serviceItem, service, status } = ctx;
   if (!serviceItem || !service) {
     throw new TrialPriceError("這張結帳單不是單一主課程，不能用體驗價結帳，先不要收款");
   }
@@ -488,14 +498,24 @@ export async function settleTrialCheckout(input: {
   if (discounts.data?.length) {
     throw new TrialPriceError("已套用折扣或票券，不能同時用體驗價，請先清除折扣，先不要收款");
   }
+  // service_role 呼叫沒有登入員工的 JWT，必須把已驗證的收款員工 id 帶給
+  // 4 參數版 RPC；RPC 會再驗 membership/角色並放回 claims，讓原結帳函式
+  // settle_checkout_draft 的 auth.uid() 把關（含分店範圍）正常運作。
+  // 修復 SQL 未跑時 4 參數版不存在（PGRST202），白話提示且不收款。
   const result = await admin.rpc("settle_checkout_with_trial", {
     p_checkout_app_id: input.draftId,
     p_expected_updated_at: input.expectedUpdatedAt,
     p_service_id: service.id,
+    p_actor_auth_user_id: identity.membership.authUserId,
   });
   if (result.error) {
-    console.error("[trial-price] settle_failed");
-    throw new TrialPriceError(trialPriceErrorMessage(result.error.message || ""));
+    console.error(
+      "[trial-price] settle_failed",
+      result.error.code || "unknown_code",
+    );
+    throw new TrialPriceError(
+      trialPriceErrorMessage(result.error.message || "", result.error.code),
+    );
   }
   return commerceBundleFromRemoteJson(result.data);
 }

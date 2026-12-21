@@ -119,8 +119,23 @@ export function buildTrialPriceStatus(input: {
   };
 }
 
-/** 資料庫錯誤代碼 → 白話（顯示在結帳按鈕旁，不收款）。 */
-export function trialPriceErrorMessage(raw: string): string {
+/**
+ * 資料庫錯誤代碼 → 白話（顯示在結帳按鈕旁，不收款）。
+ * code 為 PostgREST 錯誤碼（如 PGRST202 = 找不到 RPC）。
+ */
+export function trialPriceErrorMessage(raw: string, code?: string | null): string {
+  // 修復 SQL 未跑：4 參數版 settle_checkout_with_trial 不存在，fail-closed。
+  if (
+    code === "PGRST202" ||
+    /could not find the function/i.test(raw) ||
+    (raw.includes("settle_checkout_with_trial") &&
+      /schema cache|does not exist|not found/i.test(raw))
+  ) {
+    return "體驗價結帳修復尚未完成，先不要收款，請通知主管跑修復 SQL（Booking 專案），跑完重新整理再結帳。";
+  }
+  if (raw.includes("trial_checkout_actor_not_authorized")) {
+    return "目前登入帳號在這家店沒有可結帳的員工身分或角色，請確認登入帳號與分店範圍，或請主管檢查員工設定，先不要收款。";
+  }
   if (raw.includes("trial_package_components_invalid")) {
     return "這個體驗套餐包含的課程設定不完整（需要兩堂啟用中的主課程），請先到服務項目→體驗套餐修正，只能原價結帳，先不要收款。";
   }
@@ -139,7 +154,9 @@ export function trialPriceErrorMessage(raw: string): string {
   if (raw.includes("trial_checkout_not_found") || raw.includes("trial_transaction_not_found")) {
     return "找不到結帳資料，請重新整理後再試，先不要收款。";
   }
-  if (raw.includes("沒有權限")) return "沒有權限結帳";
+  if (raw.includes("沒有權限")) {
+    return "結帳權限驗證未通過：請確認目前登入帳號是這家店可結帳的員工角色、且在這家分店範圍內；若帳號與分店都正確，請通知主管檢查員工設定，先不要收款。";
+  }
   if (raw.includes("資料已更新")) return "資料已更新，請重新整理後再試";
   return "體驗價結帳未完成，請重新整理後再試，先不要收款。";
 }
