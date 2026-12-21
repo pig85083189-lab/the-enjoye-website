@@ -76,6 +76,22 @@ describe("trial price errors", () => {
     expect(trialPriceErrorMessage("trial_price_amount_mismatch")).toContain("不符");
     expect(trialPriceErrorMessage("trial_package_components_invalid")).toContain("包含的課程設定不完整");
   });
+  it("missing repair RPC (PGRST202) fails closed with run-SQL message", () => {
+    expect(
+      trialPriceErrorMessage(
+        "Could not find the function public.settle_checkout_with_trial(p_actor_auth_user_id, p_checkout_app_id, p_expected_updated_at, p_service_id) in the schema cache",
+        "PGRST202",
+      ),
+    ).toContain("修復尚未完成");
+    expect(trialPriceErrorMessage("anything", "PGRST202")).toContain("先不要收款");
+  });
+  it("permission errors explain identity/role/location, not just 沒有權限", () => {
+    expect(trialPriceErrorMessage("trial_checkout_actor_not_authorized")).toContain("員工身分或角色");
+    const msg = trialPriceErrorMessage("沒有權限結帳");
+    expect(msg).toContain("登入帳號");
+    expect(msg).toContain("分店範圍");
+    expect(msg).not.toBe("沒有權限結帳");
+  });
   it("parses total limit", () => {
     expect(parseTrialTotalLimit(4)).toBe(4);
     expect(parseTrialTotalLimit("4")).toBe(4);
