@@ -92,9 +92,17 @@ export function TodayDashboard({
   const treatmentsByAppointment = indexTreatmentsByAppointmentId(
     treatmentsFromRemoteListState(remoteTreatments),
   );
+  const [transactionsRefreshKey, setTransactionsRefreshKey] = useState(0);
+  useEffect(() => {
+    if (!commerceRemoteReadPilot) return;
+    const refresh = () => setTransactionsRefreshKey((key) => key + 1);
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [commerceRemoteReadPilot]);
   const remoteTransactions = useCommerceRemoteTransactions({
     organizationId: organization.id,
     enabled: commerceRemoteReadPilot,
+    refreshKey: transactionsRefreshKey,
   });
   const [packagePaid,setPackagePaid]=useState<{org:string;rows:{appointmentId:string;id:string}[]}|null>(null);
   useEffect(()=>{
