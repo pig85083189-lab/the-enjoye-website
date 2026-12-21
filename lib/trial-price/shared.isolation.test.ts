@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildTrialPriceStatus,
+  parseTrialTotalLimit,
+  trialPriceErrorMessage,
+} from "./shared";
+
+const base = {
+  enabled: true,
+  trialPriceMinor: 999,
+  originalPriceMinor: 2000,
+  totalLimit: 4,
+  used: 1,
+  remaining: 3,
+  alreadyTried: false,
+  currentUnitPriceMinor: 2000,
+};
+
+describe("trial price status", () => {
+  it("eligible when enabled, quota remains, not tried", () => {
+    const s = buildTrialPriceStatus(base);
+    expect(s.eligible).toBe(true);
+    expect(s.applied).toBe(false);
+    expect(s.reason).toBe("");
+  });
+  it("applied when unit price is trial price", () => {
+    expect(buildTrialPriceStatus({ ...base, currentUnitPriceMinor: 999 }).applied).toBe(true);
+  });
+  it("not applied when trial equals original", () => {
+    expect(
+      buildTrialPriceStatus({ ...base, trialPriceMinor: 2000, currentUnitPriceMinor: 2000 }).applied,
+    ).toBe(false);
+  });
+  it("grey reasons: disabled / tried / no limit / exhausted", () => {
+    expect(buildTrialPriceStatus({ ...base, enabled: false }).reason).toContain("尚未開啟");
+    expect(buildTrialPriceStatus({ ...base, alreadyTried: true }).reason).toContain("已體驗過");
+    expect(buildTrialPriceStatus({ ...base, totalLimit: 0, remaining: 0 }).reason).toContain("尚未設定");
+    expect(buildTrialPriceStatus({ ...base, remaining: 0 }).reason).toContain("已用完");
+  });
+});
+
+describe("trial price errors", () => {
+  it("maps database codes to plain messages", () => {
+    expect(trialPriceErrorMessage("trial_price_quota_exhausted")).toContain("已用完");
+    expect(trialPriceErrorMessage("trial_price_already_tried")).toContain("已體驗過");
+    expect(trialPriceErrorMessage("trial_price_not_available")).toContain("已關閉");
+    expect(trialPriceErrorMessage("trial_price_amount_mismatch")).toContain("不符");
+  });
+  it("parses total limit", () => {
+    expect(parseTrialTotalLimit(4)).toBe(4);
+    expect(parseTrialTotalLimit("4")).toBe(4);
+    expect(parseTrialTotalLimit(-1)).toBeNull();
+    expect(parseTrialTotalLimit(1.5)).toBeNull();
+    expect(parseTrialTotalLimit("x")).toBeNull();
+  });
+});

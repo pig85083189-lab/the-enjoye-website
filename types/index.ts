@@ -30,6 +30,10 @@ export interface Service {
    * Deactivate with false — never hard-delete referenced identities.
    */
   isActive?: boolean;
+  /** 體驗價：開啟後員工結帳可選體驗價（Booking services.trial_price_*）。 */
+  trialPriceEnabled?: boolean;
+  /** 體驗價金額（NT$ 整數）；未設定為 null/undefined。 */
+  trialPriceMinor?: number | null;
 }
 
 export interface CustomerPackage {

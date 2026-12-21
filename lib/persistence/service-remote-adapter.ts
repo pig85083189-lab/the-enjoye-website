@@ -64,6 +64,8 @@ export class ServiceRemoteAdapter {
       category: input.category?.trim() ?? "",
       serviceType: input.serviceType ?? "GENERIC",
       priceMinor,
+      trialPriceEnabled: input.trialPriceEnabled === true,
+      trialPriceMinor: input.trialPriceMinor ?? null,
       isActive: input.isActive !== false,
     };
     assertRemoteServiceAllowed(service);
@@ -81,6 +83,8 @@ export class ServiceRemoteAdapter {
       service_type: toRemoteServiceType(service.serviceType),
       duration_minutes: service.durationMinutes,
       price_minor: priceMinor,
+      trial_price_enabled: service.trialPriceEnabled === true,
+      trial_price_minor: service.trialPriceMinor ?? null,
       currency: "TWD",
       category: service.category?.trim() || null,
       is_active: service.isActive !== false,
@@ -113,6 +117,8 @@ export class ServiceRemoteAdapter {
         service.priceMinor === undefined
           ? null
           : assertNonNegativeMoney(service.priceMinor, "priceMinor"),
+      trial_price_enabled: service.trialPriceEnabled === true,
+      trial_price_minor: service.trialPriceMinor ?? null,
       currency: existing?.currency ?? "TWD",
       category: service.category?.trim() || null,
       is_active: service.isActive !== false,

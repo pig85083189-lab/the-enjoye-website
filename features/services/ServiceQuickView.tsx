@@ -91,6 +91,11 @@ export function ServiceQuickView({
               <li>{row.bookable ? "✓ 可預約" : "不可預約"}</li>
               <li>{row.sellable ? "✓ 可銷售" : "不可銷售"}</li>
               <li>✓ 可加入套票</li>
+              <li>
+                {row.trialPriceEnabled && row.trialPriceMinor != null
+                  ? `✓ 體驗價 ${formatTwd(row.trialPriceMinor)}`
+                  : "體驗價未開啟"}
+              </li>
             </ul>
 
             <section className="mt-4 rounded-2xl border border-border bg-[#FAF7F5]/70 px-3.5 py-3">

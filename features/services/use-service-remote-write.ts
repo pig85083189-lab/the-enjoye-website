@@ -36,7 +36,7 @@ export async function submitServiceRemoteUpdate(
   organizationId: string,
   serviceId: string,
   staffId: string,
-  patch: { name?: string; category?: string | null; durationMinutes?: number; priceMinor?: number; isActive?: boolean },
+  patch: { name?: string; category?: string | null; durationMinutes?: number; priceMinor?: number; trialPriceEnabled?: boolean; trialPriceMinor?: number | null; isActive?: boolean },
 ) {
   const client = writeClient();
   if (!client) throw new Error("無法連線至資料庫");
@@ -57,6 +57,11 @@ export async function submitServiceRemoteUpdate(
   if (patch.priceMinor !== undefined) {
     if (!Number.isSafeInteger(patch.priceMinor) || patch.priceMinor < 0) throw new Error("服務金額不正確");
     values.price_minor = patch.priceMinor;
+  }
+  if (patch.trialPriceEnabled !== undefined) values.trial_price_enabled = patch.trialPriceEnabled;
+  if (patch.trialPriceMinor !== undefined) {
+    if (patch.trialPriceMinor !== null && (!Number.isSafeInteger(patch.trialPriceMinor) || patch.trialPriceMinor < 0)) throw new Error("體驗價金額不正確");
+    values.trial_price_minor = patch.trialPriceMinor;
   }
   if (patch.isActive !== undefined) values.is_active = patch.isActive;
   const updateClient = client as unknown as { from(table: string): { update(values: Record<string, string | number | boolean | null>): { eq(column: string, value: string): { eq(column: string, value: string): { select(columns: string): { single(): PromiseLike<{ data: { id: string } | null; error: { message: string } | null }> } } } } } };

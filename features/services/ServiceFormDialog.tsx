@@ -146,6 +146,8 @@ export function ServiceFormDialog({
             category: parsed.value.category || null,
             durationMinutes: parsed.value.durationMinutes,
             priceMinor: parsed.value.priceMinor,
+            trialPriceEnabled: parsed.value.trialPriceEnabled,
+            trialPriceMinor: parsed.value.trialPriceMinor,
             isActive: parsed.value.isActive,
           });
           onSaved(serviceId);
@@ -158,6 +160,8 @@ export function ServiceFormDialog({
           category: parsed.value.category || undefined,
           durationMinutes: parsed.value.durationMinutes,
           priceMinor: parsed.value.priceMinor,
+          trialPriceEnabled: parsed.value.trialPriceEnabled,
+          trialPriceMinor: parsed.value.trialPriceMinor,
           isActive: parsed.value.isActive,
           createdByStaffId: staffId,
         });
@@ -174,6 +178,8 @@ export function ServiceFormDialog({
             category: parsed.value.category || null,
             durationMinutes: parsed.value.durationMinutes,
             priceMinor: parsed.value.priceMinor,
+            trialPriceEnabled: parsed.value.trialPriceEnabled,
+            trialPriceMinor: parsed.value.trialPriceMinor,
             isActive: parsed.value.isActive,
           },
           staffId,
@@ -185,6 +191,8 @@ export function ServiceFormDialog({
           category: parsed.value.category || undefined,
           durationMinutes: parsed.value.durationMinutes,
           priceMinor: parsed.value.priceMinor,
+          trialPriceEnabled: parsed.value.trialPriceEnabled,
+          trialPriceMinor: parsed.value.trialPriceMinor,
           isActive: parsed.value.isActive,
           createdByStaffId: staffId,
         });
@@ -315,6 +323,36 @@ export function ServiceFormDialog({
                   />
                 </div>
               </label>
+              <div className="rounded-2xl border border-border px-3.5 py-3">
+                <label className="flex min-h-11 items-center justify-between gap-3">
+                  <span className="text-sm font-medium text-text">開啟體驗價</span>
+                  <input
+                    type="checkbox"
+                    data-service-trial-enabled
+                    checked={draft.trialPriceEnabled}
+                    onChange={(event) => setField("trialPriceEnabled", event.target.checked)}
+                    className="h-5 w-5 shrink-0 accent-primary"
+                  />
+                </label>
+                <label className={labelClass}>
+                  體驗價金額
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <span className="shrink-0 text-[13px] text-secondary-text">NT$</span>
+                    <input
+                      inputMode="numeric"
+                      data-service-trial-price
+                      value={draft.trialPriceInput}
+                      disabled={!draft.trialPriceEnabled}
+                      onChange={(event) => setField("trialPriceInput", event.target.value)}
+                      className={cn(fieldClass, "disabled:opacity-50")}
+                      placeholder="例如 999"
+                    />
+                  </div>
+                </label>
+                <p className="text-[12px] leading-5 text-secondary-text">
+                  開啟後，員工結帳可選體驗價；每位客人全店共用總次數，同一堂課只能體驗一次。
+                </p>
+              </div>
             </div>
           ) : null}
 

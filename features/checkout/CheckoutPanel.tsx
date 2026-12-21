@@ -7,6 +7,8 @@ import CourseBagPackagePurchase from "./CourseBagPackagePurchase";
 import Link from "next/link";
 import {OnsiteServiceAdjustment} from "@/features/calendar/OnsiteServiceAdjustment";
 import CheckoutVoucherList from "./CheckoutVoucherList";
+import { TrialPriceSelector } from "./TrialPriceSelector";
+import type { TrialPriceStatus } from "@/lib/trial-price/shared";
 import { CheckoutTicketPicker, type CheckoutCoursePurchaseAction, type CheckoutCoursePurchaseSubmitOptions, type CheckoutTicketChoice } from "@/features/tickets/CheckoutTicketPicker";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Crown, X } from "lucide-react";
@@ -431,6 +433,18 @@ export function CheckoutPanel({
   const [combinedPaymentMethod,setCombinedPaymentMethod]=useState<PaymentMethod|null>(null);
   const [pendingCoursePurchase,setPendingCoursePurchase]=useState<{transactionId:string;transactionNumber:string;quantity:number;total:number;combinedTotal:number;paymentMethod:string}|null>(null);
   const [ticketAppliedKey,setTicketAppliedKey]=useState("");
+  const [trialStatus,setTrialStatus]=useState<TrialPriceStatus|null>(null);
+  const trialApplied = Boolean(trialStatus?.applied);
+  const trialBlockedReason =
+    ticketChoice || coursePurchaseAction
+      ? "已選票券，取消票券後才能選體驗價。"
+      : selectedVouchers.length
+        ? "已選電子票券，取消後才能選體驗價。"
+        : selectedRemotePackageId || liveDraft?.packageRedemption
+          ? "已選套票核銷，取消套票後才能選體驗價。"
+          : hasFormalSelection || activityAwardActive || componentActive || courseWalletActive
+            ? "已用其他優惠，取消後才能選體驗價。"
+            : "";
   const [pendingTicket,setPendingTicket]=useState<{transactionId:string;transactionNumber:string;choice:CheckoutTicketChoice;lines:{name:string;unitPrice:number;quantity:number}[]}|null>(null);
   async function finishTicketRedemption(p:{transactionId:string;transactionNumber:string;choice:CheckoutTicketChoice;lines:{name:string;unitPrice:number;quantity:number}[]}){
     const response=await fetch("/api/staff/tickets",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({
@@ -453,6 +467,7 @@ export function CheckoutPanel({
     if(!coursePurchaseAction.valid){setError("請先選要買幾堂。");return;}
     if(!canConfirm){setError("請先選付款方式。");return;}
     if(!combinedPaymentAllowed || !singlePaymentMethod){setError("買堂數請選現金、刷卡、轉帳或其他（單一付款）。");return;}
+    if(trialApplied){setError("已選體驗價，不能同時買堂數；請改回原價後再買。");return;}
     if(activityAwardActive || componentActive || courseWalletActive || selectedVouchers.length || selectedRemotePackageId || limitedFormalDraft){setError("已用其他優惠，取消後才能買堂數。");return;}
     const quantity=coursePurchaseAction.quantity;
     const purchaseTotal=coursePurchaseAction.total;
@@ -515,6 +530,7 @@ export function CheckoutPanel({
   const [addonTender,setAddonTender]=useState<"CASH"|"CARD"|"TRANSFER"|"STORED_VALUE"|"MIXED">("CASH");
   const [addonWalletAmount,setAddonWalletAmount]=useState("");
   async function redeemSelectedRemotePackage() {
+    if (trialApplied) { setError("已選體驗價，不能同時用套票；請改回原價後再核銷。"); return; }
     if (!commerceRemoteWrite || !liveDraft || !selectedRemotePackageId ||
         !primaryServiceAppId || !checkoutCustomerId || submitting) return;
     if (liveDraft.items.length !== 1+bookedAddonLines.length || liveDraft.items[0]?.type !== "SERVICE" ||
@@ -674,6 +690,7 @@ export function CheckoutPanel({
       // 價格已變：舊折扣／付款／票券與套票選擇全部作廢，重新確認。
       setTicketChoice(null);
       setTicketAppliedKey("");
+      setTrialStatus(null);
       setVoucherSelection({ key: "", ids: [] });
       setSelectedRemotePackageId(null);
       setDiscountValue("");
@@ -1211,12 +1228,43 @@ export function CheckoutPanel({
                   </div>
                 ) : null}
 
+                {!readOnly && commerceRemoteWrite && liveDraft && primaryService ? (
+                  <TrialPriceSelector
+                    draftId={liveDraft.id}
+                    revision={`${liveDraft.updatedAt}:${primaryService.referenceId ?? ""}:${primaryService.unitPrice}`}
+                    expectedUpdatedAt={liveDraft.updatedAt}
+                    blockedReason={trialBlockedReason}
+                    disabled={submitting}
+                    onStatusChange={setTrialStatus}
+                    onApplied={(draft) => {
+                      setEditedRemoteDraft(draft);
+                      setTicketChoice(null);
+                      setTicketAppliedKey("");
+                      setVoucherSelection({ key: "", ids: [] });
+                      setSelectedRemotePackageId(null);
+                      setDiscountValue("");
+                      setMixedCash("");
+                      setMixedCard("");
+                      setMixedTransfer("");
+                      setMixedOther("");
+                      setMixedStored("");
+                    }}
+                    onError={setError}
+                  />
+                ) : null}
+
                 {!readOnly && liveDraft ? (
                   <div className="rounded-xl border border-border px-3 py-2.5">
                     <p className="text-[12px] font-medium text-secondary-text">折扣 / 優惠</p>
+                    {trialApplied ? (
+                      <p className="mt-1 text-[12px] text-secondary-text">
+                        已選體驗價，不能再加折扣；要加折扣請先改回原價。
+                      </p>
+                    ) : null}
                     <div className="mt-2 flex flex-wrap gap-2">
                       <select
-                        className="h-9 rounded-xl border border-border px-2 text-[12px]"
+                        className="h-9 rounded-xl border border-border px-2 text-[12px] disabled:opacity-50"
+                        disabled={trialApplied}
                         value={discountType}
                         onChange={(event) =>
                           setDiscountType(event.target.value as DiscountType)
@@ -1227,7 +1275,8 @@ export function CheckoutPanel({
                         <option value="ORDER_PERCENTAGE">百分比（bps）</option>
                       </select>
                       <input
-                        className="h-9 w-24 rounded-xl border border-border px-2 text-[13px]"
+                        className="h-9 w-24 rounded-xl border border-border px-2 text-[13px] disabled:opacity-50"
+                        disabled={trialApplied}
                         value={discountValue}
                         onChange={(event) => setDiscountValue(event.target.value)}
                         inputMode="numeric"
@@ -1237,7 +1286,9 @@ export function CheckoutPanel({
                       <Button
                         variant="secondary"
                         className="h-9 min-h-9 rounded-xl px-3 text-[12px]"
+                        disabled={trialApplied}
                         onClick={() => {
+                          if (trialApplied) { setError("已選體驗價，不能再加折扣；請先改回原價。"); return; }
                           const value = parseMoneyInput(discountValue);
                           if (value == null) {
                             setError("折扣數值無效");
@@ -1505,7 +1556,9 @@ export function CheckoutPanel({
                 <div className="rounded-xl border border-border px-3 py-2.5">
                   <p className="text-[13px] font-medium text-text">套票核銷</p>
                   <p className="mt-1 text-[12px] text-secondary-text">
-                    可使用下方套票折抵本次服務
+                    {trialApplied
+                      ? "已選體驗價，不能同時用套票；請先在本次消費改回原價。"
+                      : "可使用下方套票折抵本次服務"}
                   </p>
                 </div>
                 {commerceRemoteWrite || remotePackages.length > 0 || remotePackageError ? (
@@ -1519,7 +1572,7 @@ export function CheckoutPanel({
                             <input type="radio" name="remote-package-redemption" value={pkg.id}
                               checked={selectedRemotePackageId === pkg.id}
                               onChange={() => { setSelectedRemotePackageId(pkg.id); setRedemptionRequestId(null); }}
-                              disabled={readOnly || submitting}
+                              disabled={readOnly || submitting || trialApplied}
                               className="accent-[#C56B70]" />
                             <span className="font-medium text-text">{pkg.name} · 剩餘 {pkg.remaining} 堂</span>
                           </label>
@@ -1675,12 +1728,12 @@ export function CheckoutPanel({
                   </dl>
                 )}
                 lots={remoteWallet.status === "active" ? remoteWallet.activityLots : undefined}
-                locked={activityAwardActive || componentActive || hasFormalSelection || submitting ||
+                locked={activityAwardActive || componentActive || hasFormalSelection || submitting || trialApplied ||
                   Boolean(pendingVoucher || selectedRemotePackageId || selectedVouchers.length || liveDraft.packageRedemption)}
                 onGeneral={() => applySinglePayment("STORED_VALUE")}
                 onActive={setCourseWalletActive} onCompleted={id=>onCompleted?.(id)}/>
             )}
-            {tab === "voucher" ? <CheckoutVoucherList organizationId={organizationId} draftId={liveDraft?.id ?? ""} selected={selectedVouchers} disabled={readOnly} onToggle={id=>setVoucherSelection(prev=>{const ids=prev.key===voucherKey?prev.ids:[];return {key:voucherKey,ids:ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]};})}/> : null}
+            {tab === "voucher" ? <CheckoutVoucherList organizationId={organizationId} draftId={liveDraft?.id ?? ""} selected={selectedVouchers} disabled={readOnly || trialApplied} onToggle={id=>setVoucherSelection(prev=>{const ids=prev.key===voucherKey?prev.ids:[];return {key:voucherKey,ids:ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]};})}/> : null}
             {tab === "notes" ? (
               notes.length === 0 ? (
                 <p className="text-[13px] text-secondary-text">尚無客戶備註</p>
@@ -1702,9 +1755,9 @@ export function CheckoutPanel({
               !selectedVouchers.length && !limitedFormalDraft && (
               <>
                 <TreatmentActivityAwards key={liveDraft.id} draftId={liveDraft.id} revision={liveDraft.updatedAt}
-                  locked={componentActive||courseWalletActive} onActive={setActivityAwardActive} onCompleted={id=>onCompleted?.(id)}/>
+                  locked={componentActive||courseWalletActive||trialApplied} onActive={setActivityAwardActive} onCompleted={id=>onCompleted?.(id)}/>
                 <TreatmentActivityAwards key={"components:"+liveDraft.id} kind="package" draftId={liveDraft.id} revision={liveDraft.updatedAt}
-                  locked={activityAwardActive||courseWalletActive} onActive={setComponentActive} onCompleted={id=>onCompleted?.(id)}/>
+                  locked={activityAwardActive||courseWalletActive||trialApplied} onActive={setComponentActive} onCompleted={id=>onCompleted?.(id)}/>
               </>
             )}
             {!readOnly && commerceRemoteWrite && liveDraft && checkoutCustomerId && !pendingVoucher && !pendingTicket && liveDraft.items.some(line=>line.type==="SERVICE"||line.type==="CUSTOM") && !liveDraft.items.some(line=>line.type==="PACKAGE_PURCHASE"||line.type==="PRODUCT") && (
@@ -1717,8 +1770,8 @@ export function CheckoutPanel({
                 therapyTotal={total}
                 lines={liveDraft.items.filter(line=>line.type==="SERVICE"||line.type==="CUSTOM").map(line=>({name:line.nameSnapshot,unitPrice:line.unitPrice,quantity:line.quantity}))}
                 disabled={submitting}
-                blockedReason={hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption||courseWalletActive||activityAwardActive||componentActive ? "已用其他優惠，取消後才能選票。" : ""}
-                todayTicketBlockedReason={liveDraft.discounts.length>0 && !ticketChoice ? "已套用折扣，今天不能再用票；可買堂數。" : ""}
+                blockedReason={trialApplied ? "已選體驗價，改回原價後才能選票。" : hasFormalSelection||selectedRemotePackageId||selectedVouchers.length||liveDraft.packageRedemption||courseWalletActive||activityAwardActive||componentActive ? "已用其他優惠，取消後才能選票。" : ""}
+                todayTicketBlockedReason={trialApplied ? "已選體驗價，今天不能再用票。" : liveDraft.discounts.length>0 && !ticketChoice ? "已套用折扣，今天不能再用票；可買堂數。" : ""}
                 onCoursePurchaseChange={setCoursePurchaseAction}
                 coursePurchaseSubmitRef={coursePurchaseSubmitRef}
                 onPurchaseFeedback={setTicketPurchaseFeedback}
@@ -1735,7 +1788,7 @@ export function CheckoutPanel({
                 }}
               />
             )}
-            {!readOnly && !activityAwardActive && !componentActive && !courseWalletActive && !ticketChoice && quote && !pendingVoucher && !selectedRemotePackageId && !selectedVouchers.length && (
+            {!readOnly && !trialApplied && !activityAwardActive && !componentActive && !courseWalletActive && !ticketChoice && quote && !pendingVoucher && !selectedRemotePackageId && !selectedVouchers.length && (
               <section className="space-y-2 rounded-2xl border border-border p-3 text-sm">
                 <h3 className="font-semibold">正式福袋優惠試算</h3>
                 {quote.courses.filter(course => course.awards.length).map((course, index) => (
@@ -1837,7 +1890,7 @@ export function CheckoutPanel({
               <button
                 type="button"
                 data-checkout-course-purchase-confirm
-                disabled={submitting || activityAwardActive || componentActive || coursePurchaseAction.setupRequired || coursePurchaseAction.purchasing || !coursePurchaseAction.valid || !canConfirm || !combinedPaymentAllowed || Boolean(selectedVouchers.length) || Boolean(limitedFormalDraft)}
+                disabled={submitting || trialApplied || activityAwardActive || componentActive || coursePurchaseAction.setupRequired || coursePurchaseAction.purchasing || !coursePurchaseAction.valid || !canConfirm || !combinedPaymentAllowed || Boolean(selectedVouchers.length) || Boolean(limitedFormalDraft)}
                 className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={() => { void submitCombinedCoursePurchase(); }}
               >
@@ -1922,6 +1975,9 @@ export function CheckoutPanel({
                       const prepared=await fetch("/api/staff/commerce/vouchers?"+params,{method:"PUT",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({tickets:selectedVouchers})});
                       if(!prepared.ok)throw new Error("票券準備失敗，尚未付款，請重新確認票券。");
                     }
+                    if (trialApplied && (ticketChoice || selectedVouchers.length || selectedRemotePackageId || liveDraft.packageRedemption || hasFormalSelection)) {
+                      throw new Error("已選體驗價，不能同時用票券、折扣或套票，先不要收款。");
+                    }
                     return packagePurchase
                     ? submitCommerceRemotePackagePurchaseByAppId({
                         draftId: liveDraft.id,
@@ -1931,6 +1987,7 @@ export function CheckoutPanel({
                     : submitCommerceRemoteSettle({
                         draftId: liveDraft.id,
                         expectedUpdatedAt: liveDraft.updatedAt,
+                        trial: trialApplied,
                       });
                   })()
                     .then(
@@ -1958,7 +2015,9 @@ export function CheckoutPanel({
                 });
               }}
             >
-              {ticketChoice?.ticket.kind === "stored_value"
+              {trialApplied
+                ? `確認收款 ${formatTwd(total)}（體驗價）`
+                : ticketChoice?.ticket.kind === "stored_value"
                 ? `確認扣儲值票 ${formatTwd(ticketChoice.quote.payableTotal)}`
                 : ticketChoice && ticketChoice.ticket.kind === "course" &&
                 ticketChoice.ticket.sessionPrice != null && ticketChoice.ticket.sessionPrice > 0
