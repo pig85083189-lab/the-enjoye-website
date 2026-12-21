@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { parseMoneyInput } from "@/lib/commerce/money";
 import { PRODUCT_CATEGORY_SUGGESTIONS } from "@/lib/products/domain";
 import { writeFormalProduct } from "@/lib/products/formal-product-client";
+import { normalizeShopProductImageUrl } from "@/lib/shop/product-image-url";
 import { shopListingWarnings } from "@/lib/shop/shop-listing";
 import {
   SHOP_VARIANT_MAX_GROUPS,
@@ -61,7 +62,10 @@ export function productFormFromRow(row: ProductWorkspaceRow): ProductFormState {
     description: row.description,
     isActive: row.isActive,
     tracksInventory: row.tracksInventory !== false,
-    imageUrl: row.imageUrl ?? "",
+    // Repair a deployment/preview-domain URL saved earlier so the
+    // preview loads and pressing 儲存 writes the public alias —
+    // no re-upload needed.
+    imageUrl: normalizeShopProductImageUrl(row.imageUrl ?? ""),
     isShopVisible: row.isShopVisible === true,
     shopSort: String(row.shopSort ?? 0),
     shopBadge: row.shopBadge ?? "",
@@ -189,7 +193,9 @@ export function ProductFormModal({
       const saved = await writeFormalProduct(organizationId, {
         action: mode, productId: editing?.productId ?? createId,
         product: {
-          ...form, shopVariants: variantCheck.value, priceMinor: price,
+          ...form,
+          imageUrl: normalizeShopProductImageUrl(form.imageUrl),
+          shopVariants: variantCheck.value, priceMinor: price,
           shopSort: Number.isSafeInteger(shopSort) ? shopSort : 0,
         },
       });
@@ -225,7 +231,12 @@ export function ProductFormModal({
         });
         return;
       }
-      setForm((prev) => ({ ...prev, imageUrl: data.imageUrl ?? prev.imageUrl }));
+      setForm((prev) => ({
+        ...prev,
+        imageUrl: data.imageUrl
+          ? normalizeShopProductImageUrl(data.imageUrl)
+          : prev.imageUrl,
+      }));
       setImageUploadMsg({
         ok: true,
         text: "圖片已上傳，網址已自動填入下方；按儲存後會員站商品就會顯示這張圖。",

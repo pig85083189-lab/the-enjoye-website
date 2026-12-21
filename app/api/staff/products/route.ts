@@ -2,6 +2,7 @@ import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { idPattern } from "@/lib/special-activities/qualification";
 import { isShopNotEnabledError, SHOP_NOT_ENABLED_MESSAGE } from "@/lib/shop/domain";
+import { normalizeShopProductImageUrl } from "@/lib/shop/product-image-url";
 import {
   SHOP_VARIANTS_NOT_ENABLED_MESSAGE,
   isShopVariantsMissingError,
@@ -143,7 +144,11 @@ export async function POST(request: Request) {
     shopVariants = check.value;
   }
   const shop = {
-    imageUrl: typeof product.imageUrl === "string" ? product.imageUrl.trim() : "",
+    // Deployment/preview-domain product image URLs are SSO-protected
+    // and break in the member shop; store the public alias instead.
+    imageUrl: typeof product.imageUrl === "string"
+      ? normalizeShopProductImageUrl(product.imageUrl)
+      : "",
     isShopVisible: product.isShopVisible === true,
     shopSort: Number.isSafeInteger(product.shopSort) ? product.shopSort : 0,
     shopBadge: typeof product.shopBadge === "string" ? product.shopBadge.trim() : "",
