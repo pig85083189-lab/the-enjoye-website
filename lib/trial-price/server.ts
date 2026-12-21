@@ -578,9 +578,16 @@ export async function settleTrialCheckout(input: {
     p_actor_auth_user_id: identity.membership.authUserId,
   });
   if (result.error) {
+    // Log only the code and constraint/index name (no customer data) so a
+    // 23505 can be located instead of guessing which unique key collided.
+    const detail = `${result.error.message || ""} ${result.error.details || ""}`;
+    const constraint = detail.match(/constraint "([^"]+)"/)?.[1]
+      ?? detail.match(/index "([^"]+)"/)?.[1]
+      ?? "unknown_constraint";
     console.error(
       "[trial-price] settle_failed",
       result.error.code || "unknown_code",
+      constraint,
     );
     throw new TrialPriceError(
       trialPriceErrorMessage(result.error.message || "", result.error.code),

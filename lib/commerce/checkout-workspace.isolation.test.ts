@@ -725,6 +725,36 @@ describe("remote settled appointments", () => {
     expect(items[0].status.title).toBe("待結帳");
   });
 
+  it("labels a stored-value debit with an open Booking draft as collected, not unpaid", () => {
+    const items = buildRemoteCommerceWorkspaceItems({
+      candidates: [candidate("apt-collected")],
+      transactions: [],
+      locationId: LOC,
+      collectedAppointmentIds: new Set(["apt-collected"]),
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0].paid).toBe(false);
+    expect(items[0].status).toEqual({ kind: "collected", title: "已收款待完成" });
+    expect(filterCheckoutItems(items, "pending", "", "all", NOW)).toHaveLength(1);
+  });
+
+  it("settles a candidate even when the receipt location differs", () => {
+    const items = buildRemoteCommerceWorkspaceItems({
+      candidates: [candidate("apt-other-location")],
+      transactions: [
+        tx({
+          id: "tx-other-location",
+          customerId: "c-1",
+          appointmentAppId: "apt-other-location",
+          locationId: "loc-other",
+          total: 2999,
+        }),
+      ],
+      locationId: LOC,
+    });
+    expect(items).toHaveLength(0);
+  });
+
   it("renders one pending row per appointment despite duplicate treatments", () => {
     const items = buildRemoteCommerceWorkspaceItems({
       candidates: [candidate("apt-dup", "tr-1"), candidate("apt-dup", "tr-2")],

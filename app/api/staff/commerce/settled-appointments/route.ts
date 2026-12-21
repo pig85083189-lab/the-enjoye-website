@@ -51,6 +51,8 @@ export async function POST(request: Request) {
     settled.add(appointmentKey);
     if (!settledRows.has(appointmentKey)) settledRows.set(appointmentKey, transactionId);
   };
+  const collected = new Set<string>();
+  const appointmentKeyByStoredEffectKey = new Map<string, string>();
   let complete = true;
   try {
     const scope = await resolveHistoryScope(
@@ -89,22 +91,36 @@ export async function POST(request: Request) {
         // A settled receipt may carry no appointment_id of its own; its
         // checkout draft still links the appointment, so match through it.
         const drafts = await booking.from("checkout_drafts")
-          .select("id,appointment_id").eq("organization_id", scope.organizationId)
+          .select("id,app_id,appointment_id,status").eq("organization_id", scope.organizationId)
           .in("appointment_id", appointmentDbIds);
         if (drafts.error || !Array.isArray(drafts.data)) {
           throw drafts.error ?? new Error("settled_drafts");
         }
         const keyByDraftId = new Map<string, string>();
-        for (const row of drafts.data as { id: string; appointment_id: string | null }[]) {
+        for (const row of drafts.data as { id: string; app_id: string | null; appointment_id: string | null; status: string }[]) {
           const key = row.appointment_id ? keyByDbId.get(row.appointment_id) : undefined;
-          if (key) keyByDraftId.set(row.id, key);
+          if (key) {
+            keyByDraftId.set(row.id, key);
+            // Stored-value debit is posted in Finance before the Booking
+            // draft settles. Remember the deterministic effect key so a
+            // half-completed checkout can read 已收款待完成 instead of
+            // looking unpaid in 待結帳.
+            if (row.app_id && row.status !== "COMPLETED") {
+              appointmentKeyByStoredEffectKey.set(`booking-checkout:${row.app_id}`, key);
+            }
+          }
         }
         const orParts = [`appointment_id.in.(${appointmentDbIds.join(",")})`];
         if (keyByDraftId.size) orParts.push(`checkout_draft_id.in.(${[...keyByDraftId.keys()].join(",")})`);
+        // The appointment itself is already scoped to the actor's branches.
+        // Do not also require the receipt location to match: a receipt
+        // created under a different location row must still settle its
+        // appointment, otherwise an already-paid row stays 待結帳 and staff
+        // may collect again.
         const receipts = await booking.from("transactions")
           .select("id,app_id,appointment_id,checkout_draft_id")
           .eq("organization_id", scope.organizationId)
-          .eq("status", "COMPLETED").in("location_id", locationIds)
+          .eq("status", "COMPLETED")
           .or(orParts.join(","));
         if (receipts.error || !Array.isArray(receipts.data)) {
           throw receipts.error ?? new Error("settled_receipts");
@@ -132,6 +148,23 @@ export async function POST(request: Request) {
       organizationId,
       auth.membership.locationIds,
     );
+    if (scope.locations.length && appointmentKeyByStoredEffectKey.size) {
+      const debits = await finance
+        .from("stored_value_ledger_entries")
+        .select("effect_key,amount_delta_minor")
+        .eq("organization_id", scope.organizationId)
+        .eq("type", "PAYMENT")
+        .in("effect_key", [...appointmentKeyByStoredEffectKey.keys()]);
+      if (debits.error || !Array.isArray(debits.data)) {
+        throw debits.error ?? new Error("settled_stored_debits");
+      }
+      for (const row of debits.data as { effect_key: string | null; amount_delta_minor: number }[]) {
+        const key = row.effect_key
+          ? appointmentKeyByStoredEffectKey.get(row.effect_key)
+          : undefined;
+        if (key && row.amount_delta_minor < 0 && !settled.has(key)) collected.add(key);
+      }
+    }
     if (scope.locations.length) {
       const links = await finance
         .from("package_redemption_booking_links")
@@ -175,9 +208,14 @@ export async function POST(request: Request) {
   }
 
   const settledAppointmentIds = settledSubset(appointmentIds, settled);
+  const collectedAppointmentIds = settledSubset(
+    appointmentIds,
+    [...collected].filter((id) => !settled.has(id)),
+  );
   return NextResponse.json(
     {
       settledAppointmentIds,
+      collectedAppointmentIds,
       settled: settledAppointmentIds.map((appointmentId) => ({
         appointmentId,
         id: settledRows.get(appointmentId) ?? appointmentId,

@@ -24,6 +24,7 @@ import {
 import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
 import { getAuthenticatedStaffMembership, getServerStaffAuthUser } from "@/lib/staff-auth/server";
 import { createServiceRoleClient } from "@/lib/supabase/admin";
+import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { createClient } from "@/lib/supabase/server";
 import { ensureConfirmationForDraft } from "@/lib/customer-confirmation/server";
 import { planVoidedHydrateRepair } from "@/lib/commerce/checkout-void-reopen";
@@ -685,6 +686,42 @@ export async function POST(request: Request) {
       if ((payments.data ?? []).some((row) => row.method === "PACKAGE")) return fail(409, "此付款方式目前尚未開放");
       // 體驗價：扣儲值金前先驗草稿版本／已結帳／資格，擋下時尚未扣款。
       if (trial) await assertTrialCheckoutReady({ draftId, expectedUpdatedAt });
+      // Half-completed guard: a stored-value debit for this draft may
+      // already be posted in Finance while the Booking draft is still open
+      // (cross-database settle). If staff then changed the payment method
+      // or amount, settling now would collect twice. Fail closed unless
+      // the current stored-value amount matches the posted debit exactly;
+      // a matching retry replays the idempotent debit and only finishes
+      // the Booking receipt.
+      {
+        const source = await readBookingCheckoutSource(draftId);
+        const finance = source ? createBeautyOsFinanceClient() : null;
+        if (source && finance) {
+          const financeOrg = await finance.from("organizations")
+            .select("id").eq("app_id", source.organizationAppId).maybeSingle();
+          if (financeOrg.error) {
+            return fail(503, "暫時無法確認是否已收款，請勿重複收款，稍後再試。");
+          }
+          if (financeOrg.data?.id) {
+            const debits = await finance.from("stored_value_ledger_entries")
+              .select("amount_delta_minor")
+              .eq("organization_id", financeOrg.data.id)
+              .eq("type", "PAYMENT")
+              .eq("effect_key", storedValueEffectKey(source.checkoutAppId));
+            if (debits.error || !Array.isArray(debits.data)) {
+              return fail(503, "暫時無法確認是否已收款，請勿重複收款，稍後再試。");
+            }
+            const posted = debits.data.reduce(
+              (sum: number, row: { amount_delta_minor: number }) =>
+                sum - Number(row.amount_delta_minor || 0),
+              0,
+            );
+            if (posted > 0 && posted !== stored) {
+              return fail(409, "這張單已用儲值金收款、結帳單待完成：請把付款方式改回原儲值金金額再完成結帳，先不要用其他方式重複收款，也不要作廢已收款紀錄。");
+            }
+          }
+        }
+      }
       if (stored > 0) {
         const source = await readBookingCheckoutSource(draftId);
         if (!source) return fail(404, "找不到結帳資料");
@@ -737,12 +774,24 @@ export async function POST(request: Request) {
           },
         });
       }
-      const bundle = trial
-        ? await settleTrialCheckout({ draftId, expectedUpdatedAt, versionPrechecked: true })
-        : await proxyRpc(COMMERCE_SETTLE_RPC, {
+      const settleBooking = trial
+        ? settleTrialCheckout({ draftId, expectedUpdatedAt, versionPrechecked: true })
+        : proxyRpc(COMMERCE_SETTLE_RPC, {
             p_checkout_app_id: draftId,
             p_expected_updated_at: expectedUpdatedAt,
           });
+      const bundle = await settleBooking.catch((error: unknown) => {
+        // Stored-value debit posts in Finance before the Booking draft
+        // settles. If the Booking side then fails, say so plainly: the
+        // money may already be collected and staff must not collect
+        // again or void the Finance receipt while reconciling.
+        if (stored > 0 && error instanceof Error) {
+          throw new Error(
+            `儲值金可能已扣款，但結帳單尚未完成：${error.message.replaceAll("重新整理", "重新確認")} 請回待結帳確認「已收款待完成」狀態，先不要重複收款。`,
+          );
+        }
+        throw error;
+      });
       await grantSettledBookingSpend(draftId);
       return withCustomerConfirmation(NextResponse.json({ bundle }, { headers: { "Cache-Control": "private, no-store" } }),draftId);
     }

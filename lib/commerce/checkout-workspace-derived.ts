@@ -26,6 +26,7 @@ export type CheckoutRowKind = "appointment" | "draft" | "transaction";
 
 export type CheckoutWorkspaceStatusKind =
   | "pending"
+  | "collected"
   | "paid"
   | "in_service"
   | "other";
@@ -303,6 +304,13 @@ export function buildRemoteCommerceWorkspaceItems(input: {
    * (package redemption link) instead of Booking.
    */
   settledAppointmentIds?: ReadonlySet<string>;
+  /**
+   * Appointment app_ids whose stored-value debit already posted in Finance
+   * while the Booking draft is still open (cross-database half-completed
+   * checkout). These are not unpaid: label 已收款待完成 and keep them
+   * selectable so staff can finish the Booking receipt without re-debiting.
+   */
+  collectedAppointmentIds?: ReadonlySet<string>;
 }): CheckoutWorkspaceItem[] {
   const paidByAppointment = new Map<string, Transaction>();
   const customersById = new Map((input.customers ?? []).map((row) => [row.id, row]));
@@ -317,10 +325,13 @@ export function buildRemoteCommerceWorkspaceItems(input: {
   const txRows: CheckoutWorkspaceItem[] = [];
   for (const tx of input.transactions ?? []) {
     if (tx.status !== "COMPLETED") continue;
-    if (input.locationId && tx.locationId && tx.locationId !== input.locationId) continue;
+    // Appointment linkage is paid truth even when the receipt location row
+    // differs from the currently selected branch. Record it before the
+    // location filter below, which only controls which receipt rows render.
     if (tx.appointmentId) paidByAppointment.set(tx.appointmentId, tx);
     // History rows key appointmentId by database uuid; candidates use app_id.
     if (tx.appointmentAppId) paidByAppointment.set(tx.appointmentAppId, tx);
+    if (input.locationId && tx.locationId && tx.locationId !== input.locationId) continue;
     const candidate =
       (tx.appointmentAppId
         ? candidateByAppointment.get(tx.appointmentAppId)
@@ -345,6 +356,9 @@ export function buildRemoteCommerceWorkspaceItems(input: {
     .filter((item) => !input.settledAppointmentIds?.has(item.identity.appointmentId))
     .map((item) => {
       const row = toRemoteCommerceCheckoutItem(item);
+      if (input.collectedAppointmentIds?.has(item.identity.appointmentId)) {
+        return { ...row, status: { kind: "collected" as const, title: "已收款待完成" } };
+      }
       return row;
     });
 
@@ -576,7 +590,7 @@ function toTransactionItem(
 }
 
 export function itemMatchesPendingFilter(item: CheckoutWorkspaceItem): boolean {
-  return !item.paid && (item.status.kind === "pending" || item.status.kind === "in_service");
+  return !item.paid && (item.status.kind === "pending" || item.status.kind === "collected" || item.status.kind === "in_service");
 }
 
 export function filterCheckoutItems(
