@@ -429,11 +429,11 @@ export function ProductFormModal({
               商品圖片
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <label
-                  className={`inline-flex min-h-11 cursor-pointer items-center rounded-full border border-[#7a1f2b] bg-surface px-4 text-[13px] font-medium text-[#7a1f2b] ${
+                  className={`inline-flex min-h-11 cursor-pointer items-center rounded-full bg-[#7a1f2b] px-5 text-[14px] font-semibold text-white shadow-sm ${
                     imageUploading ? "pointer-events-none opacity-50" : ""
                   }`}
                 >
-                  {imageUploading ? "上傳中…" : "上傳商品圖片"}
+                  {imageUploading ? "上傳中…" : "⬆ 上傳商品圖片"}
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp,image/gif"
