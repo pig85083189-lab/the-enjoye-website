@@ -205,6 +205,8 @@ export async function submitCommerceRemoteChangeService(input: {
 export async function submitCommerceRemoteSettle(input: {
   draftId: string;
   expectedUpdatedAt: string;
+  /** 體驗價結帳：server 改走 settle_checkout_with_trial 扣次 */
+  trial?: boolean;
   courseBag?: {checkoutId:string;selections:{lineId:string;purchaseId:string;position:number}[]};
 }) {
   return postCommerceCheckout({action:"settle",...input});

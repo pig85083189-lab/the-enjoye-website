@@ -27,6 +27,7 @@ import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { ensureConfirmationForDraft } from "@/lib/customer-confirmation/server";
 import { planVoidedHydrateRepair } from "@/lib/commerce/checkout-void-reopen";
+import { settleTrialCheckout, trialAppliedBlockReason } from "@/lib/trial-price/server";
 
 export const dynamic = "force-dynamic";
 
@@ -524,6 +525,10 @@ export async function POST(request: Request) {
     if (action === "save") {
       const payments = Array.isArray(body.payments) ? (body.payments as PaymentInput[]) : [];
       const discounts = Array.isArray(body.discounts) ? body.discounts : [];
+      if (discounts.length > 0) {
+        const trialBlock = await trialAppliedBlockReason(draftId);
+        if (trialBlock) return fail(409, "已選體驗價，不能再加折扣或票券；請先改回原價。");
+      }
       if (payments.some((payment) => payment.method === "PACKAGE")) return fail(409, "此付款方式目前尚未開放");
       const stored = storedValueAmount(payments);
       if (stored === null) return fail(400, "付款金額不可為 0");
@@ -583,21 +588,28 @@ export async function POST(request: Request) {
     }
 
     if (action === "settle") {
+      const trial = body.trial === true;
+      if (trial && (body.activityWallet!==undefined||body.activityAward!==undefined||body.courseBag!==undefined||body.packageComponents!==undefined))
+        return fail(400,"已選體驗價，不能同時用其他優惠，先不要收款。");
+      if (!trial) {
+        const trialBlock = await trialAppliedBlockReason(draftId);
+        if (trialBlock) return fail(409, trialBlock);
+      }
       if(body.activityWallet!==undefined&&(body.activityAward!==undefined||body.courseBag!==undefined||body.packageComponents!==undefined))
         return fail(400,"請選擇一種優惠流程");
-      const wallet=await settleActivityCourseWallet(draftId,expectedUpdatedAt,body.activityWallet,
+      const wallet=trial?null:await settleActivityCourseWallet(draftId,expectedUpdatedAt,body.activityWallet,
          request.headers.get("origin")===new URL(request.url).origin);
       if(wallet)return withCustomerConfirmation(wallet,draftId);
       if(body.packageComponents!==undefined&&(body.activityAward!==undefined||body.courseBag!==undefined))
         return fail(400,"請選擇一種優惠流程");
-      if(body.packageComponents!==undefined||packageComponentsEnabled()){
+      if(!trial&&(body.packageComponents!==undefined||packageComponentsEnabled())){
         if(request.headers.get("origin")!==new URL(request.url).origin)return fail(403,"來源驗證失敗");
         const result=await settlePackageComponents(draftId,expectedUpdatedAt,body.packageComponents);
         if(result)return withCustomerConfirmation(result,draftId);
       }
       if (body.activityAward !== undefined && (!treatmentAwardsEnabled || body.courseBag !== undefined))
         return fail(409, "療程中獎權益目前無法收款");
-      if (treatmentAwardsEnabled) {
+      if (!trial && treatmentAwardsEnabled) {
         if (request.headers.get("origin") !== new URL(request.url).origin)
           return fail(403, "來源驗證失敗");
         const result = await runTreatmentAwardCheckout(draftId,expectedUpdatedAt,body.activityAward);
@@ -658,6 +670,7 @@ export async function POST(request: Request) {
         ? await booking.from("checkout_payments").select("method, amount_minor").eq("checkout_draft_id", draft.data.id)
         : { data: null, error: draft.error };
       if (draft.error || payments.error || !draft.data?.id) {
+        if (trial) return fail(503, "體驗價結帳未完成，請重新整理後再試，先不要收款。");
         const bundle = await proxyRpc(COMMERCE_SETTLE_RPC, {
           p_checkout_app_id: draftId,
           p_expected_updated_at: expectedUpdatedAt,
@@ -722,10 +735,12 @@ export async function POST(request: Request) {
           },
         });
       }
-      const bundle = await proxyRpc(COMMERCE_SETTLE_RPC, {
-        p_checkout_app_id: draftId,
-        p_expected_updated_at: expectedUpdatedAt,
-      });
+      const bundle = trial
+        ? await settleTrialCheckout({ draftId, expectedUpdatedAt })
+        : await proxyRpc(COMMERCE_SETTLE_RPC, {
+            p_checkout_app_id: draftId,
+            p_expected_updated_at: expectedUpdatedAt,
+          });
       await grantSettledBookingSpend(draftId);
       return withCustomerConfirmation(NextResponse.json({ bundle }, { headers: { "Cache-Control": "private, no-store" } }),draftId);
     }

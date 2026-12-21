@@ -401,9 +401,35 @@ describe("Service Catalog workspace contracts", () => {
       category: "",
       durationInput: "0",
       priceInput: "-1",
+      trialPriceEnabled: false,
+      trialPriceInput: "",
       isActive: true,
     });
     expect(parsed.ok).toBe(false);
+    const trialParsed = parseServiceCatalogDraft({
+      name: "體驗課程",
+      category: "",
+      durationInput: "60",
+      priceInput: "2000",
+      trialPriceEnabled: true,
+      trialPriceInput: "999",
+      isActive: true,
+    });
+    expect(trialParsed.ok).toBe(true);
+    if (trialParsed.ok) {
+      expect(trialParsed.value.trialPriceEnabled).toBe(true);
+      expect(trialParsed.value.trialPriceMinor).toBe(999);
+    }
+    const trialMissingAmount = parseServiceCatalogDraft({
+      name: "體驗課程",
+      category: "",
+      durationInput: "60",
+      priceInput: "2000",
+      trialPriceEnabled: true,
+      trialPriceInput: "",
+      isActive: true,
+    });
+    expect(trialMissingAmount.ok).toBe(false);
   });
 
   it("STAFF cannot mutate catalog", () => {

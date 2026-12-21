@@ -61,6 +61,8 @@ export interface ServiceCatalogWorkspaceRow {
   category: string;
   durationMinutes: number;
   priceMinor: number;
+  trialPriceEnabled: boolean;
+  trialPriceMinor: number | null;
   isActive: boolean;
   bookable: boolean;
   sellable: boolean;
@@ -81,6 +83,8 @@ export interface ServiceCatalogDraft {
   category: string;
   durationInput: string;
   priceInput: string;
+  trialPriceEnabled: boolean;
+  trialPriceInput: string;
   isActive: boolean;
 }
 
@@ -89,6 +93,8 @@ export interface ServiceCatalogMutationInput {
   category: string;
   durationMinutes: number;
   priceMinor: number;
+  trialPriceEnabled: boolean;
+  trialPriceMinor: number | null;
   isActive: boolean;
 }
 
@@ -117,6 +123,8 @@ export function emptyServiceCatalogDraft(): ServiceCatalogDraft {
     category: "",
     durationInput: "60",
     priceInput: "",
+    trialPriceEnabled: false,
+    trialPriceInput: "",
     isActive: true,
   };
 }
@@ -128,6 +136,11 @@ export function draftFromService(service: Service): ServiceCatalogDraft {
     durationInput: String(service.durationMinutes),
     priceInput:
       typeof service.priceMinor === "number" ? String(service.priceMinor) : "",
+    trialPriceEnabled: service.trialPriceEnabled === true,
+    trialPriceInput:
+      typeof service.trialPriceMinor === "number"
+        ? String(service.trialPriceMinor)
+        : "",
     isActive: isServiceActive(service),
   };
 }
@@ -152,6 +165,15 @@ export function parseServiceCatalogDraft(
   if (priceMinor == null || priceMinor < 0) {
     return { ok: false, error: "售價須為非負整數（NT$）" };
   }
+  const trialPriceMinor = draft.trialPriceInput.trim()
+    ? parseMoneyInput(draft.trialPriceInput)
+    : null;
+  if (draft.trialPriceInput.trim() && (trialPriceMinor == null || trialPriceMinor < 0)) {
+    return { ok: false, error: "體驗價須為非負整數（NT$）" };
+  }
+  if (draft.trialPriceEnabled && trialPriceMinor == null) {
+    return { ok: false, error: "已開啟體驗價，請填體驗價金額" };
+  }
   return {
     ok: true,
     value: {
@@ -159,6 +181,8 @@ export function parseServiceCatalogDraft(
       category: draft.category.trim(),
       durationMinutes,
       priceMinor,
+      trialPriceEnabled: draft.trialPriceEnabled,
+      trialPriceMinor,
       isActive: draft.isActive,
     },
   };
@@ -184,6 +208,9 @@ export function buildServiceCatalogRows(services: Service[]): ServiceCatalogWork
       category: service.category?.trim() ?? "",
       durationMinutes: service.durationMinutes,
       priceMinor: getServicePriceMinor(service),
+      trialPriceEnabled: service.trialPriceEnabled === true,
+      trialPriceMinor:
+        typeof service.trialPriceMinor === "number" ? service.trialPriceMinor : null,
       isActive: active,
       bookable: active,
       sellable: active,

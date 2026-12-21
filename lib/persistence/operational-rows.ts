@@ -231,6 +231,8 @@ export interface DbService {
   service_type: RemoteServiceType;
   duration_minutes: number;
   price_minor: number | null;
+  trial_price_enabled?: boolean;
+  trial_price_minor?: number | null;
   currency: string;
   category: string | null;
   is_active: boolean;

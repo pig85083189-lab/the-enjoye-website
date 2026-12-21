@@ -15,6 +15,7 @@ import { submitServiceRemoteUpdate } from "@/features/services/use-service-remot
 import { serviceWriteUserMessage } from "@/lib/services/service-write-ui-error";
 import { ServiceFormDialog } from "@/features/services/ServiceFormDialog";
 import { ServiceQuickView } from "@/features/services/ServiceQuickView";
+import { TrialPriceSettingsCard } from "@/features/services/TrialPriceSettingsCard";
 import {
   servicesFromRemoteListState,
   useServiceRemoteList,
@@ -348,6 +349,8 @@ export function ServiceCatalogPageClient({
           category: parsed.value.category || null,
           durationMinutes: parsed.value.durationMinutes,
           priceMinor: parsed.value.priceMinor,
+          trialPriceEnabled: parsed.value.trialPriceEnabled,
+          trialPriceMinor: parsed.value.trialPriceMinor,
           isActive: parsed.value.isActive,
         };
         if (remoteWritePilot) {
@@ -447,6 +450,7 @@ export function ServiceCatalogPageClient({
       </header>
 
       {canManage&&<div className="mb-4 flex gap-2"><button type="button" className="rounded-full bg-primary px-4 py-2 text-white">主要課程</button><button type="button" className="rounded-full border border-border px-4 py-2" onClick={()=>setAddonTab(true)}>加購項目</button></div>}
+      {canManage ? <TrialPriceSettingsCard organizationId={organization.id} /> : null}
       <section className="mb-4 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <SummaryCard label="全部服務" value={catalogReady ? summary.total : "—"} accent="primary" />
         <SummaryCard
@@ -1074,6 +1078,7 @@ function DesktopRow({ row, selected, checked, onToggleChecked, onSelect, onPoint
         {row.sellable ? "✓ 可銷售" : "不可銷售"}
         {" · "}
         ✓ 可加入套票
+        {row.trialPriceEnabled && row.trialPriceMinor != null ? ` · 體驗價 ${formatTwd(row.trialPriceMinor)}` : ""}
       </div>
       <div className="relative z-20 flex justify-end text-secondary-text">
         {actions ? actions(row) : <ChevronRight className="h-4 w-4" aria-hidden />}
@@ -1109,9 +1114,16 @@ function MobileCard({ row, selected, checked, onToggleChecked, onSelect, onPoint
             {row.category || "未分類"} · {row.durationMinutes} 分鐘
           </p>
         </div>
-        <p className="shrink-0 text-[14px] font-semibold tabular-nums text-text">
-          {formatTwd(row.priceMinor)}
-        </p>
+        <div className="shrink-0 text-right">
+          <p className="text-[14px] font-semibold tabular-nums text-text">
+            {formatTwd(row.priceMinor)}
+          </p>
+          {row.trialPriceEnabled && row.trialPriceMinor != null ? (
+            <p className="text-[11px] font-medium tabular-nums text-[#7a1f2b]">
+              體驗價 {formatTwd(row.trialPriceMinor)}
+            </p>
+          ) : null}
+        </div>
       </div>
       <div className="mt-2 flex items-center justify-between gap-2">
         <p className="min-w-0 truncate text-[11px] text-secondary-text">
