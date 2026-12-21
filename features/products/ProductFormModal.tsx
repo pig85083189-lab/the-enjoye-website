@@ -107,6 +107,11 @@ export function ProductFormModal({
   const [error, setError] = useState("");
   const [variantErrors, setVariantErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [imageUploading, setImageUploading] = useState(false);
+  const [imageUploadMsg, setImageUploadMsg] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   // Existing category names for the dropdown (auto categories from
   // shop-visible products, every product category, manual overrides and
   // defaults). Typing a new name is always allowed: after saving a
@@ -194,6 +199,41 @@ export function ProductFormModal({
       setError(err instanceof Error ? err.message : "儲存失敗");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function uploadProductImage(file: File | null) {
+    if (!file) return;
+    setImageUploading(true);
+    setImageUploadMsg(null);
+    try {
+      const body = new FormData();
+      body.set("organizationId", organizationId);
+      body.set("file", file);
+      const response = await fetch("/api/staff/shop/product-media", {
+        method: "POST",
+        body,
+      });
+      const data = (await response.json().catch(() => null)) as {
+        imageUrl?: string;
+        error?: string;
+      } | null;
+      if (!response.ok || !data?.imageUrl) {
+        setImageUploadMsg({
+          ok: false,
+          text: data?.error || "商品圖片上傳失敗，請稍後再試。",
+        });
+        return;
+      }
+      setForm((prev) => ({ ...prev, imageUrl: data.imageUrl ?? prev.imageUrl }));
+      setImageUploadMsg({
+        ok: true,
+        text: "圖片已上傳，網址已自動填入下方；按儲存後會員站商品就會顯示這張圖。",
+      });
+    } catch {
+      setImageUploadMsg({ ok: false, text: "商品圖片上傳失敗，請稍後再試。" });
+    } finally {
+      setImageUploading(false);
     }
   }
 
@@ -385,18 +425,62 @@ export function ProductFormModal({
                   );
                 })()
               : null}
-            <label className="text-[12px] text-secondary-text">
-              商品圖片網址
-              <input
-                className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text"
-                value={form.imageUrl}
-                onChange={(event) =>
-                  setForm((prev) => ({ ...prev, imageUrl: event.target.value }))
-                }
-                placeholder="https://…"
-                inputMode="url"
-              />
-            </label>
+            <div className="text-[12px] text-secondary-text">
+              商品圖片
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <label
+                  className={`inline-flex min-h-11 cursor-pointer items-center rounded-full border border-[#7a1f2b] bg-surface px-4 text-[13px] font-medium text-[#7a1f2b] ${
+                    imageUploading ? "pointer-events-none opacity-50" : ""
+                  }`}
+                >
+                  {imageUploading ? "上傳中…" : "上傳商品圖片"}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="sr-only"
+                    aria-label="上傳商品圖片"
+                    disabled={imageUploading}
+                    onChange={(event) => {
+                      void uploadProductImage(event.target.files?.[0] ?? null);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                <span className="text-[11px] leading-relaxed">
+                  png／jpg／webp／gif，3 MB 以內；上傳後網址自動填入下方。
+                </span>
+              </div>
+              {imageUploadMsg ? (
+                <p
+                  className={`mt-1 text-[12px] leading-relaxed ${
+                    imageUploadMsg.ok ? "text-[#5C7F66]" : "text-danger"
+                  }`}
+                  role={imageUploadMsg.ok ? "status" : "alert"}
+                >
+                  {imageUploadMsg.text}
+                </p>
+              ) : null}
+              {form.imageUrl.trim() ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={form.imageUrl.trim()}
+                  alt="商品圖片預覽"
+                  className="mt-2 h-24 w-24 rounded-2xl border border-border object-cover"
+                />
+              ) : null}
+              <label className="mt-2 block">
+                商品圖片網址（上傳會自動填，也可以自己貼）
+                <input
+                  className="mt-1 h-11 min-h-11 w-full rounded-xl border border-border px-3 text-[14px] text-text"
+                  value={form.imageUrl}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, imageUrl: event.target.value }))
+                  }
+                  placeholder="https://…"
+                  inputMode="url"
+                />
+              </label>
+            </div>
             <div className="mt-3 grid gap-3 min-[480px]:grid-cols-2">
               <label className="text-[12px] text-secondary-text">
                 商城排序（數字小排前面）
