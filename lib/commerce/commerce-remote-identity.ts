@@ -124,20 +124,27 @@ export function buildCommerceTransactionHref(transactionId: string): string {
   return `/staff/transactions?id=${transactionId}`;
 }
 
-/** COMPLETED Transaction only. Appointment stored status is not paid truth. */
+/**
+ * COMPLETED Transaction only. Appointment stored status is not paid truth.
+ * History rows carry the appointment database uuid in appointmentId and the
+ * Booking app_id in appointmentAppId, while Today cards are keyed by app_id;
+ * index both so a settled appointment never keeps showing 前往結帳.
+ */
 export function completedTransactionIdsByAppointment(
   transactions: ReadonlyArray<{
     id: string;
     status: string;
     appointmentId?: string | null;
+    appointmentAppId?: string | null;
   }>,
 ): ReadonlyMap<string, string> {
   const map = new Map<string, string>();
   for (const tx of transactions) {
     if (tx.status !== "COMPLETED") continue;
-    const appointmentId = tx.appointmentId?.trim();
-    if (!appointmentId) continue;
-    map.set(appointmentId, tx.id);
+    for (const key of [tx.appointmentAppId, tx.appointmentId]) {
+      const appointmentId = key?.trim();
+      if (appointmentId) map.set(appointmentId, tx.id);
+    }
   }
   return map;
 }

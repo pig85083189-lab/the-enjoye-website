@@ -7,6 +7,7 @@ import {
   buildCommerceCheckoutCandidate,
   buildCommerceCheckoutHref,
   COMMERCE_CHECKOUT_FORBIDDEN_MESSAGE,
+  completedTransactionIdsByAppointment,
   resolveCommerceCheckoutEligibility,
   toCreateRemoteCheckoutDraftInput,
 } from "./commerce-remote-identity";
@@ -375,6 +376,37 @@ describe("Phase 1C-6H.1 commerce remote identity", () => {
     ).toEqual({
       kind: "view_record",
       href: "/staff/transactions?id=tx-20baa730d5c747",
+      label: "已結帳",
+    });
+  });
+
+  it("settled map matches Today app_id, not only the transaction uuid", () => {
+    const paid = completedTransactionIdsByAppointment([
+      {
+        id: "tx-trial",
+        status: "COMPLETED",
+        appointmentId: "8f2c1f4e-0000-4000-8000-000000000001",
+        appointmentAppId: "apt-muqrindw-yt0l5z",
+      },
+      {
+        id: "tx-voided",
+        status: "VOIDED",
+        appointmentId: "8f2c1f4e-0000-4000-8000-000000000002",
+        appointmentAppId: "apt-voided",
+      },
+    ]);
+    expect(paid.get("apt-muqrindw-yt0l5z")).toBe("tx-trial");
+    expect(paid.get("8f2c1f4e-0000-4000-8000-000000000001")).toBe("tx-trial");
+    expect(paid.has("apt-voided")).toBe(false);
+    expect(
+      resolveTodayPrimaryAction(todayAppointment(), "COMPLETED", {
+        commerceRemoteRead: true,
+        remoteTreatment: treatment(),
+        paidAppointmentIds: paid,
+      }),
+    ).toEqual({
+      kind: "view_record",
+      href: "/staff/transactions?id=tx-trial",
       label: "已結帳",
     });
   });
