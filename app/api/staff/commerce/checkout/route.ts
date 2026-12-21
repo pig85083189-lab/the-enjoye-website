@@ -27,7 +27,7 @@ import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { ensureConfirmationForDraft } from "@/lib/customer-confirmation/server";
 import { planVoidedHydrateRepair } from "@/lib/commerce/checkout-void-reopen";
-import { settleTrialCheckout, trialAppliedBlockReason } from "@/lib/trial-price/server";
+import { assertTrialCheckoutReady, settleTrialCheckout, trialAppliedBlockReason } from "@/lib/trial-price/server";
 
 export const dynamic = "force-dynamic";
 
@@ -683,6 +683,8 @@ export async function POST(request: Request) {
       );
       if (stored === null) return fail(400, "付款金額不可為 0");
       if ((payments.data ?? []).some((row) => row.method === "PACKAGE")) return fail(409, "此付款方式目前尚未開放");
+      // 體驗價：扣儲值金前先驗草稿版本／已結帳／資格，擋下時尚未扣款。
+      if (trial) await assertTrialCheckoutReady({ draftId, expectedUpdatedAt });
       if (stored > 0) {
         const source = await readBookingCheckoutSource(draftId);
         if (!source) return fail(404, "找不到結帳資料");
@@ -736,7 +738,7 @@ export async function POST(request: Request) {
         });
       }
       const bundle = trial
-        ? await settleTrialCheckout({ draftId, expectedUpdatedAt })
+        ? await settleTrialCheckout({ draftId, expectedUpdatedAt, versionPrechecked: true })
         : await proxyRpc(COMMERCE_SETTLE_RPC, {
             p_checkout_app_id: draftId,
             p_expected_updated_at: expectedUpdatedAt,

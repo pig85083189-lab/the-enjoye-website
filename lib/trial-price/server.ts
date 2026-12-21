@@ -468,12 +468,79 @@ export async function applyTrialPriceMode(input: {
  * 體驗價完成結帳：驗證後用 service_role 呼叫 4 參數版
  * settle_checkout_with_trial（帶收款員工 id 驗身分→驗額度→收款→寫紀錄扣次，失敗整筆退回）。
  */
-export async function settleTrialCheckout(input: {
+/**
+ * 扣儲值金前先驗：草稿版本、已結帳、體驗資格都通過才准扣款，
+ * 避免儲值已扣、體驗價結帳卻被版本衝突或重複結帳擋下。
+ */
+export async function assertTrialCheckoutReady(input: {
   draftId: string;
   expectedUpdatedAt: string;
 }) {
   const ctx = await loadTrialContext(input.draftId);
+  const { admin, draft, items, serviceItem, service, status } = ctx;
+  if (draft.status !== "OPEN" && draft.status !== "READY") {
+    throw new TrialPriceError("這張結帳單已完成，請查交易紀錄，先不要重複收款。");
+  }
+  if (draft.updated_at !== input.expectedUpdatedAt) {
+    throw new TrialPriceError(
+      "結帳資料剛被更新，尚未收款。請重新確認金額與付款方式後再按確認收款。",
+    );
+  }
+  const existing = await admin
+    .from("transactions")
+    .select("id")
+    .eq("status", "COMPLETED")
+    .or(
+      draft.appointment_id
+        ? `checkout_draft_id.eq.${draft.id},appointment_id.eq.${draft.appointment_id}`
+        : `checkout_draft_id.eq.${draft.id}`,
+    )
+    .limit(1);
+  if (existing.error) {
+    throw new TrialPriceError("體驗價結帳未完成，尚未收款，請稍後再試。", 503);
+  }
+  if (existing.data?.length) {
+    throw new TrialPriceError("這張預約已結帳，請查交易紀錄，先不要重複收款。");
+  }
+  if (!serviceItem || !service) {
+    throw new TrialPriceError("這張結帳單不是單一主課程，不能用體驗價結帳，先不要收款");
+  }
+  if (!status.applied) {
+    throw new TrialPriceError("尚未套用體驗價，請先選體驗價再結帳，先不要收款");
+  }
+  if (!status.eligible) throw new TrialPriceError(status.reason + "先不要收款。");
+  if (items.some((row) => row.type !== "SERVICE" && row.type !== "CUSTOM")) {
+    throw new TrialPriceError("這張單有商品／套票／儲值品項，不能用體驗價結帳，先不要收款");
+  }
+  if (draft.package_redemption) {
+    throw new TrialPriceError("已選套票核銷，不能同時用體驗價，先不要收款");
+  }
+  const discounts = await admin
+    .from("checkout_discounts")
+    .select("id")
+    .eq("checkout_draft_id", draft.id)
+    .limit(1);
+  if (discounts.error) {
+    throw new TrialPriceError("體驗價結帳未完成，尚未收款，請稍後再試。", 503);
+  }
+  if (discounts.data?.length) {
+    throw new TrialPriceError("已套用折扣或票券，不能同時用體驗價，請先清除折扣，先不要收款");
+  }
+}
+
+export async function settleTrialCheckout(input: {
+  draftId: string;
+  expectedUpdatedAt: string;
+  /** 路由已在扣儲值金前驗過版本；扣款後改用草稿目前版本，避免已扣款卻被版本擋下 */
+  versionPrechecked?: boolean;
+}) {
+  const ctx = await loadTrialContext(input.draftId);
   const { admin, draft, identity, items, serviceItem, service, status } = ctx;
+  if (!input.versionPrechecked && draft.updated_at !== input.expectedUpdatedAt) {
+    throw new TrialPriceError(
+      "結帳資料剛被更新，尚未收款。請重新確認金額與付款方式後再按確認收款。",
+    );
+  }
   if (!serviceItem || !service) {
     throw new TrialPriceError("這張結帳單不是單一主課程，不能用體驗價結帳，先不要收款");
   }
@@ -504,7 +571,9 @@ export async function settleTrialCheckout(input: {
   // 修復 SQL 未跑時 4 參數版不存在（PGRST202），白話提示且不收款。
   const result = await admin.rpc("settle_checkout_with_trial", {
     p_checkout_app_id: input.draftId,
-    p_expected_updated_at: input.expectedUpdatedAt,
+    p_expected_updated_at: input.versionPrechecked
+      ? draft.updated_at
+      : input.expectedUpdatedAt,
     p_service_id: service.id,
     p_actor_auth_user_id: identity.membership.authUserId,
   });

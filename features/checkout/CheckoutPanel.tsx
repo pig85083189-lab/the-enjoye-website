@@ -159,7 +159,7 @@ export function CheckoutPanel({
   const liveDraft = commerceRemoteWrite
     ? editedRemoteDraft &&
       editedRemoteDraft.id === remoteDraft?.id &&
-      editedRemoteDraft.updatedAt >= (remoteDraft?.updatedAt ?? "")
+      Date.parse(editedRemoteDraft.updatedAt) >= Date.parse(remoteDraft?.updatedAt ?? "")
       ? editedRemoteDraft
       : remoteDraft
     : localDraft;
@@ -618,22 +618,28 @@ export function CheckoutPanel({
     }
   }
 
+  const [paymentSaving, setPaymentSaving] = useState(0);
   async function persistRemotePayments(
     payments: Array<{ method: PaymentMethod; amount: number }>,
   ) {
     if (!liveDraft) return;
-    const next = await submitCommerceRemoteSaveDraft({
-      draftId: liveDraft.id,
-      expectedUpdatedAt: liveDraft.updatedAt,
-      payments: payments.map((payment) => ({
-        id: "",
-        method: payment.method,
-        amount: payment.amount,
-      })),
-      discounts: liveDraft.discounts,
-    });
-    setEditedRemoteDraft(next.draft);
-    return next.draft;
+    setPaymentSaving((count) => count + 1);
+    try {
+      const next = await submitCommerceRemoteSaveDraft({
+        draftId: liveDraft.id,
+        expectedUpdatedAt: liveDraft.updatedAt,
+        payments: payments.map((payment) => ({
+          id: "",
+          method: payment.method,
+          amount: payment.amount,
+        })),
+        discounts: liveDraft.discounts,
+      });
+      setEditedRemoteDraft(next.draft);
+      return next.draft;
+    } finally {
+      setPaymentSaving((count) => Math.max(0, count - 1));
+    }
   }
 
   async function persistRemoteDiscounts(
@@ -1907,10 +1913,10 @@ export function CheckoutPanel({
             <button
               type="button"
               data-checkout-confirm
-              disabled={(!canConfirm && !(ticketChoice?.ticket.kind==="stored_value" && ticketAppliedKey===ticketChoice.walletEntryId+":"+ticketChoice.quote.discountTotal && total===ticketChoice.quote.payableTotal)) || submitting || activityAwardActive || componentActive || courseWalletActive || Boolean(selectedRemotePackageId) || Boolean(limitedFormalDraft && !limitedFormalDraft.settlementEnabled)}
+              disabled={paymentSaving > 0 || (!canConfirm && !(ticketChoice?.ticket.kind==="stored_value" && ticketAppliedKey===ticketChoice.walletEntryId+":"+ticketChoice.quote.discountTotal && total===ticketChoice.quote.payableTotal)) || submitting || activityAwardActive || componentActive || courseWalletActive || Boolean(selectedRemotePackageId) || Boolean(limitedFormalDraft && !limitedFormalDraft.settlementEnabled)}
               className="flex h-[50px] w-full items-center justify-center rounded-2xl bg-[#C56B70] text-[15px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => {
-                if (!liveDraft || submitting || selectedRemotePackageId || pendingVoucher || pendingTicket) return;
+                if (!liveDraft || submitting || paymentSaving > 0 || selectedRemotePackageId || pendingVoucher || pendingTicket) return;
                 if (!canConfirm && ticketChoice?.ticket.kind!=="stored_value") return;
                 if (ticketChoice && ticketAppliedKey !== ticketChoice.walletEntryId+":"+ticketChoice.quote.discountTotal) { setError("票券折扣還沒套用到本次應收，請稍等折扣顯示後再結帳。"); return; }
                 if (limitedFormalDraft) {
