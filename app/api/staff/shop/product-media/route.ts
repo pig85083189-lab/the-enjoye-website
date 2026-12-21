@@ -1,4 +1,5 @@
 import { canManageShop } from "@/lib/staff-auth/operational-capabilities";
+import { shopProductImageUrl } from "@/lib/shop/product-image-url";
 import { sameOrigin, shopReject, shopResponse, shopScope } from "@/lib/shop/server";
 
 export const dynamic = "force-dynamic";
@@ -52,9 +53,12 @@ export async function POST(request: Request) {
   if (uploaded.error) {
     return shopReject("商品圖片上傳失敗，請稍後再試；已儲存的商品圖片不受影響。", 503);
   }
-  const origin = new URL(request.url).origin;
+  // Never the request origin: deployment / preview domains are
+  // SSO-protected, so a URL built on them shows in the backend for a
+  // signed-in staff member but not in the member shop. Always return
+  // the public production alias.
   return shopResponse({
     path,
-    imageUrl: `${origin}/api/public/shop-product-image?path=${encodeURIComponent(path)}`,
+    imageUrl: shopProductImageUrl(path),
   });
 }
