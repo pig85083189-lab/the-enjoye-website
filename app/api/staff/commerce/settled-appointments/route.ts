@@ -46,6 +46,11 @@ export async function POST(request: Request) {
   if (!booking) return fail(503, "結帳狀態暫時無法確認，請勿重複收款");
 
   const settled = new Set<string>();
+  const settledRows = new Map<string, string>();
+  const markSettled = (appointmentKey: string, transactionId: string) => {
+    settled.add(appointmentKey);
+    if (!settledRows.has(appointmentKey)) settledRows.set(appointmentKey, transactionId);
+  };
   let complete = true;
   try {
     const scope = await resolveHistoryScope(
@@ -54,42 +59,60 @@ export async function POST(request: Request) {
       auth.membership.locationIds,
     );
     if (scope.locations.length) {
-      const appointments = await booking
-        .from("appointments")
-        .select("id,app_id")
-        .eq("organization_id", scope.organizationId)
-        .in("app_id", appointmentIds)
-        .in(
-          "location_id",
-          scope.locations.map((location) => location.id),
-        );
-      if (appointments.error || !Array.isArray(appointments.data)) {
-        throw appointments.error ?? new Error("settled_appointments");
-      }
-      const appIdByDbId = new Map(
-        (appointments.data as { id: string; app_id: string | null }[])
-          .filter((row) => row.app_id)
-          .map((row) => [row.id, row.app_id as string]),
+      const locationIds = scope.locations.map((location) => location.id);
+      const uuidIds = appointmentIds.filter((id) =>
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id),
       );
-      if (appIdByDbId.size) {
-        const receipts = await booking
-          .from("transactions")
-          .select("appointment_id")
+      const appointmentQueries = [
+        booking.from("appointments").select("id,app_id")
           .eq("organization_id", scope.organizationId)
-          .eq("status", "COMPLETED")
-          .in("appointment_id", [...appIdByDbId.keys()])
-          .in(
-            "location_id",
-            scope.locations.map((location) => location.id),
-          );
+          .in("app_id", appointmentIds).in("location_id", locationIds),
+        ...(uuidIds.length ? [booking.from("appointments").select("id,app_id")
+          .eq("organization_id", scope.organizationId)
+          .in("id", uuidIds).in("location_id", locationIds)] : []),
+      ];
+      // Requested key per appointment db uuid: app_id normally, the uuid
+      // itself when the caller keyed the card by uuid (no legacy app_id).
+      const keyByDbId = new Map<string, string>();
+      for (const query of appointmentQueries) {
+        const appointments = await query;
+        if (appointments.error || !Array.isArray(appointments.data)) {
+          throw appointments.error ?? new Error("settled_appointments");
+        }
+        for (const row of appointments.data as { id: string; app_id: string | null }[]) {
+          const key = row.app_id && appointmentIds.includes(row.app_id) ? row.app_id : row.id;
+          if (appointmentIds.includes(key)) keyByDbId.set(row.id, key);
+        }
+      }
+      if (keyByDbId.size) {
+        const appointmentDbIds = [...keyByDbId.keys()];
+        // A settled receipt may carry no appointment_id of its own; its
+        // checkout draft still links the appointment, so match through it.
+        const drafts = await booking.from("checkout_drafts")
+          .select("id,appointment_id").eq("organization_id", scope.organizationId)
+          .in("appointment_id", appointmentDbIds);
+        if (drafts.error || !Array.isArray(drafts.data)) {
+          throw drafts.error ?? new Error("settled_drafts");
+        }
+        const keyByDraftId = new Map<string, string>();
+        for (const row of drafts.data as { id: string; appointment_id: string | null }[]) {
+          const key = row.appointment_id ? keyByDbId.get(row.appointment_id) : undefined;
+          if (key) keyByDraftId.set(row.id, key);
+        }
+        const orParts = [`appointment_id.in.(${appointmentDbIds.join(",")})`];
+        if (keyByDraftId.size) orParts.push(`checkout_draft_id.in.(${[...keyByDraftId.keys()].join(",")})`);
+        const receipts = await booking.from("transactions")
+          .select("id,app_id,appointment_id,checkout_draft_id")
+          .eq("organization_id", scope.organizationId)
+          .eq("status", "COMPLETED").in("location_id", locationIds)
+          .or(orParts.join(","));
         if (receipts.error || !Array.isArray(receipts.data)) {
           throw receipts.error ?? new Error("settled_receipts");
         }
-        for (const row of receipts.data as { appointment_id: string | null }[]) {
-          const appId = row.appointment_id
-            ? appIdByDbId.get(row.appointment_id)
-            : undefined;
-          if (appId) settled.add(appId);
+        for (const row of receipts.data as { id: string; app_id: string | null; appointment_id: string | null; checkout_draft_id: string | null }[]) {
+          const key = (row.appointment_id ? keyByDbId.get(row.appointment_id) : undefined)
+            ?? (row.checkout_draft_id ? keyByDraftId.get(row.checkout_draft_id) : undefined);
+          if (key) markSettled(key, row.app_id ?? row.id);
         }
       }
     }
@@ -125,7 +148,7 @@ export async function POST(request: Request) {
       if (rows.length) {
         const receipts = await finance
           .from("transactions")
-          .select("id")
+          .select("id,app_id")
           .eq("organization_id", scope.organizationId)
           .eq("status", "COMPLETED")
           .in("id", [...new Set(rows.map((row) => row.transaction_id))])
@@ -136,13 +159,13 @@ export async function POST(request: Request) {
         if (receipts.error || !Array.isArray(receipts.data)) {
           throw receipts.error ?? new Error("settled_package_receipts");
         }
-        const completed = new Set(
-          (receipts.data as { id: string }[]).map((row) => row.id),
+        const completed = new Map(
+          (receipts.data as { id: string; app_id: string | null }[])
+            .map((row) => [row.id, row.app_id ?? row.id]),
         );
         for (const row of rows) {
-          if (completed.has(row.transaction_id)) {
-            settled.add(row.booking_appointment_app_id);
-          }
+          const transactionId = completed.get(row.transaction_id);
+          if (transactionId) markSettled(row.booking_appointment_app_id, transactionId);
         }
       }
     }
@@ -151,8 +174,16 @@ export async function POST(request: Request) {
     complete = false;
   }
 
+  const settledAppointmentIds = settledSubset(appointmentIds, settled);
   return NextResponse.json(
-    { settledAppointmentIds: settledSubset(appointmentIds, settled), complete },
+    {
+      settledAppointmentIds,
+      settled: settledAppointmentIds.map((appointmentId) => ({
+        appointmentId,
+        id: settledRows.get(appointmentId) ?? appointmentId,
+      })),
+      complete,
+    },
     { headers },
   );
 }

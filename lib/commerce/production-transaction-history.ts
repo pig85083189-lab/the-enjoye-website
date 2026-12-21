@@ -12,7 +12,7 @@ type Receipt = {
   void_reason: string | null; voided_by: string | null;
   package_redemption: Transaction["packageRedemption"] | null;
   refund?: { stage: string } | null;
-  customer: CustomerRow | null; draft: { app_id: string | null } | null;
+  customer: CustomerRow | null; draft: { app_id: string | null; appointment_id: string | null } | null;
   items: { id: string; type: TransactionItemSnapshot["type"]; reference_id: string | null;
     name_snapshot: string; quantity: number; unit_price_minor: number; line_subtotal_minor: number;
     discount_amount_minor: number; line_total_minor: number; sort_order: number }[];
@@ -56,7 +56,7 @@ async function receipts(scope: Scope, finance=false) {
   if (!scope.locations.length) return [];
   return readHistoryPages<Receipt>((from,to) => scope.db.from("transactions").select(
     "id,app_id,location_id,customer_id,checkout_draft_id,appointment_id,transaction_number,status,currency,subtotal_minor,discount_total_minor,total_minor,created_by_staff_id,completed_at,voided_at,void_reason,voided_by,package_redemption," +
-    "customer:customers!transactions_customer_id_fkey(id,app_id,full_name,phone),draft:checkout_drafts!transactions_checkout_draft_id_fkey(app_id)," +
+    "customer:customers!transactions_customer_id_fkey(id,app_id,full_name,phone),draft:checkout_drafts!transactions_checkout_draft_id_fkey(app_id,appointment_id)," +
     "items:transaction_items(id,type,reference_id,name_snapshot,quantity,unit_price_minor,line_subtotal_minor,discount_amount_minor,line_total_minor,sort_order)," +
     "payments:transaction_payments(id,method,amount_minor,paid_at)" +
     (finance ? ",refund:package_purchase_refunds(stage)" : "")
@@ -102,7 +102,9 @@ const topUpMethods: Partial<Record<string,PaymentMethod>> = {
  * Finance appointment ids belong to a different database and must never
  * settle a Booking candidate by coincidence). */
 async function bookingAppointmentAppIds(scope: Scope, receipts: readonly Receipt[]) {
-  const ids = [...new Set(receipts.map(row => row.appointment_id).filter((id): id is string => Boolean(id)))];
+  // Some settled receipts carry no appointment_id of their own; the checkout
+  // draft they came from still links the appointment, so resolve both.
+  const ids = [...new Set(receipts.flatMap(row => [row.appointment_id, row.draft?.appointment_id]).filter((id): id is string => Boolean(id)))];
   const appIdByDbId = new Map<string, string>();
   for (let i = 0; i < ids.length; i += 200) {
     const result = await scope.db.from("appointments").select("id,app_id")
@@ -150,8 +152,9 @@ export async function getProductionTransactionHistory(organizationId: string, bo
     const usage = component?.booking_draft === row.checkout_draft_id ? component : undefined;
     return {
       id:source==="finance" ? `finance:${row.id}` : row.app_id ?? row.id, organizationId, locationId:locationKey(source,scope,row.location_id),
-      customerId:customerKey(source,row.customer_id,row.customer), appointmentId:row.appointment_id ?? undefined,
-      appointmentAppId:source==="booking" && row.appointment_id ? appointmentAppIdByDbId.get(row.appointment_id) : undefined,
+      customerId:customerKey(source,row.customer_id,row.customer),
+      appointmentId:(source==="booking" ? row.appointment_id ?? row.draft?.appointment_id : row.appointment_id) ?? undefined,
+      appointmentAppId:source==="booking" && (row.appointment_id ?? row.draft?.appointment_id) ? appointmentAppIdByDbId.get((row.appointment_id ?? row.draft?.appointment_id) as string) : undefined,
       bookingCustomerAppId:source==="booking" ? row.customer?.app_id ?? undefined : undefined,
       financeCustomerAppId:source==="finance" ? row.customer?.app_id ?? undefined : undefined,
       transactionNumber:row.transaction_number,status:row.status,currency:row.currency,

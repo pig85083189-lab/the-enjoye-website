@@ -104,24 +104,29 @@ export function TodayDashboard({
     enabled: commerceRemoteReadPilot,
     refreshKey: transactionsRefreshKey,
   });
-  const [packagePaid,setPackagePaid]=useState<{org:string;rows:{appointmentId:string;id:string}[]}|null>(null);
-  useEffect(()=>{
-    if(!commerceRemoteReadPilot||!checkoutAllowed)return;
-    let cancelled=false;
-    const refresh=()=>{void fetch("/api/staff/packages/settled-appointments?organizationId="+encodeURIComponent(organization.id),{cache:"no-store",credentials:"same-origin"}).then(async r=>{if(!r.ok)throw Error("read failed");return r.json();}).then(data=>{if(!cancelled&&Array.isArray(data.completed))setPackagePaid({org:organization.id,rows:data.completed});}).catch(()=>{if(!cancelled)setPackagePaid(null);});};
-    refresh();window.addEventListener("focus",refresh);
-    return()=>{cancelled=true;window.removeEventListener("focus",refresh);};
-  },[organization.id,commerceRemoteReadPilot,checkoutAllowed]);
-  const paidAppointmentIds = new Map(completedTransactionIdsByAppointment(
-    transactionsFromRemoteCommerceState(remoteTransactions),
-  ));
-  if(packagePaid?.org===organization.id)for(const row of packagePaid.rows)paidAppointmentIds.set(row.appointmentId,row.id);
   const schedule = applyRosterStaffDisplayNames(
     todayRemoteReadPilot && remoteState.status === "data"
       ? remoteState.value
       : localSchedule,
     listMemberships(organization.id),
   );
+  // Settled truth for Today's cards comes from the checkout-role endpoint
+  // (STAFF included, package redemption included), not only from the
+  // whole-store transaction history that STAFF cannot read. History still
+  // merges in when readable; the endpoint result wins per appointment.
+  const scheduleIdsKey = schedule.map((item) => item.id).join(",");
+  const [settledPaid,setSettledPaid]=useState<{org:string;rows:{appointmentId:string;id:string}[]}|null>(null);
+  useEffect(()=>{
+    if(!commerceRemoteReadPilot||!checkoutAllowed||!scheduleIdsKey)return;
+    let cancelled=false;
+    const refresh=()=>{void fetch("/api/staff/commerce/settled-appointments",{method:"POST",cache:"no-store",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({organizationId:organization.id,appointmentIds:scheduleIdsKey.split(",")})}).then(async r=>{if(!r.ok)throw Error("read failed");return r.json();}).then(data=>{if(!cancelled&&Array.isArray(data.settled))setSettledPaid({org:organization.id,rows:data.settled});}).catch(()=>{if(!cancelled)setSettledPaid(null);});};
+    refresh();window.addEventListener("focus",refresh);
+    return()=>{cancelled=true;window.removeEventListener("focus",refresh);};
+  },[organization.id,commerceRemoteReadPilot,checkoutAllowed,scheduleIdsKey,transactionsRefreshKey]);
+  const paidAppointmentIds = new Map(completedTransactionIdsByAppointment(
+    transactionsFromRemoteCommerceState(remoteTransactions),
+  ));
+  if(settledPaid?.org===organization.id)for(const row of settledPaid.rows)paidAppointmentIds.set(row.appointmentId,row.id);
   const bucketOf = (appointmentId: string, status: (typeof schedule)[number]["status"]) =>
     treatmentRemoteReadPilot
       ? todayBucketFromTreatment(
