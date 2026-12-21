@@ -302,9 +302,6 @@ export function CalendarPage({
     organizationId: organization.id,
     enabled: commerceRemoteReadPilot,
   });
-  const paidAppointmentIds = completedTransactionIdsByAppointment(
-    transactionsFromRemoteCommerceState(remoteTransactions),
-  );
   const localAppointments = calendarRemoteReadPilot
     ? []
     : listAppointments({
@@ -532,6 +529,69 @@ export function CalendarPage({
   const selectedDayRows = monthAppointments.filter(
     (item) => calendarAppointmentYmd(item.startAt, calendarRemoteReadPilot) === formatYmd(mobileDay),
   );
+  // Settled truth for the appointment detail comes from the checkout-role
+  // endpoint (STAFF included, package redemption included), matching Today
+  // (PR #244) — not only from the whole-store transaction history that
+  // STAFF cannot read. History still merges in when readable; the endpoint
+  // result wins per appointment. Day/week and month rows are both covered
+  // so a detail opened from either view is judged the same way.
+  const checkoutAllowed = canCheckout(membership);
+  const settledIdsKey = [
+    ...new Set([...appointments, ...monthAppointments].map((item) => item.id)),
+  ]
+    .sort()
+    .join(",");
+  const [settledPaid, setSettledPaid] = useState<{
+    org: string;
+    rows: { appointmentId: string; id: string }[];
+  } | null>(null);
+  useEffect(() => {
+    if (!commerceRemoteReadPilot || !checkoutAllowed || !settledIdsKey) return;
+    let cancelled = false;
+    const refresh = () => {
+      const ids = settledIdsKey.split(",");
+      const chunks: string[][] = [];
+      for (let i = 0; i < ids.length; i += 500) chunks.push(ids.slice(i, i + 500));
+      void Promise.all(
+        chunks.map((appointmentIds) =>
+          fetch("/api/staff/commerce/settled-appointments", {
+            method: "POST",
+            cache: "no-store",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ organizationId: organization.id, appointmentIds }),
+          }).then(async (r) => {
+            if (!r.ok) throw Error("read failed");
+            return r.json();
+          }),
+        ),
+      )
+        .then((results) => {
+          if (cancelled) return;
+          const rows = results.flatMap((data) =>
+            Array.isArray(data.settled) ? data.settled : [],
+          );
+          setSettledPaid({ org: organization.id, rows });
+        })
+        .catch(() => {
+          if (!cancelled) setSettledPaid(null);
+        });
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [organization.id, commerceRemoteReadPilot, checkoutAllowed, settledIdsKey]);
+  const paidAppointmentIds = new Map(
+    completedTransactionIdsByAppointment(
+      transactionsFromRemoteCommerceState(remoteTransactions),
+    ),
+  );
+  if (settledPaid?.org === organization.id)
+    for (const row of settledPaid.rows)
+      paidAppointmentIds.set(row.appointmentId, row.id);
   const monthCells = Array.from(
     {
       length:
@@ -1102,7 +1162,7 @@ export function CalendarPage({
             useTaipeiTime={calendarRemoteReadPilot}
             treatmentRemoteReadPilot={treatmentRemoteReadPilot}
             commerceRemoteReadPilot={commerceRemoteReadPilot}
-            allowCheckout={canCheckout(membership)}
+            allowCheckout={checkoutAllowed}
             paidAppointmentIds={paidAppointmentIds}
             onClose={() => setSelectedId(null)}
             onEdit={() => {
@@ -1187,7 +1247,7 @@ export function CalendarPage({
             useTaipeiTime={calendarRemoteReadPilot}
             treatmentRemoteReadPilot={treatmentRemoteReadPilot}
             commerceRemoteReadPilot={commerceRemoteReadPilot}
-            allowCheckout={canCheckout(membership)}
+            allowCheckout={checkoutAllowed}
             paidAppointmentIds={paidAppointmentIds}
             onClose={() => setSelectedId(null)}
             onEdit={() => {
