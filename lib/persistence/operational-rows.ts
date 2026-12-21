@@ -233,6 +233,7 @@ export interface DbService {
   price_minor: number | null;
   trial_price_enabled?: boolean;
   trial_price_minor?: number | null;
+  is_trial_package?: boolean;
   currency: string;
   category: string | null;
   is_active: boolean;

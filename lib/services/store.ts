@@ -25,6 +25,7 @@ export interface CreateServiceInput {
   priceMinor: number;
   trialPriceEnabled?: boolean;
   trialPriceMinor?: number | null;
+  isTrialPackage?: boolean;
   isActive?: boolean;
   serviceType?: TreatmentServiceType;
   createdByStaffId: string;
@@ -37,6 +38,7 @@ export type ServiceUpdatePatch = Partial<{
   priceMinor: number;
   trialPriceEnabled: boolean;
   trialPriceMinor: number | null;
+  isTrialPackage: boolean;
   isActive: boolean;
 }>;
 
@@ -192,6 +194,7 @@ export function createService(
     priceMinor: input.priceMinor,
     trialPriceEnabled: input.trialPriceEnabled === true,
     trialPriceMinor: input.trialPriceMinor ?? null,
+    isTrialPackage: input.isTrialPackage === true,
     isActive: input.isActive !== false,
   };
   const overlay = readOverlay(organizationId);
@@ -240,6 +243,7 @@ export function updateService(
       patch.trialPriceMinor !== undefined
         ? patch.trialPriceMinor
         : existing.trialPriceMinor ?? null,
+    isTrialPackage: patch.isTrialPackage ?? existing.isTrialPackage ?? false,
     isActive: patch.isActive ?? existing.isActive,
     serviceType: existing.serviceType,
   };

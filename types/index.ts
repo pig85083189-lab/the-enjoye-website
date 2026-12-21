@@ -34,6 +34,8 @@ export interface Service {
   trialPriceEnabled?: boolean;
   /** 體驗價金額（NT$ 整數）；未設定為 null/undefined。 */
   trialPriceMinor?: number | null;
+  /** A+B 體驗套餐（Booking services.is_trial_package）；包含課程另存 trial_package_components。 */
+  isTrialPackage?: boolean;
 }
 
 export interface CustomerPackage {

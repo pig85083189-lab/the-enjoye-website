@@ -132,14 +132,23 @@ export function TrialPriceSelector({
 
   const trialDisabled =
     disabled || busy || status.applied || !status.eligible || Boolean(blockedReason);
+  const packageLabel =
+    status.isTrialPackage && status.componentNames.length > 0
+      ? `包含 ${status.componentNames.join("＋")}`
+      : "";
   const trialReason = status.applied
-    ? "已選體驗價，完成結帳會扣 1 次。"
+    ? status.isTrialPackage
+      ? `已選體驗套餐體驗價${packageLabel ? `（${packageLabel}）` : ""}，完成結帳只扣 1 次，包含課程單堂同時標已體驗。`
+      : "已選體驗價，完成結帳會扣 1 次。"
     : blockedReason || status.reason;
 
   return (
     <div className="rounded-xl border border-border px-3 py-2.5" data-trial-price-selector>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="text-[12px] font-medium text-secondary-text">體驗價</p>
+        <p className="text-[12px] font-medium text-secondary-text">
+          {status.isTrialPackage ? "體驗套餐 · 體驗價" : "體驗價"}
+          {packageLabel ? `（${packageLabel}）` : ""}
+        </p>
         <p className="text-[12px] text-secondary-text">
           {status.totalLimit > 0
             ? `體驗次數剩 ${status.remaining} 次（共 ${status.totalLimit} 次，已用 ${status.used} 次）`
@@ -192,7 +201,9 @@ export function TrialPriceSelector({
         <p className="mt-2 text-[12px] leading-5 text-secondary-text">{trialReason}</p>
       ) : (
         <p className="mt-2 text-[12px] leading-5 text-secondary-text">
-          選體驗價後金額自動變體驗價，付款與折扣會清空，請重新選付款方式。體驗價不能與票券、折扣、套票同時使用。
+          {status.isTrialPackage
+            ? "選體驗價後金額自動變套餐體驗價，只扣 1 次額度，包含課程單堂同時標已體驗；付款與折扣會清空，請重新選付款方式。體驗價不能與票券、折扣、套票同時使用。"
+            : "選體驗價後金額自動變體驗價，付款與折扣會清空，請重新選付款方式。體驗價不能與票券、折扣、套票同時使用。"}
         </p>
       )}
     </div>
