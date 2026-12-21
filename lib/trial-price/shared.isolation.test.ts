@@ -70,6 +70,8 @@ describe("trial price status", () => {
 
 describe("trial price errors", () => {
   it("maps database codes to plain messages", () => {
+    expect(trialPriceErrorMessage("duplicate key", "23505")).toContain("先不要重複收款");
+    expect(trialPriceErrorMessage("duplicate key", "23505")).not.toContain("重新整理");
     expect(trialPriceErrorMessage("trial_price_quota_exhausted")).toContain("已用完");
     expect(trialPriceErrorMessage("trial_price_already_tried")).toContain("已體驗過");
     expect(trialPriceErrorMessage("trial_price_not_available")).toContain("已關閉");
