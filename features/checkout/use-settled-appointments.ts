@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 export type SettledAppointmentsState =
   | { status: "off" }
   | { status: "loading" }
-  | { status: "data"; settledIds: ReadonlySet<string>; complete: boolean }
+  | { status: "data"; settledIds: ReadonlySet<string>; collectedIds: ReadonlySet<string>; complete: boolean }
   | { status: "error"; message: string };
 
 /**
@@ -37,6 +37,7 @@ export function useSettledAppointments(input: {
           batches.push(allIds.slice(i, i + 500));
         }
         const settledIds = new Set<string>();
+        const collectedIds = new Set<string>();
         let complete = true;
         for (const appointmentIds of batches) {
           const response = await fetch("/api/staff/commerce/settled-appointments", {
@@ -52,6 +53,7 @@ export function useSettledAppointments(input: {
           });
           const rows = (await response.json()) as {
             settledAppointmentIds?: unknown;
+            collectedAppointmentIds?: unknown;
             complete?: unknown;
             error?: unknown;
           };
@@ -65,12 +67,17 @@ export function useSettledAppointments(input: {
           for (const id of rows.settledAppointmentIds) {
             if (typeof id === "string") settledIds.add(id);
           }
+          if (Array.isArray(rows.collectedAppointmentIds)) {
+            for (const id of rows.collectedAppointmentIds) {
+              if (typeof id === "string") collectedIds.add(id);
+            }
+          }
           if (rows.complete === false) complete = false;
         }
         if (controller.signal.aborted) return;
         setResult({
           key: requestKey,
-          state: { status: "data", settledIds, complete },
+          state: { status: "data", settledIds, collectedIds, complete },
         });
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -92,7 +99,7 @@ export function useSettledAppointments(input: {
   }, [input.enabled, requestKey]);
 
   if (!input.enabled || idsKey === "[]") {
-    return { status: "data", settledIds: new Set(), complete: true };
+    return { status: "data", settledIds: new Set(), collectedIds: new Set(), complete: true };
   }
   if (!result || result.key !== requestKey) return { status: "loading" };
   return result.state;

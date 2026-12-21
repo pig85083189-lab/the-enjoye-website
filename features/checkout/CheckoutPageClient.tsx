@@ -93,6 +93,7 @@ const DATE_FILTERS: Array<{ id: CheckoutDateFilter; label: string }> = [
 
 const STATUS_PILL: Record<CheckoutWorkspaceItem["status"]["kind"], string> = {
   pending: "bg-[#F3E6E5] text-[#C56B70]",
+  collected: "bg-[#FFF1D6] text-[#9A6A12]",
   paid: "bg-[#E7F0EA] text-[#5C7F66]",
   in_service: "bg-[#F6EDE0] text-[#C08A3E]",
   other: "bg-[#F1EEEC] text-[#7A7272]",
@@ -257,6 +258,8 @@ export function CheckoutPageClient({
         customers: remoteTransactionCustomers,
         locationId: currentLocation?.id,
         settledAppointmentIds,
+        collectedAppointmentIds:
+          settledState.status === "data" ? settledState.collectedIds : undefined,
       });
     }
     const openDrafts = [
@@ -287,6 +290,7 @@ export function CheckoutPageClient({
     remoteTransactions,
     remoteTransactionCustomers,
     settledAppointmentIds,
+    settledState,
   ]);
 
   const visible = useMemo(
