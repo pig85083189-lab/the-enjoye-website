@@ -63,6 +63,7 @@ export interface ServiceCatalogWorkspaceRow {
   priceMinor: number;
   trialPriceEnabled: boolean;
   trialPriceMinor: number | null;
+  isTrialPackage: boolean;
   isActive: boolean;
   bookable: boolean;
   sellable: boolean;
@@ -211,6 +212,7 @@ export function buildServiceCatalogRows(services: Service[]): ServiceCatalogWork
       trialPriceEnabled: service.trialPriceEnabled === true,
       trialPriceMinor:
         typeof service.trialPriceMinor === "number" ? service.trialPriceMinor : null,
+      isTrialPackage: service.isTrialPackage === true,
       isActive: active,
       bookable: active,
       sellable: active,

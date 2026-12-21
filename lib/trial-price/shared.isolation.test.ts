@@ -37,6 +37,35 @@ describe("trial price status", () => {
     expect(buildTrialPriceStatus({ ...base, totalLimit: 0, remaining: 0 }).reason).toContain("尚未設定");
     expect(buildTrialPriceStatus({ ...base, remaining: 0 }).reason).toContain("已用完");
   });
+  it("package: eligible with component names, tried component greys out", () => {
+    const pkg = {
+      ...base,
+      isTrialPackage: true,
+      componentNames: ["深層釋壓 SPA", "暖陽舒心 SPA"],
+    };
+    const ok = buildTrialPriceStatus(pkg);
+    expect(ok.eligible).toBe(true);
+    expect(ok.isTrialPackage).toBe(true);
+    expect(ok.componentNames).toEqual(["深層釋壓 SPA", "暖陽舒心 SPA"]);
+    const tried = buildTrialPriceStatus({
+      ...pkg,
+      alreadyTried: true,
+      triedComponentNames: ["深層釋壓 SPA"],
+    });
+    expect(tried.eligible).toBe(false);
+    expect(tried.reason).toContain("深層釋壓 SPA");
+    expect(tried.reason).toContain("只能原價");
+  });
+  it("package: invalid components grey out before quota", () => {
+    const s = buildTrialPriceStatus({
+      ...base,
+      isTrialPackage: true,
+      componentNames: ["深層釋壓 SPA"],
+      componentsInvalid: true,
+    });
+    expect(s.eligible).toBe(false);
+    expect(s.reason).toContain("包含的課程設定不完整");
+  });
 });
 
 describe("trial price errors", () => {
@@ -45,6 +74,7 @@ describe("trial price errors", () => {
     expect(trialPriceErrorMessage("trial_price_already_tried")).toContain("已體驗過");
     expect(trialPriceErrorMessage("trial_price_not_available")).toContain("已關閉");
     expect(trialPriceErrorMessage("trial_price_amount_mismatch")).toContain("不符");
+    expect(trialPriceErrorMessage("trial_package_components_invalid")).toContain("包含的課程設定不完整");
   });
   it("parses total limit", () => {
     expect(parseTrialTotalLimit(4)).toBe(4);

@@ -16,6 +16,33 @@ export interface TrialPriceStatus {
   eligible: boolean;
   /** 不能選體驗價的白話原因；可選時為空字串 */
   reason: string;
+  /** A+B 體驗套餐 */
+  isTrialPackage: boolean;
+  /** 套餐包含課程名稱（A、B 順序）；非套餐為空陣列 */
+  componentNames: string[];
+  /** 套餐包含課程設定失效（少於兩堂啟用中的非套餐主課程） */
+  componentsInvalid: boolean;
+}
+
+/** 後台體驗套餐列表一筆（server route 回傳）。 */
+export interface TrialPackageSummary {
+  /** services.app_id */
+  serviceId: string;
+  name: string;
+  durationMinutes: number;
+  priceMinor: number | null;
+  trialPriceEnabled: boolean;
+  trialPriceMinor: number | null;
+  isActive: boolean;
+  components: Array<{
+    /** services.app_id */
+    serviceId: string;
+    name: string;
+    durationMinutes: number;
+    priceMinor: number | null;
+    isActive: boolean;
+    isTrialPackage: boolean;
+  }>;
 }
 
 export function trialPriceReason(input: {
@@ -24,12 +51,27 @@ export function trialPriceReason(input: {
   totalLimit: number;
   remaining: number;
   alreadyTried: boolean;
+  isTrialPackage?: boolean;
+  componentNames?: string[];
+  triedComponentNames?: string[];
+  componentsInvalid?: boolean;
 }): string {
   if (!input.enabled || input.trialPriceMinor == null) {
-    return "這堂課尚未開啟體驗價，只能原價結帳。";
+    return input.isTrialPackage
+      ? "這個體驗套餐尚未開啟體驗價，只能原價結帳。"
+      : "這堂課尚未開啟體驗價，只能原價結帳。";
+  }
+  if (input.isTrialPackage && input.componentsInvalid) {
+    return "這個體驗套餐包含的課程設定不完整（需要兩堂啟用中的主課程），請先到服務項目→體驗套餐修正，只能原價結帳。";
   }
   if (input.alreadyTried) {
-    return "這位客人已體驗過這堂課，只能原價結帳。";
+    const tried = (input.triedComponentNames ?? []).filter(Boolean);
+    if (input.isTrialPackage && tried.length > 0) {
+      return `這位客人已體驗過包含的「${tried.join("、")}」，這個套餐只能原價結帳。`;
+    }
+    return input.isTrialPackage
+      ? "這位客人已體驗過這個套餐，只能原價結帳。"
+      : "這位客人已體驗過這堂課，只能原價結帳。";
   }
   if (input.totalLimit <= 0) {
     return "尚未設定全店體驗總次數，請先到服務項目頁上方設定。";
@@ -49,6 +91,10 @@ export function buildTrialPriceStatus(input: {
   remaining: number;
   alreadyTried: boolean;
   currentUnitPriceMinor: number | null;
+  isTrialPackage?: boolean;
+  componentNames?: string[];
+  triedComponentNames?: string[];
+  componentsInvalid?: boolean;
 }): TrialPriceStatus {
   const reason = trialPriceReason(input);
   const applied =
@@ -67,16 +113,22 @@ export function buildTrialPriceStatus(input: {
     applied,
     eligible: reason === "",
     reason,
+    isTrialPackage: input.isTrialPackage === true,
+    componentNames: input.componentNames ?? [],
+    componentsInvalid: input.componentsInvalid === true,
   };
 }
 
 /** 資料庫錯誤代碼 → 白話（顯示在結帳按鈕旁，不收款）。 */
 export function trialPriceErrorMessage(raw: string): string {
+  if (raw.includes("trial_package_components_invalid")) {
+    return "這個體驗套餐包含的課程設定不完整（需要兩堂啟用中的主課程），請先到服務項目→體驗套餐修正，只能原價結帳，先不要收款。";
+  }
   if (raw.includes("trial_price_quota_exhausted")) {
     return "體驗次數已用完，只能原價結帳，先不要收款。";
   }
   if (raw.includes("trial_price_already_tried")) {
-    return "這位客人已體驗過這堂課，只能原價結帳，先不要收款。";
+    return "這位客人已體驗過這堂課（或套餐包含的課程），只能原價結帳，先不要收款。";
   }
   if (raw.includes("trial_price_not_available")) {
     return "這堂課體驗價已關閉或未設定金額，請改原價結帳，先不要收款。";

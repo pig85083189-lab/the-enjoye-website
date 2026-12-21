@@ -16,6 +16,7 @@ import { serviceWriteUserMessage } from "@/lib/services/service-write-ui-error";
 import { ServiceFormDialog } from "@/features/services/ServiceFormDialog";
 import { ServiceQuickView } from "@/features/services/ServiceQuickView";
 import { TrialPriceSettingsCard } from "@/features/services/TrialPriceSettingsCard";
+import { TrialPackageManager } from "@/features/services/TrialPackageManager";
 import {
   servicesFromRemoteListState,
   useServiceRemoteList,
@@ -98,7 +99,7 @@ export function ServiceCatalogPageClient({
   });
   const remote = useServiceRemoteList(organization.id, remoteReadPilot);
 
-  const [addonTab,setAddonTab]=useState(false);
+  const [catalogTab,setCatalogTab]=useState<"main"|"addon"|"package">("main");
   const [filters, setFilters] = useState<{
     status: ServiceCatalogListFilter;
     category: string;
@@ -137,7 +138,9 @@ export function ServiceCatalogPageClient({
     return getServicesForOrganization(organization.id);
   }, [commerceRev, isClient, organization.id, remote, remoteReadPilot]);
 
-  const rows = useMemo(() => buildServiceCatalogRows(services), [services]);
+  // 主要課程分頁不含 A+B 體驗套餐（套餐在體驗套餐分頁管理）。
+  const mainServices = useMemo(() => services.filter((service) => !service.isTrialPackage), [services]);
+  const rows = useMemo(() => buildServiceCatalogRows(mainServices), [mainServices]);
   const categories = useMemo(() => listServiceCatalogCategories(rows), [rows]);
   const visible = useMemo(
     () => filterServiceCatalogRows(rows, filters),
@@ -416,7 +419,19 @@ export function ServiceCatalogPageClient({
       ? services.find((service) => service.id === selectedRow.serviceId)
       : undefined;
 
-  if(addonTab&&canManage)return <div className="space-y-4"><button type="button" onClick={()=>setAddonTab(false)} className="text-primary">‹ 主要課程</button><BookingAddonManager/></div>;
+  if(catalogTab==="addon"&&canManage)return <div className="space-y-4"><button type="button" onClick={()=>setCatalogTab("main")} className="text-primary">‹ 主要課程</button><BookingAddonManager/></div>;
+  if(catalogTab==="package"&&canManage)return (
+    <div className="min-w-0">
+      <header className="mb-4 space-y-1">
+        <p className="text-[11px] tracking-[0.18em] text-secondary-text">{PLATFORM_NAME}</p>
+        <h1 className="text-xl font-semibold tracking-tight text-text sm:text-2xl">服務項目</h1>
+        <p className="text-sm text-secondary-text">管理可預約、可銷售與套票適用的服務項目</p>
+      </header>
+      <CatalogTabs tab={catalogTab} onChange={setCatalogTab} />
+      <TrialPriceSettingsCard organizationId={organization.id} />
+      <TrialPackageManager organizationId={organization.id} candidates={mainServices} />
+    </div>
+  );
   return (
     <div
       data-service-catalog-workspace
@@ -449,7 +464,7 @@ export function ServiceCatalogPageClient({
         ) : null}
       </header>
 
-      {canManage&&<div className="mb-4 flex gap-2"><button type="button" className="rounded-full bg-primary px-4 py-2 text-white">主要課程</button><button type="button" className="rounded-full border border-border px-4 py-2" onClick={()=>setAddonTab(true)}>加購項目</button></div>}
+      {canManage&&<CatalogTabs tab={catalogTab} onChange={setCatalogTab} />}
       {canManage ? <TrialPriceSettingsCard organizationId={organization.id} /> : null}
       <section className="mb-4 grid grid-cols-2 gap-2 min-[1200px]:grid-cols-4 min-[1200px]:gap-3">
         <SummaryCard label="全部服務" value={catalogReady ? summary.total : "—"} accent="primary" />
@@ -969,6 +984,33 @@ export function ServiceCatalogPageClient({
           }}
         />
       ) : null}
+    </div>
+  );
+}
+
+function CatalogTabs({ tab, onChange }: { tab: "main" | "addon" | "package"; onChange: (tab: "main" | "addon" | "package") => void }) {
+  const tabs = [
+    { id: "main", label: "主要課程" },
+    { id: "addon", label: "加購項目" },
+    { id: "package", label: "體驗套餐" },
+  ] as const;
+  return (
+    <div className="mb-4 flex flex-wrap gap-2" data-service-catalog-tabs>
+      {tabs.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          data-service-catalog-tab={item.id}
+          aria-pressed={tab === item.id}
+          className={cn(
+            "min-h-11 rounded-full px-4 py-2 text-[13px] font-medium",
+            tab === item.id ? "bg-primary text-white" : "border border-border text-text",
+          )}
+          onClick={() => onChange(item.id)}
+        >
+          {item.label}
+        </button>
+      ))}
     </div>
   );
 }

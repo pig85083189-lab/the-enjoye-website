@@ -88,6 +88,7 @@ export function dbServiceFromUnknown(row: Record<string, unknown>): DbService {
     price_minor,
     trial_price_enabled: row.trial_price_enabled === true,
     trial_price_minor: asNumber(row.trial_price_minor),
+    is_trial_package: row.is_trial_package === true,
     currency: asString(row.currency) || "TWD",
     category: asNullableString(row.category),
     is_active: row.is_active !== false,

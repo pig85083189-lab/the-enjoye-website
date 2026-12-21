@@ -27,6 +27,7 @@ export interface RealServiceCreateInput {
   priceMinor: number;
   trialPriceEnabled?: boolean;
   trialPriceMinor?: number | null;
+  isTrialPackage?: boolean;
   serviceType: TreatmentServiceType;
   createdByStaffId: string;
   category?: string;
@@ -74,6 +75,7 @@ export function toCreateServiceInput(input: RealServiceCreateInput): CreateServi
     priceMinor: input.priceMinor,
     trialPriceEnabled: input.trialPriceEnabled === true,
     trialPriceMinor: input.trialPriceMinor ?? null,
+    isTrialPackage: input.isTrialPackage === true,
     isActive: input.isActive,
     serviceType: input.serviceType,
     createdByStaffId: input.createdByStaffId,

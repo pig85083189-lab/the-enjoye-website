@@ -18,6 +18,7 @@ export const REMOTE_SERVICE_COLUMNS = [
   "price_minor",
   "trial_price_enabled",
   "trial_price_minor",
+  "is_trial_package",
   "currency",
   "category",
   "is_active",
@@ -92,6 +93,7 @@ export function serviceFromRemoteRow(organizationAppId: string, row: DbService):
     trialPriceEnabled: row.trial_price_enabled === true,
     trialPriceMinor:
       typeof row.trial_price_minor === "number" ? row.trial_price_minor : null,
+    isTrialPackage: row.is_trial_package === true,
     isActive: row.is_active,
   };
 }

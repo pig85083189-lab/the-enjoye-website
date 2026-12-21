@@ -16,6 +16,7 @@ import { createServiceRoleClient } from "@/lib/supabase/admin";
 import {
   buildTrialPriceStatus,
   trialPriceErrorMessage,
+  type TrialPackageSummary,
   type TrialPriceStatus,
 } from "./shared";
 
@@ -71,6 +72,7 @@ interface ServiceRow {
   price_minor: number | null;
   trial_price_enabled: boolean | null;
   trial_price_minor: number | null;
+  is_trial_package: boolean | null;
   is_active: boolean;
 }
 
@@ -157,14 +159,14 @@ async function loadService(
   if (!item.reference_id) return null;
   const byApp = await admin
     .from("services")
-    .select("id,app_id,name,price_minor,trial_price_enabled,trial_price_minor,is_active")
+    .select("id,app_id,name,price_minor,trial_price_enabled,trial_price_minor,is_trial_package,is_active")
     .eq("organization_id", draft.organization_id)
     .eq("app_id", item.reference_id)
     .maybeSingle();
   if (byApp.data) return byApp.data as ServiceRow;
   const byId = await admin
     .from("services")
-    .select("id,app_id,name,price_minor,trial_price_enabled,trial_price_minor,is_active")
+    .select("id,app_id,name,price_minor,trial_price_enabled,trial_price_minor,is_trial_package,is_active")
     .eq("organization_id", draft.organization_id)
     .eq("id", item.reference_id)
     .maybeSingle();
@@ -199,6 +201,54 @@ async function loadTrialContext(draftId: string): Promise<TrialContext> {
   const triedIds = Array.isArray(raw.tried_service_ids)
     ? raw.tried_service_ids.map(String)
     : [];
+  // A+B 體驗套餐：包含課程任一已體驗，套餐就不能再用體驗價；
+  // 包含課程少於兩堂啟用中的非套餐主課程時灰掉（同 RPC 驗證）。
+  const isTrialPackage = service?.is_trial_package === true;
+  let componentNames: string[] = [];
+  let triedComponentNames: string[] = [];
+  let componentsInvalid = false;
+  let componentTried = false;
+  if (isTrialPackage && service) {
+    const links = await admin
+      .from("trial_package_components")
+      .select("component_service_id,sort_order")
+      .eq("organization_id", draft.organization_id)
+      .eq("package_service_id", service.id)
+      .order("sort_order");
+    if (links.error) {
+      console.error("[trial-price] package_components_failed");
+      throw new TrialPriceError("體驗套餐目前無法使用，請稍後再試，先不要收款", 503);
+    }
+    const componentIds = (links.data ?? []).map((row) =>
+      String(row.component_service_id),
+    );
+    const componentRows = componentIds.length
+      ? await admin
+          .from("services")
+          .select("id,name,is_active,is_trial_package")
+          .eq("organization_id", draft.organization_id)
+          .in("id", componentIds)
+      : { data: [], error: null };
+    if (componentRows.error) {
+      console.error("[trial-price] package_components_failed");
+      throw new TrialPriceError("體驗套餐目前無法使用，請稍後再試，先不要收款", 503);
+    }
+    const byId = new Map(
+      (componentRows.data ?? []).map((row) => [String(row.id), row]),
+    );
+    const ordered = componentIds
+      .map((id) => byId.get(id))
+      .filter((row): row is NonNullable<typeof row> => Boolean(row));
+    componentNames = ordered.map((row) => String(row.name));
+    const validCount = ordered.filter(
+      (row) => row.is_active && row.is_trial_package !== true,
+    ).length;
+    componentsInvalid = validCount < 2 || ordered.length !== componentIds.length;
+    triedComponentNames = ordered
+      .filter((row) => triedIds.includes(String(row.id)))
+      .map((row) => String(row.name));
+    componentTried = triedComponentNames.length > 0;
+  }
   const status = buildTrialPriceStatus({
     enabled: Boolean(service?.is_active && service?.trial_price_enabled),
     trialPriceMinor:
@@ -208,8 +258,14 @@ async function loadTrialContext(draftId: string): Promise<TrialContext> {
     totalLimit: num(raw.total_limit),
     used: num(raw.used),
     remaining: num(raw.remaining),
-    alreadyTried: Boolean(service && triedIds.includes(service.id)),
+    alreadyTried: Boolean(
+      service && (triedIds.includes(service.id) || componentTried),
+    ),
     currentUnitPriceMinor: serviceItem ? serviceItem.unit_price_minor : null,
+    isTrialPackage,
+    componentNames,
+    triedComponentNames,
+    componentsInvalid,
   });
   return { admin, draft, items, serviceItem, service, status };
 }
@@ -391,6 +447,9 @@ export async function applyTrialPriceMode(input: {
     remaining: status.remaining,
     alreadyTried: status.alreadyTried,
     currentUnitPriceMinor: unitPrice,
+    isTrialPackage: status.isTrialPackage,
+    componentNames: status.componentNames,
+    componentsInvalid: status.componentsInvalid,
   });
   return { bundle: await buildBundle(admin, nextDraft), status: nextStatus };
 }
@@ -488,25 +547,31 @@ export async function trialAppliedBlockReason(
   }
 }
 
-/** 全店共用總次數設定（OWNER / MANAGER）。 */
-async function authorizeTrialSettings(organizationAppId: string) {
+/**
+ * 體驗價管理權限（比照服務管理：OWNER / MANAGER）。
+ * deniedMessage 依操作給白話（總次數設定／體驗套餐）。
+ */
+async function authorizeTrialManager(
+  organizationAppId: string,
+  deniedMessage: string,
+) {
   const admin = createServiceRoleClient();
   if (!admin) throw new TrialPriceError("體驗價設定目前無法使用，請稍後再試", 503);
   const identity = await getAuthenticatedStaffMembership({
     organizationId: organizationAppId,
   });
   if (identity.status === "unauthenticated") {
-    throw new TrialPriceError("沒有權限設定體驗價", 401);
+    throw new TrialPriceError(deniedMessage, 401);
   }
   if (
     identity.status !== "ok" ||
     (identity.membership.role !== "OWNER" && identity.membership.role !== "MANAGER")
   ) {
-    throw new TrialPriceError("只有店主或店長可以設定體驗總次數", 403);
+    throw new TrialPriceError(deniedMessage, 403);
   }
   const actor = await getServerStaffAuthUser();
   if (!actor || actor.id !== identity.membership.authUserId) {
-    throw new TrialPriceError("沒有權限設定體驗價", 403);
+    throw new TrialPriceError(deniedMessage, 403);
   }
   const organization = await admin
     .from("organizations")
@@ -520,7 +585,10 @@ async function authorizeTrialSettings(organizationAppId: string) {
 }
 
 export async function getTrialPriceSettings(organizationAppId: string) {
-  const { admin, organizationDbId } = await authorizeTrialSettings(organizationAppId);
+  const { admin, organizationDbId } = await authorizeTrialManager(
+    organizationAppId,
+    "只有店主或店長可以設定體驗總次數",
+  );
   const row = await admin
     .from("trial_price_settings")
     .select("total_limit,updated_at")
@@ -537,8 +605,9 @@ export async function saveTrialPriceSettings(input: {
   organizationAppId: string;
   totalLimit: number;
 }) {
-  const { admin, organizationDbId } = await authorizeTrialSettings(
+  const { admin, organizationDbId } = await authorizeTrialManager(
     input.organizationAppId,
+    "只有店主或店長可以設定體驗總次數",
   );
   const saved = await admin
     .from("trial_price_settings")
@@ -557,4 +626,363 @@ export async function saveTrialPriceSettings(input: {
     throw new TrialPriceError("體驗總次數儲存失敗，請稍後再試", 503);
   }
   return { totalLimit: num(saved.data.total_limit) };
+}
+
+/**
+ * A+B 體驗套餐管理（服務項目→體驗套餐分頁）。
+ * trial_package_components 只給 service_role，一律經這裡讀寫；
+ * 權限比照服務管理（OWNER / MANAGER）。儲存失敗不留半套：
+ * 新增失敗補償刪除套餐服務，編輯失敗回復原欄位與原包含課程。
+ */
+
+const PACKAGE_SERVICE_COLUMNS =
+  "id,app_id,name,duration_minutes,price_minor,trial_price_enabled,trial_price_minor,is_active,created_at";
+
+interface PackageServiceRow {
+  id: string;
+  app_id: string;
+  name: string;
+  duration_minutes: number;
+  price_minor: number | null;
+  trial_price_enabled: boolean | null;
+  trial_price_minor: number | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+async function loadPackageSummaries(
+  admin: Admin,
+  organizationDbId: string,
+  packageRows: PackageServiceRow[],
+): Promise<TrialPackageSummary[]> {
+  if (packageRows.length === 0) return [];
+  const links = await admin
+    .from("trial_package_components")
+    .select("package_service_id,component_service_id,sort_order")
+    .eq("organization_id", organizationDbId)
+    .in(
+      "package_service_id",
+      packageRows.map((row) => row.id),
+    )
+    .order("sort_order");
+  if (links.error) {
+    console.error("[trial-price] package_list_failed");
+    throw new TrialPriceError("體驗套餐讀取失敗，請稍後再試", 503);
+  }
+  const componentIds = Array.from(
+    new Set((links.data ?? []).map((row) => String(row.component_service_id))),
+  );
+  const componentRows = componentIds.length
+    ? await admin
+        .from("services")
+        .select(
+          "id,app_id,name,duration_minutes,price_minor,is_active,is_trial_package",
+        )
+        .eq("organization_id", organizationDbId)
+        .in("id", componentIds)
+    : { data: [], error: null };
+  if (componentRows.error) {
+    console.error("[trial-price] package_list_failed");
+    throw new TrialPriceError("體驗套餐讀取失敗，請稍後再試", 503);
+  }
+  const byId = new Map(
+    (componentRows.data ?? []).map((row) => [String(row.id), row]),
+  );
+  return packageRows.map((pkg) => ({
+    serviceId: pkg.app_id,
+    name: pkg.name,
+    durationMinutes: pkg.duration_minutes,
+    priceMinor: typeof pkg.price_minor === "number" ? pkg.price_minor : null,
+    trialPriceEnabled: pkg.trial_price_enabled === true,
+    trialPriceMinor:
+      typeof pkg.trial_price_minor === "number" ? pkg.trial_price_minor : null,
+    isActive: pkg.is_active,
+    components: (links.data ?? [])
+      .filter((row) => String(row.package_service_id) === pkg.id)
+      .map((row) => byId.get(String(row.component_service_id)))
+      .filter((row): row is NonNullable<typeof row> => Boolean(row))
+      .map((row) => ({
+        serviceId: String(row.app_id),
+        name: String(row.name),
+        durationMinutes: num(row.duration_minutes),
+        priceMinor: typeof row.price_minor === "number" ? row.price_minor : null,
+        isActive: row.is_active === true,
+        isTrialPackage: row.is_trial_package === true,
+      })),
+  }));
+}
+
+export async function listTrialPackages(
+  organizationAppId: string,
+): Promise<{ packages: TrialPackageSummary[] }> {
+  const { admin, organizationDbId } = await authorizeTrialManager(
+    organizationAppId,
+    "只有店主或店長可以管理體驗套餐",
+  );
+  const rows = await admin
+    .from("services")
+    .select(PACKAGE_SERVICE_COLUMNS)
+    .eq("organization_id", organizationDbId)
+    .eq("is_trial_package", true)
+    .order("created_at");
+  if (rows.error) {
+    console.error("[trial-price] package_list_failed");
+    throw new TrialPriceError("體驗套餐讀取失敗，請稍後再試", 503);
+  }
+  return {
+    packages: await loadPackageSummaries(
+      admin,
+      organizationDbId,
+      (rows.data ?? []) as PackageServiceRow[],
+    ),
+  };
+}
+
+export interface SaveTrialPackageInput {
+  organizationAppId: string;
+  /** 編輯既有套餐時帶 services.app_id；新增為空 */
+  serviceId?: string;
+  name: string;
+  /** 包含課程 A、B 的 services.app_id，恰好兩堂 */
+  componentServiceIds: string[];
+  durationMinutes: number;
+  priceMinor: number;
+  trialPriceEnabled: boolean;
+  trialPriceMinor: number | null;
+  isActive: boolean;
+}
+
+function assertPackageFields(input: SaveTrialPackageInput): string {
+  const name = input.name.trim();
+  if (!name || name.length > 100) {
+    throw new TrialPriceError("請輸入套餐名稱（100 字以內）", 400);
+  }
+  if (
+    !Number.isInteger(input.durationMinutes) ||
+    input.durationMinutes <= 0 ||
+    input.durationMinutes > 10080
+  ) {
+    throw new TrialPriceError("總時間請填大於 0 的整數分鐘", 400);
+  }
+  if (!Number.isSafeInteger(input.priceMinor) || input.priceMinor < 0) {
+    throw new TrialPriceError("套餐原價請填非負整數（NT$）", 400);
+  }
+  if (
+    input.trialPriceMinor !== null &&
+    (!Number.isSafeInteger(input.trialPriceMinor) || input.trialPriceMinor < 0)
+  ) {
+    throw new TrialPriceError("體驗價請填非負整數（NT$）", 400);
+  }
+  if (input.trialPriceEnabled && input.trialPriceMinor === null) {
+    throw new TrialPriceError("已開啟體驗價，請填體驗價金額", 400);
+  }
+  const ids = input.componentServiceIds.map((id) => id.trim()).filter(Boolean);
+  if (ids.length !== 2 || ids[0] === ids[1]) {
+    throw new TrialPriceError("請選兩堂不同的包含課程（A 和 B）", 400);
+  }
+  return name;
+}
+
+export async function saveTrialPackage(
+  input: SaveTrialPackageInput,
+): Promise<{ package: TrialPackageSummary }> {
+  const name = assertPackageFields(input);
+  const { admin, organizationDbId } = await authorizeTrialManager(
+    input.organizationAppId,
+    "只有店主或店長可以管理體驗套餐",
+  );
+  const componentAppIds = input.componentServiceIds.map((id) => id.trim());
+  const components = await admin
+    .from("services")
+    .select("id,app_id,name,is_active,is_trial_package")
+    .eq("organization_id", organizationDbId)
+    .in("app_id", componentAppIds);
+  if (components.error) {
+    console.error("[trial-price] package_components_read_failed");
+    throw new TrialPriceError("體驗套餐儲存失敗，請稍後再試", 503);
+  }
+  const componentByAppId = new Map(
+    (components.data ?? []).map((row) => [String(row.app_id), row]),
+  );
+  const orderedComponents = componentAppIds.map((appId) =>
+    componentByAppId.get(appId),
+  );
+  if (
+    orderedComponents.some(
+      (row) => !row || row.is_active !== true || row.is_trial_package === true,
+    )
+  ) {
+    throw new TrialPriceError(
+      "包含課程必須是兩堂啟用中的主課程（不能選體驗套餐或已停售課程），請重新選 A、B",
+      400,
+    );
+  }
+  const componentDbIds = orderedComponents.map((row) => String(row!.id));
+  const fields = {
+    name,
+    duration_minutes: input.durationMinutes,
+    price_minor: input.priceMinor,
+    trial_price_enabled: input.trialPriceEnabled,
+    trial_price_minor: input.trialPriceMinor,
+    is_active: input.isActive,
+    is_trial_package: true,
+    updated_at: new Date().toISOString(),
+  };
+  const linkRows = (packageDbId: string) =>
+    componentDbIds.map((componentDbId, index) => ({
+      organization_id: organizationDbId,
+      package_service_id: packageDbId,
+      component_service_id: componentDbId,
+      sort_order: index,
+    }));
+
+  if (!input.serviceId) {
+    // 新增：先建套餐服務再寫包含課程；任一步失敗補償刪除，不留半套。
+    const appId = `svc-${Date.now().toString(36)}-${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+    const created = await admin
+      .from("services")
+      .insert({
+        id: crypto.randomUUID(),
+        organization_id: organizationDbId,
+        app_id: appId,
+        service_type: "OTHER",
+        currency: "TWD",
+        category: null,
+        ...fields,
+      })
+      .select(PACKAGE_SERVICE_COLUMNS)
+      .single();
+    if (created.error || !created.data) {
+      console.error("[trial-price] package_create_failed");
+      throw new TrialPriceError("體驗套餐儲存失敗，請稍後再試", 503);
+    }
+    const packageRow = created.data as PackageServiceRow;
+    const linked = await admin
+      .from("trial_package_components")
+      .insert(linkRows(packageRow.id))
+      .select("component_service_id");
+    if (linked.error || (linked.data ?? []).length !== 2) {
+      console.error("[trial-price] package_link_failed");
+      await admin.from("services").delete().eq("id", packageRow.id);
+      throw new TrialPriceError(
+        "體驗套餐儲存失敗（包含課程未寫入，已取消建立），請稍後再試",
+        503,
+      );
+    }
+    const [summary] = await loadPackageSummaries(admin, organizationDbId, [
+      packageRow,
+    ]);
+    return { package: summary! };
+  }
+
+  // 編輯：只准改既有體驗套餐（不能把主要課程改成套餐）。
+  const existing = await admin
+    .from("services")
+    .select(PACKAGE_SERVICE_COLUMNS)
+    .eq("organization_id", organizationDbId)
+    .eq("app_id", input.serviceId)
+    .eq("is_trial_package", true)
+    .maybeSingle();
+  if (existing.error) {
+    console.error("[trial-price] package_read_failed");
+    throw new TrialPriceError("體驗套餐儲存失敗，請稍後再試", 503);
+  }
+  if (!existing.data) {
+    throw new TrialPriceError("找不到這個體驗套餐，請重新整理後再試", 404);
+  }
+  const before = existing.data as PackageServiceRow;
+  if (componentDbIds.includes(before.id)) {
+    throw new TrialPriceError("包含課程不能選套餐本身，請重新選 A、B", 400);
+  }
+  const beforeLinks = await admin
+    .from("trial_package_components")
+    .select("component_service_id,sort_order")
+    .eq("organization_id", organizationDbId)
+    .eq("package_service_id", before.id)
+    .order("sort_order");
+  if (beforeLinks.error) {
+    console.error("[trial-price] package_read_failed");
+    throw new TrialPriceError("體驗套餐儲存失敗，請稍後再試", 503);
+  }
+  const restore = async (): Promise<boolean> => {
+    const restoredService = await admin
+      .from("services")
+      .update({
+        name: before.name,
+        duration_minutes: before.duration_minutes,
+        price_minor: before.price_minor,
+        trial_price_enabled: before.trial_price_enabled === true,
+        trial_price_minor: before.trial_price_minor,
+        is_active: before.is_active,
+        is_trial_package: true,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", before.id)
+      .select("id");
+    const cleared = await admin
+      .from("trial_package_components")
+      .delete()
+      .eq("organization_id", organizationDbId)
+      .eq("package_service_id", before.id);
+    let restoredLinksOk = !cleared.error;
+    if (restoredLinksOk && (beforeLinks.data ?? []).length > 0) {
+      const restoredLinks = await admin
+        .from("trial_package_components")
+        .insert(
+          (beforeLinks.data ?? []).map((row) => ({
+            organization_id: organizationDbId,
+            package_service_id: before.id,
+            component_service_id: String(row.component_service_id),
+            sort_order: num(row.sort_order),
+          })),
+        )
+        .select("component_service_id");
+      restoredLinksOk =
+        !restoredLinks.error &&
+        (restoredLinks.data ?? []).length === (beforeLinks.data ?? []).length;
+    }
+    return !restoredService.error && restoredLinksOk;
+  };
+
+  const updated = await admin
+    .from("services")
+    .update(fields)
+    .eq("id", before.id)
+    .eq("organization_id", organizationDbId)
+    .select(PACKAGE_SERVICE_COLUMNS)
+    .single();
+  let savedRow: PackageServiceRow | null =
+    !updated.error && updated.data ? (updated.data as PackageServiceRow) : null;
+  if (savedRow) {
+    const cleared = await admin
+      .from("trial_package_components")
+      .delete()
+      .eq("organization_id", organizationDbId)
+      .eq("package_service_id", before.id);
+    if (cleared.error) {
+      savedRow = null;
+    } else {
+      const linked = await admin
+        .from("trial_package_components")
+        .insert(linkRows(before.id))
+        .select("component_service_id");
+      if (linked.error || (linked.data ?? []).length !== 2) savedRow = null;
+    }
+  }
+  if (!savedRow) {
+    console.error("[trial-price] package_update_failed");
+    const restored = await restore();
+    throw new TrialPriceError(
+      restored
+        ? "體驗套餐儲存失敗，已回復原設定，請稍後再試"
+        : "體驗套餐儲存失敗，回復原設定也未完成，請通知主管檢查這個套餐",
+      503,
+    );
+  }
+  const [summary] = await loadPackageSummaries(admin, organizationDbId, [
+    savedRow,
+  ]);
+  return { package: summary! };
 }
