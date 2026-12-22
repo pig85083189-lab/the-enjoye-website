@@ -28,6 +28,7 @@ type OrderItem = {
   line_total_minor: number;
   is_designated_bag: boolean;
   variant_snapshot?: unknown;
+  fulfillment_type?: string | null;
 };
 type Order = {
   id: string;
@@ -42,9 +43,9 @@ type Order = {
   coupon_name: string | null;
   coupon_code: string | null;
   coupon_scope_snapshot?: unknown;
-  delivery_method: "convenience" | "home";
-  recipient_name: string;
-  recipient_phone: string;
+  delivery_method: "convenience" | "home" | "none";
+  recipient_name: string | null;
+  recipient_phone: string | null;
   postal_code: string | null;
   address: string | null;
   store_name: string | null;
@@ -509,7 +510,7 @@ export function ShopOrdersPageClient() {
     <div className="mx-auto w-full max-w-3xl px-4 py-6">
       <h1 className="text-[18px] font-semibold text-text">商城訂單</h1>
       <p className="mt-1 text-[13px] text-secondary-text">
-        會員購物車訂單・人工出貨・貨到付款／銀行轉帳（未串信用卡與物流）
+        會員購物車訂單・實體人工出貨・虛擬免配送（只能銀行轉帳）・貨到付款／銀行轉帳（未串信用卡與物流）
       </p>
 
       <div className="mt-4 grid grid-cols-2 gap-2 min-[480px]:grid-cols-4" role="tablist" aria-label="商城管理分頁">
@@ -587,7 +588,7 @@ export function ShopOrdersPageClient() {
                           {order.order_number}
                         </span>
                         <span className="mt-0.5 block text-[12px] text-secondary-text">
-                          {order.customer_name ?? order.recipient_name}・
+                          {order.customer_name ?? order.recipient_name ?? "會員"}・
                           {fmtTime(order.created_at)}・
                           {SHOP_DELIVERY_METHOD_LABEL[order.delivery_method]}・
                           {SHOP_PAYMENT_METHOD_LABEL[order.payment_method]}
@@ -615,7 +616,8 @@ export function ShopOrdersPageClient() {
                               <span className="min-w-0">
                                 <span className="block truncate">
                                   {item.name_snapshot}
-                                  {item.is_designated_bag ? "（福袋）" : ""} × {item.quantity}
+                                  {item.is_designated_bag ? "（福袋）" : ""}
+                                  {item.fulfillment_type === "virtual" ? "（虛擬商品・免配送）" : ""} × {item.quantity}
                                 </span>
                                 {formatVariantSnapshot(item.variant_snapshot) ? (
                                   <span className="block truncate text-[12px] text-secondary-text">
@@ -666,6 +668,11 @@ export function ShopOrdersPageClient() {
                           </div>
                         </dl>
                         <p className="mt-3 text-[13px] leading-relaxed text-text">
+                          {order.delivery_method === "none" ? (
+                            <>免配送（虛擬商品）：不用出貨，確認收款後直接完成訂單
+                              {order.recipient_name ? <><br />會員：{order.recipient_name}{order.recipient_phone ? `・${order.recipient_phone}` : ""}</> : null}
+                            </>
+                          ) : (<>
                           收件：{order.recipient_name}・{order.recipient_phone}
                           <br />
                           {order.delivery_method === "home" ? (
@@ -681,6 +688,7 @@ export function ShopOrdersPageClient() {
                               ) : null}
                             </>
                           )}
+                          </>)}
                           {order.note ? (
                             <>
                               <br />
@@ -701,7 +709,7 @@ export function ShopOrdersPageClient() {
                           ) : null}
                         </p>
 
-                        {order.status === "confirmed" ? (
+                        {order.status === "confirmed" && order.delivery_method !== "none" ? (
                           <label className="mt-3 block text-[12px] text-secondary-text">
                             物流單號（人工出貨，可留空）
                             <input
@@ -746,7 +754,7 @@ export function ShopOrdersPageClient() {
                               {busy("confirm") ? "處理中…" : "確認訂單"}
                             </button>
                           ) : null}
-                          {order.status === "confirmed" ? (
+                          {order.status === "confirmed" && order.delivery_method !== "none" ? (
                             <button
                               type="button"
                               className={primaryBtn}
@@ -756,7 +764,7 @@ export function ShopOrdersPageClient() {
                               {busy("ship") ? "處理中…" : "出貨（人工）"}
                             </button>
                           ) : null}
-                          {order.status === "shipped" ? (
+                          {order.status === "shipped" || (order.status === "confirmed" && order.delivery_method === "none") ? (
                             <button
                               type="button"
                               className={primaryBtn}
@@ -807,7 +815,9 @@ export function ShopOrdersPageClient() {
                         order.payment_status !== "paid" &&
                         order.status === "confirmed" ? (
                           <p className="mt-2 text-[12px] text-secondary-text">
-                            轉帳訂單要先確認收款才能出貨。
+                            {order.delivery_method === "none"
+                              ? "虛擬商品免配送：先確認收款，收款後按「完成訂單」即可，不用出貨。"
+                              : "轉帳訂單要先確認收款才能出貨。"}
                           </p>
                         ) : null}
                         {msg?.text ? (
