@@ -90,10 +90,12 @@ describe("manager LINE approval postback", () => {
       appointmentId: id, customerName: "王小明", staffName: "宜欣",
       serviceName: "臉部課程", startsAt: "2026-12-15T02:00:00Z",
       endsAt: "2026-12-15T03:00:00Z",
-    }) as { altText: string; template: { title: string; text: string;
+    }) as { altText: string; template: { type: string; text: string;
       actions: { label: string; data: string }[] } };
-    expect(msg.template.title.length).toBeLessThanOrEqual(40);
-    expect(msg.template.text.length).toBeLessThanOrEqual(160);
+    // Confirm template: same proven shape as reminder yes/no buttons.
+    expect(msg.template.type).toBe("confirm");
+    expect(msg.template.text.length).toBeLessThanOrEqual(240);
+    expect(msg.altText.length).toBeLessThanOrEqual(400);
     expect(msg.template.text).toContain("王小明");
     expect(msg.template.text).toContain("宜欣");
     expect(msg.template.text).toContain("臉部課程");
