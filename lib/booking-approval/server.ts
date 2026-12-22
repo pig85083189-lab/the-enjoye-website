@@ -724,7 +724,8 @@ export async function enqueueBookingLineNotification(input: {
 }): Promise<{ id: string | null; created: boolean; status: string | null;
   attempts: number; lastError: string | null; updatedAt: string | null }> {
   const client = db();
-  if (!client) return { id: null, created: false, status: null };
+  if (!client) return { id: null, created: false, status: null,
+    attempts: 0, lastError: null, updatedAt: null };
   return enqueueTracked(client, input);
 }
 
