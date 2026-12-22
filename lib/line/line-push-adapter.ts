@@ -1,7 +1,9 @@
 /**
  * Server-only LINE Push adapter for Owner self-test.
  * Independent of Broadcast. Defaults closed. Timeout must not retry.
- * Keep only status and LINE request id. Never consume the response body.
+ * On HTTP failure keep status, LINE request id and a sanitized error
+ * detail (LINE message/details only, ids and tokens stripped) so the
+ * outbox records the real rejection reason instead of a bare HTTP code.
  */
 
 import { LINE_API_ORIGIN, LINE_PUSH_PATH, LINE_REPLY_PATH } from "@/lib/line/line-command";
@@ -13,6 +15,37 @@ import {
 } from "@/lib/line/line-retry-key";
 import type { LineBroadcastHttpResult } from "@/lib/line/line-send-adapter";
 import type { LineHttpErrorClass } from "@/lib/line/line-types";
+
+function sanitizeLineErrorText(text: string): string {
+  return text
+    .replace(/U[0-9a-f]{32}/gi, "U***")
+    .replace(/Bearer\s+\S+/gi, "Bearer ***")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+}
+
+/** Extract LINE's error message/details from a failed response, sanitized. */
+export async function readLineErrorDetail(response: Response): Promise<string | null> {
+  try {
+    const body = await response.clone().json() as {
+      message?: unknown;
+      details?: Array<{ message?: unknown; property?: unknown }>;
+    };
+    const parts: string[] = [];
+    if (typeof body.message === "string" && body.message.trim()) parts.push(body.message);
+    for (const detail of Array.isArray(body.details) ? body.details : []) {
+      const property = typeof detail.property === "string" ? detail.property : "";
+      const message = typeof detail.message === "string" ? detail.message : "";
+      const joined = [property, message].filter(Boolean).join(": ");
+      if (joined) parts.push(joined);
+    }
+    const detail = sanitizeLineErrorText(parts.join("；"));
+    return detail || null;
+  } catch {
+    return null;
+  }
+}
 
 function closedResult(): LineBroadcastHttpResult {
   return { timedOut: false, httpOk: false, lineRequestId: null, httpStatus: null };
@@ -119,6 +152,7 @@ export async function executeLineTestPushHttp(input: {
       httpOk: response.ok,
       lineRequestId: response.headers.get("x-line-request-id"),
       httpStatus: response.status,
+      errorDetail: response.ok ? null : await readLineErrorDetail(response),
     };
   } catch (error) {
     const timedOut =
@@ -175,6 +209,7 @@ export async function executeLinePushMessagesHttp(input: {
       httpOk: response.ok,
       lineRequestId: response.headers.get("x-line-request-id"),
       httpStatus: response.status,
+      errorDetail: response.ok ? null : await readLineErrorDetail(response),
     };
   } catch (error) {
     const timedOut =
@@ -221,6 +256,7 @@ export async function executeLineReplyHttp(input: {
       httpOk: response.ok,
       lineRequestId: response.headers.get("x-line-request-id"),
       httpStatus: response.status,
+      errorDetail: response.ok ? null : await readLineErrorDetail(response),
     };
   } catch (error) {
     const timedOut =

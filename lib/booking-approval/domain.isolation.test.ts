@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   BOOKING_APPROVAL_LIST_OR_FILTER, bookingApprovalPostbackData, bookingLineRequestId,
   buildCustomerRejectedMessage, buildManagerApprovalTemplateMessage,
+  buildManagerApprovalTextFallbackMessage, shouldAutoRetryManagerNew,
   buildManagerNewMessage, buildStaffApprovedMessage, canRetryNotification,
   extractLinePostbackEvents, isApprovalOverdue,
   isBookingApprovalLinePushOpen, isPendingApproval, parseBookingApprovalPostback,
@@ -123,5 +124,44 @@ describe("manager LINE approval postback", () => {
     expect(buildManagerNewMessage(base)).toContain("確定通過");
     expect(buildCustomerRejectedMessage({ ...base, reason: "時段衝突" }))
       .toContain("時段衝突");
+  });
+});
+
+describe("manager LINE fallback and auto-retry policy", () => {
+  const now = new Date("2026-12-22T05:10:00Z");
+  it("legacy HTTP-400 row (no detail, no fallback yet) auto-retries once after deploy", () => {
+    expect(shouldAutoRetryManagerNew({
+      status: "FAILED", attempts: 4,
+      lastError: "LINE 推播失敗（HTTP 400），可重試",
+      updatedAt: "2026-12-22T05:08:00Z",
+    }, now)).toBe(true);
+  });
+  it("new failure with fallback marker does not spin every minute", () => {
+    expect(shouldAutoRetryManagerNew({
+      status: "FAILED", attempts: 5,
+      lastError: "LINE 按鈕訊息失敗（HTTP 400：x），文字備援也失敗（HTTP 400：y），可重試",
+      updatedAt: "2026-12-22T05:09:30Z",
+    }, now)).toBe(false);
+  });
+  it("unbound manager retries only after 10 minutes, bound row unaffected", () => {
+    expect(shouldAutoRetryManagerNew({
+      status: "UNBOUND", attempts: 4, updatedAt: "2026-12-22T05:08:00Z",
+    }, now)).toBe(false);
+    expect(shouldAutoRetryManagerNew({
+      status: "UNBOUND", attempts: 4, updatedAt: "2026-12-22T04:55:00Z",
+    }, now)).toBe(true);
+    expect(shouldAutoRetryManagerNew({ status: "QUEUED" }, now)).toBe(true);
+    expect(shouldAutoRetryManagerNew({ status: "ACCEPTED" }, now)).toBe(false);
+  });
+  it("text fallback points manager at backstage approval, no button wording", () => {
+    const text = buildManagerApprovalTextFallbackMessage({
+      customerName: "杜宜欣", staffName: "宜欣", serviceName: "暖陽舒心",
+      startsAt: "2026-12-22T06:00:00Z", endsAt: "2026-12-22T07:40:00Z",
+      appUrl: "https://example.test",
+    });
+    expect(text).toContain("新預約待審核");
+    expect(text).toContain("杜宜欣");
+    expect(text).toContain("https://example.test/staff/booking-approvals");
+    expect(text).not.toContain("請按下方");
   });
 });

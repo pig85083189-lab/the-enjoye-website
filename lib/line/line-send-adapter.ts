@@ -61,6 +61,8 @@ export type LineBroadcastHttpResult = {
   lineRequestId: string | null;
   httpStatus: number | null;
   localErrorClass?: LineHttpErrorClass | null;
+  /** Sanitized LINE error message/details on HTTP failure; never secrets. */
+  errorDetail?: string | null;
 };
 
 function closedResult(): LineBroadcastHttpResult {
