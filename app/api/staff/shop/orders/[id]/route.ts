@@ -62,7 +62,7 @@ export async function POST(
   const found = await db
     .from("shop_orders")
     .select(
-      "id,order_number,status,payment_method,payment_status,transaction_id,customer_id,total_minor",
+      "id,order_number,status,payment_method,payment_status,transaction_id,customer_id,total_minor,delivery_method",
     )
     .eq("organization_id", org)
     .eq("id", id)
@@ -77,6 +77,7 @@ export async function POST(
       paymentMethod: order.payment_method,
       paymentStatus: order.payment_status,
       transactionId: order.transaction_id,
+      deliveryMethod: order.delivery_method,
     },
     action,
   );
@@ -141,7 +142,9 @@ export async function POST(
   if (updated.error) return shopDbError(updated.error, "訂單狀態更新未完成");
   if (!updated.data) return shopReject("訂單狀態已被其他人更新，請重新整理", 409);
 
-  const notice = NOTIFY[next];
+  const notice = next === "confirmed" && order.delivery_method === "none"
+    ? { title: "訂單已確認", body: (n: string) => `訂單 ${n} 店家已確認。虛擬商品免配送，確認收款後即可使用。` }
+    : NOTIFY[next];
   if (notice) {
     await db.from("shop_member_notifications").insert({
       organization_id: org,
