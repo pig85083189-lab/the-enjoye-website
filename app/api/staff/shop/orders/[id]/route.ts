@@ -67,7 +67,12 @@ export async function POST(
     .eq("organization_id", org)
     .eq("id", id)
     .maybeSingle();
-  if (found.error) return shopDbError(found.error, "訂單暫時無法讀取");
+  if (found.error) {
+    return shopDbError(found.error, "訂單暫時無法讀取", {
+      operation: "shop_orders.read",
+      orderId: id,
+    });
+  }
   if (!found.data) return shopReject("找不到這筆訂單", 404);
   const order = found.data;
 
@@ -96,6 +101,7 @@ export async function POST(
       return shopDbError(
         result.error,
         "收款結算未完成，本次沒有建交易、沒有扣庫存，請核對後再試",
+        { operation: "shop_settle_order", orderId: id },
       );
     }
     return shopResponse({ ok: true, settle: result.data });
@@ -110,7 +116,10 @@ export async function POST(
       p_reason: reason || null,
     });
     if (result.error) {
-      return shopDbError(result.error, "取消未完成，請核對訂單狀態後再試");
+      return shopDbError(result.error, "取消未完成，請核對訂單狀態後再試", {
+        operation: "shop_cancel_order",
+        orderId: id,
+      });
     }
     return shopResponse({ ok: true, cancel: result.data });
   }
@@ -139,7 +148,12 @@ export async function POST(
     .eq("status", order.status)
     .select("id,status,tracking_no")
     .maybeSingle();
-  if (updated.error) return shopDbError(updated.error, "訂單狀態更新未完成");
+  if (updated.error) {
+    return shopDbError(updated.error, "訂單狀態更新未完成", {
+      operation: "shop_orders.update_status",
+      orderId: id,
+    });
+  }
   if (!updated.data) return shopReject("訂單狀態已被其他人更新，請重新整理", 409);
 
   const notice = next === "confirmed" && order.delivery_method === "none"
