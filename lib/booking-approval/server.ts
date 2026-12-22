@@ -354,7 +354,9 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
     });
     if (fallback.httpOk) {
       return finish("ACCEPTED",
-        "按鈕訊息被 LINE 拒絕，已改用文字備援通知主管（到後台審核）", {
+        "按鈕訊息被 LINE 拒絕"
+        + `${result.errorDetail ? `（HTTP 400：${result.errorDetail}）` : "（HTTP 400）"}`
+        + "，已改用文字備援通知主管（到後台審核）", {
           line_request_id: fallback.lineRequestId, http_status: fallback.httpStatus,
         });
     }

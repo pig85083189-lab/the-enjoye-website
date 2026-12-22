@@ -283,39 +283,44 @@ function clip(text: string, max: number): string {
 }
 
 /**
- * LINE buttons template (title <=40 chars, text <=160 with title,
- * action label <=20, postback data <=300). altText is the full text
- * fallback stored in the outbox message_text.
+ * LINE confirm template — same shape as the appointment-reminder
+ * yes/no message that LINE accepts in production (confirm template,
+ * two postback actions, displayText). The previous buttons template
+ * was rejected with HTTP 400 on 2026-12-22 while plain text to the
+ * same recipient succeeded, so manager approval now uses the proven
+ * confirm format. Confirm text <=240 chars, action label <=20,
+ * postback data <=300, altText <=400.
  */
 export function buildManagerApprovalTemplateMessage(input: {
   appointmentId: string;
   customerName: string; staffName: string; serviceName: string;
   startsAt: string; endsAt: string; overdue?: boolean;
 }): Record<string, unknown> {
+  const heading = input.overdue ? "【預約待審核逾時提醒】" : "【新預約待審核】";
   const text = clip([
+    heading,
     `客人：${input.customerName || "（未填）"}`,
     `員工：${input.staffName || "（未填）"}`,
     `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
     `課程：${input.serviceName || "（未填）"}`,
-  ].join("\n"), 160);
+    "確定通過這筆預約嗎？",
+  ].join("\n"), 240);
   return {
     type: "template",
-    altText: clip(
-      `${input.overdue ? "【預約待審核逾時提醒】" : "【新預約待審核】"}\n${text}`, 400),
+    altText: clip(`${text}\n請回覆「確定通過」或「拒絕」。`, 400),
     template: {
-      type: "buttons",
-      title: input.overdue ? "預約待審核逾時提醒" : "新預約待審核",
+      type: "confirm",
       text,
       actions: [
         {
           type: "postback", label: "確定通過",
           data: bookingApprovalPostbackData("APPROVED", input.appointmentId),
-          displayText: "確定通過這筆預約",
+          displayText: "確定通過",
         },
         {
           type: "postback", label: "拒絕",
           data: bookingApprovalPostbackData("REJECTED", input.appointmentId),
-          displayText: "拒絕這筆預約",
+          displayText: "拒絕",
         },
       ],
     },
