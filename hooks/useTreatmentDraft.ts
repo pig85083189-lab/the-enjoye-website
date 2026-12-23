@@ -20,7 +20,6 @@ import type { IdentitySupabaseClient } from "@/lib/persistence/authenticated-ide
 import { TREATMENT_REMOTE_READ_PILOT_ENV } from "@/lib/treatments/treatment-remote-read-flag";
 import { getRemotePilotTreatmentByAppointment } from "@/lib/treatments/treatment-remote-read-pilot";
 import { TreatmentDuplicateError } from "@/lib/treatments/treatment-write-errors";
-import { treatmentClinicalFieldsMatch, completedTreatmentClinicalFieldsMatch, preflightCompletedTreatmentMigration } from "@/lib/treatments/completed-treatment-migration-preflight";
 
 function treatmentReadPilotEnv(): NodeJS.Dict<string> {
   return {
@@ -33,7 +32,6 @@ import {
   createEmptyDraft,
   draftHasContent,
   loadDraft,
-  listStoredCompletedTreatments,
   saveCompletedTreatment,
   saveDraft,
 } from "@/lib/treatment-draft";
@@ -87,7 +85,6 @@ function photoMetaOnly(draft: TreatmentDraft): TreatmentDraft {
       type: photo.type,
       createdAt: photo.createdAt,
       hadPreview: Boolean(photo.hadPreview),
-      privateObject: photo.privateObject === true,
     })),
   };
 }
@@ -101,12 +98,7 @@ export function useTreatmentDraft(args: UseTreatmentDraftArgs): UseTreatmentDraf
   const [hydrated, setHydrated] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [autosaveRetryRevision, setAutosaveRetryRevision] = useState(0);
   const skipNextSave = useRef(true);
-  const remoteRecordReady = useRef(false);
-  const autosaveInFlight = useRef(false);
-  const locallyCompleted = useRef(false);
-  const editRevision = useRef(0);
   const draftRef = useRef(draft);
   useEffect(() => {
     draftRef.current = draft;
@@ -114,8 +106,6 @@ export function useTreatmentDraft(args: UseTreatmentDraftArgs): UseTreatmentDraf
 
   useEffect(() => {
     let cancelled = false;
-    // Completion is scoped to one appointment, not the lifetime of the hook.
-    locallyCompleted.current = false;
     const timer = window.setTimeout(() => {
       void (async () => {
         if (cancelled) return;
@@ -139,7 +129,6 @@ export function useTreatmentDraft(args: UseTreatmentDraftArgs): UseTreatmentDraf
           return;
         }
 
-        remoteRecordReady.current = false;
         try {
           const client = createBrowserClientOrNull() as IdentitySupabaseClient | null;
           if (!client) {
@@ -151,76 +140,6 @@ export function useTreatmentDraft(args: UseTreatmentDraftArgs): UseTreatmentDraf
             client,
             treatmentReadPilotEnv(),
           );
-          // Only block creating an empty remote record if a meaningful
-          // browser-only draft exists. An already persisted remote treatment
-          // must remain accessible even when an old local draft is present.
-          const legacyDraft = loadDraft(args.organizationId, args.appointmentId);
-          if (!existing && legacyDraft && draftHasContent(legacyDraft)) {
-            // Preserve the browser copy as a recovery source. Transfer the actual
-            // clinical content, never create an empty remote record over it.
-            if (!remoteWrite) {
-              throw new Error("偵測到尚未同步的本機療程草稿，已保留原始資料並暫停切換。");
-            }
-            if (!shouldCreateTreatmentForAppointment(args.appointmentStatus)) {
-              throw new Error("目前預約狀態不允許建立療程，已保留本機草稿並停止同步。");
-            }
-            if (legacyDraft.status !== "draft" || !legacyDraft.id.startsWith("trt-")) {
-              throw new Error("本機療程草稿狀態或編號無效，已保留資料並停止同步。");
-            }
-            if (
-              legacyDraft.organizationId !== args.organizationId ||
-              legacyDraft.appointmentId !== args.appointmentId ||
-              legacyDraft.customerId !== args.customerId ||
-              legacyDraft.staffId !== args.staffId ||
-              legacyDraft.serviceId !== args.serviceId ||
-              legacyDraft.locationId !== args.locationId
-            ) {
-              throw new Error("本機療程身分與正式預約不一致，已保留草稿並停止同步。");
-            }
-            try {
-              await submitTreatmentRemoteCreate({
-                organizationId: args.organizationId,
-                locationId: args.locationId ?? "",
-                customerId: args.customerId,
-                serviceId: args.serviceId,
-                staffId: args.staffId,
-                appointmentId: args.appointmentId,
-                id: legacyDraft.id,
-                draft: photoMetaOnly(legacyDraft),
-              });
-            } catch (error: unknown) {
-              if (!(error instanceof TreatmentDuplicateError)) throw error;
-            }
-            existing = await getRemotePilotTreatmentByAppointment(
-              args.organizationId,
-              args.appointmentId,
-              client,
-              treatmentReadPilotEnv(),
-            );
-            if (!existing ||
-                existing.id !== legacyDraft.id ||
-                !(existing.status === "draft" && treatmentClinicalFieldsMatch(legacyDraft, existing))) {
-              throw new Error("本機療程草稿同步後驗證不一致，已保留原始草稿並停止完成。");
-            }
-          }
-          // Never create a blank remote draft over a completed browser-only
-          // treatment. Its clinical contents require an explicit, verified
-          // migration, even when the old draft key has already been cleared.
-          const legacyCompleted = listStoredCompletedTreatments(args.organizationId).filter(
-            (record) => record.appointmentId === args.appointmentId,
-          );
-          if (legacyCompleted.length > 0) {
-            const decisions = preflightCompletedTreatmentMigration(
-              args.organizationId,
-              legacyCompleted,
-              existing ? [existing] : [],
-            );
-            if (decisions.some((decision) => decision.status !== "already-remote")) {
-              throw new Error(
-                "本機已完成療程與正式資料庫尚未確認完全一致，已保留原始紀錄並暫停切換。請先驗證並補同步。",
-              );
-            }
-          }
           if (
             !existing &&
             remoteWrite &&
@@ -228,7 +147,6 @@ export function useTreatmentDraft(args: UseTreatmentDraftArgs): UseTreatmentDraf
           ) {
             try {
               existing = await submitTreatmentRemoteCreate({
-                organizationId: args.organizationId,
                 locationId: args.locationId ?? "",
                 customerId: args.customerId,
                 serviceId: args.serviceId,
@@ -246,7 +164,6 @@ export function useTreatmentDraft(args: UseTreatmentDraftArgs): UseTreatmentDraf
             }
           }
           if (cancelled) return;
-          remoteRecordReady.current = Boolean(existing);
           const next =
             existing ??
             createEmptyDraft({
@@ -301,36 +218,22 @@ export function useTreatmentDraft(args: UseTreatmentDraftArgs): UseTreatmentDraf
     }
     if (!remoteRead) {
       const timer = window.setTimeout(() => {
-        // Completion clears the draft. A delayed autosave must not recreate it.
-        if (locallyCompleted.current || draft.status === "completed") return;
-        try {
-          saveDraft(draft);
-          setSavedAt(new Date());
-          setSaveError(null);
-        } catch (error: unknown) {
-          setSaveError(error instanceof Error ? error.message : "療程草稿儲存失敗");
-        }
+        saveDraft(draft);
+        setSavedAt(new Date());
       }, 280);
       return () => window.clearTimeout(timer);
     }
 
-    if (draft.status !== "draft") return;
+    // 完成後編輯也自動儲存（adapter 保留完成狀態），不鎖死。
     if (!draft.id.startsWith("trt-")) return;
     const expectedUpdatedAt = draft.updatedAt;
     if (!expectedUpdatedAt) return;
 
     const timer = window.setTimeout(() => {
       void (async () => {
-        if (autosaveInFlight.current) {
-          // The pending request will schedule a retry when it settles.
-          return;
-        }
-        autosaveInFlight.current = true;
-        const submittedRevision = editRevision.current;
         setSaving(true);
         try {
           const saved = await submitTreatmentRemoteAutosave({
-                organizationId: args.organizationId,
             treatmentId: draft.id,
             expectedUpdatedAt,
             locationId: draft.locationId ?? args.locationId ?? "",
@@ -340,105 +243,37 @@ export function useTreatmentDraft(args: UseTreatmentDraftArgs): UseTreatmentDraf
             appointmentId: draft.appointmentId,
             draft: photoMetaOnly(draft),
           });
-          if (editRevision.current === submittedRevision) {
-            skipNextSave.current = true;
-            setDraft(saved);
-          } else {
-            // Preserve edits made while the request was in flight. Rebase the
-            // concurrency token so the next autosave persists those edits.
-            setDraft((current) => ({ ...current, updatedAt: saved.updatedAt }));
-          }
+          skipNextSave.current = true;
+          setDraft(saved);
           setSavedAt(new Date(saved.updatedAt));
           setSaveError(null);
         } catch (error: unknown) {
           setSaveError(error instanceof Error ? error.message : "Remote autosave failed");
         } finally {
-          autosaveInFlight.current = false;
           setSaving(false);
-          // A newer draft may have been skipped while this request ran.
-          // Re-evaluate autosave with the latest draft and concurrency token.
-          if (editRevision.current !== submittedRevision) {
-            setAutosaveRetryRevision((revision) => revision + 1);
-          }
         }
       })();
     }, 280);
     return () => window.clearTimeout(timer);
-  }, [args.locationId, draft, hydrated, remoteRead, remoteWrite, autosaveRetryRevision]);
+  }, [args.locationId, draft, hydrated, remoteRead, remoteWrite]);
 
   const updateDraft = useCallback((updater: (prev: TreatmentDraft) => TreatmentDraft) => {
-    editRevision.current += 1;
     setDraft((prev) => updater(prev));
   }, []);
 
   const setStep = useCallback((step: TreatmentStepId) => {
-    editRevision.current += 1;
     setDraft((prev) => ({ ...prev, currentStep: step }));
   }, []);
 
   const completeTreatment = useCallback(
     async (next: TreatmentDraft): Promise<TreatmentDraft> => {
-      // A remote-read-only session must never claim a locally completed
-      // treatment: the member portal only reads authoritative remote rows.
-      if (remoteRead && !remoteWrite) {
-        throw new Error("療程尚未啟用正式資料庫寫入，無法完成同步。請聯絡管理員確認設定。");
-      }
       if (!remoteWrite) {
-        // The customer history screen reads the completed-record collection,
-        // not the active treatment draft. Verify the exact appointment and
-        // customer there before reporting success or changing appointment status.
-        if (next.appointmentId !== args.appointmentId ||
-            next.customerId !== args.customerId ||
-            next.organizationId !== args.organizationId) {
-          throw new Error("療程身分與目前預約不一致，已停止完成並保留草稿。");
-        }
         saveCompletedTreatment(next);
-        const persisted = listStoredCompletedTreatments(args.organizationId).find(
-          (item) => item.id === next.id &&
-            item.appointmentId === args.appointmentId &&
-            item.customerId === args.customerId &&
-            item.status === "completed" &&
-            item.organizationId === args.organizationId &&
-            item.locationId === next.locationId &&
-            item.staffId === next.staffId &&
-            item.serviceId === next.serviceId &&
-            completedTreatmentClinicalFieldsMatch({ ...next, status: "completed" }, item),
-        );
-        if (!persisted) {
-          throw new Error("客戶療程列表尚未讀取到已完成紀錄，已停止更新預約狀態。");
-        }
-        locallyCompleted.current = true;
         skipNextSave.current = true;
-        setDraft(persisted);
-        return persisted;
-      }
-      if (!remoteRecordReady.current) {
-        throw new Error("正式資料庫尚未建立療程草稿，無法完成療程。請重新進入療程後再試。");
-      }
-      if (saveError) {
-        throw new Error(`療程尚有未解決的儲存錯誤：${saveError}`);
-      }
-      if (autosaveInFlight.current || saving) {
-        throw new Error("療程正在自動儲存，請等待儲存完成後再按完成療程。");
-      }
-      // A completion must use the latest edited draft, not an older render
-      // captured while the user was still filling in clinical fields.
-      if (editRevision.current > 0 &&
-          JSON.stringify(photoMetaOnly(next)) !== JSON.stringify(photoMetaOnly({
-            ...draftRef.current,
-            status: "completed",
-            currentStep: "complete",
-            photos: next.photos,
-          }))) {
-        throw new Error("療程內容剛更新，請確認最新內容後再次按完成療程。");
-      }
-      // Already completed in the authoritative row. Return it unchanged so the
-      // caller can retry member publication without inserting another treatment.
-      if (next.status === "completed" && draftRef.current.status === "completed") {
-        return draftRef.current;
+        setDraft(next);
+        return next;
       }
       const completed = await submitTreatmentRemoteComplete({
-                organizationId: args.organizationId,
         treatmentId: next.id,
         expectedUpdatedAt: next.updatedAt,
         locationId: next.locationId ?? args.locationId ?? "",
@@ -448,27 +283,13 @@ export function useTreatmentDraft(args: UseTreatmentDraftArgs): UseTreatmentDraf
         appointmentId: next.appointmentId,
         draft: photoMetaOnly(next),
       });
-      // Re-read the authoritative row before reporting completion. A successful
-      // mutation response alone is not proof that the member-facing store can read it.
-      const verifyClient = createBrowserClientOrNull() as IdentitySupabaseClient | null;
-      if (!verifyClient) throw new Error("無法驗證正式療程資料，請保留原始紀錄。");
-      const verified = await getRemotePilotTreatmentByAppointment(
-        args.organizationId, args.appointmentId, verifyClient, treatmentReadPilotEnv(),
-      );
-      if (!verified || verified.id !== completed.id ||
-          verified.organizationId !== args.organizationId ||
-          verified.appointmentId !== args.appointmentId ||
-          verified.customerId !== args.customerId ||
-          !completedTreatmentClinicalFieldsMatch(photoMetaOnly(next), verified)) {
-        throw new Error("療程已送出但正式資料庫回讀驗證失敗，請勿重複建立療程。");
-      }
       skipNextSave.current = true;
-      setDraft(verified);
-      setSavedAt(new Date(verified.updatedAt));
+      setDraft(completed);
+      setSavedAt(new Date(completed.updatedAt));
       setSaveError(null);
-      return verified;
+      return completed;
     },
-    [args.appointmentId, args.customerId, args.organizationId, args.locationId, remoteWrite, remoteRead, saveError, saving],
+    [args.locationId, remoteWrite],
   );
 
   const hasContent = useMemo(

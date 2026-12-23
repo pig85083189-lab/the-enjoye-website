@@ -42,29 +42,14 @@ export function TreatmentsTab({
     customerId,
     treatmentRemoteReadPilot,
   );
-  // Keep browser-only history visible during the gradual remote rollout.
-  // Remote rows take precedence for the same appointment; do not erase the
-  // original local records or imply that they have been synchronized.
-  const localTreatments = localTreatmentRepository.listByCustomer({
-    organizationId: organization.id,
-    customerId,
-  });
-  const remoteTreatments = treatmentRemoteReadPilot && remote.status !== "error"
+  const treatments = treatmentRemoteReadPilot
     ? treatmentsFromRemoteListState(remote)
-    : [];
-  const seenAppointments = new Set(
-    remoteTreatments.map((item) => item.appointmentId).filter(Boolean),
-  );
-  const seenIds = new Set(remoteTreatments.map((item) => item.id));
-  const treatments = [
-    ...remoteTreatments,
-    ...localTreatments.filter((item) =>
-      !seenIds.has(item.id) &&
-      (!item.appointmentId || !seenAppointments.has(item.appointmentId)),
-    ),
-  ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    : localTreatmentRepository.listByCustomer({
+        organizationId: organization.id,
+        customerId,
+      });
 
-  if (treatmentRemoteReadPilot && remote.status === "loading" && treatments.length === 0) {
+  if (treatmentRemoteReadPilot && remote.status === "loading") {
     return (
       <div
         className="h-32 animate-pulse rounded-2xl bg-primary-light/40"
@@ -74,7 +59,7 @@ export function TreatmentsTab({
     );
   }
 
-  if (treatmentRemoteReadPilot && remote.status === "error" && treatments.length === 0) {
+  if (treatmentRemoteReadPilot && remote.status === "error") {
     return (
       <Card padding="lg" className="text-center" data-treatment-record-source="remote-pilot">
         <p className="text-[15px] font-medium text-text">無法載入療程紀錄</p>
@@ -107,11 +92,6 @@ export function TreatmentsTab({
       className="space-y-3"
       data-treatment-record-source={treatmentRemoteReadPilot ? "remote-pilot" : "local"}
     >
-      {treatmentRemoteReadPilot && remote.status === "error" ? (
-        <p className="text-sm text-secondary-text" role="status">
-          遠端療程暫時無法載入，以下保留顯示此瀏覽器的既有紀錄，尚未確認同步。
-        </p>
-      ) : null}
       {treatments.map((t) => (
         <TreatmentHistoryCard
           key={t.id}
@@ -144,10 +124,14 @@ function TreatmentHistoryCard({
     staffId: t.staffId,
     rosterName: getMembership(organizationId, t.staffId)?.displayName,
   });
-  const statusLabel = t.status === "completed" ? "已完成" : "進行中";
+  const statusLabel = t.status === "completed" ? "已完成" : "待填紀錄";
 
+  const href =
+    t.status !== "completed" && t.appointmentId
+      ? `/staff/treatments/new?customer=${t.customerId}&appointment=${t.appointmentId}`
+      : `/staff/treatments/${t.id}`;
   return (
-    <Link href={`/staff/treatments/${t.id}`} className="block">
+    <Link href={href} className="block">
       <Card padding="lg" className="transition-colors hover:border-primary/30">
         <div className="flex items-start justify-between gap-3">
           <p className="text-sm text-secondary-text">{formatDate(t.updatedAt)}</p>
@@ -184,7 +168,9 @@ function TreatmentHistoryCard({
             Follow up：{t.followUp.note || t.followUp.tags.join("、")}
           </p>
         ) : null}
-        <p className="mt-3 text-sm font-medium text-primary">查看完整紀錄</p>
+        <p className="mt-3 text-sm font-medium text-primary">
+          {t.status === "completed" ? "查看完整紀錄（可編輯）" : "填寫療程紀錄"}
+        </p>
       </Card>
     </Link>
   );

@@ -120,34 +120,67 @@ describe("collectAttentionNotes", () => {
 });
 
 describe("resolveTodayPrimaryAction", () => {
-  it("maps pending to start treatment", () => {
+  it("maps pending to start service without entering the record form", () => {
     const action = resolveTodayPrimaryAction(
       { ...baseAppointment, status: "pending" },
       "BOOKED",
     );
-    expect(action.kind).toBe("start_treatment");
+    expect(action.kind).toBe("start_service");
     if (action.kind !== "none") {
       expect(action.label).toBe("開始服務");
-      expect(action.href).toContain("/staff/treatments/new");
     }
+    expect("href" in action).toBe(false);
   });
 
   it("keeps start treatment visible when Today is appointment-read-only", () => {
-    expect(shouldShowTodayPrimaryAction("start_treatment", true)).toBe(true);
-    expect(shouldShowTodayPrimaryAction("continue_treatment", true)).toBe(true);
+    expect(shouldShowTodayPrimaryAction("start_service", true)).toBe(true);
+    expect(shouldShowTodayPrimaryAction("fill_record", true)).toBe(true);
+    expect(shouldShowTodayPrimaryAction("edit_record", true)).toBe(true);
     expect(shouldShowTodayPrimaryAction("view_record", true)).toBe(true);
     expect(shouldShowTodayPrimaryAction("checkout", true)).toBe(true);
     expect(shouldShowTodayPrimaryAction("none", true)).toBe(false);
   });
 
-  it("maps in_progress to continue treatment", () => {
+  it("maps in_progress without checkout nav to fill record", () => {
     const action = resolveTodayPrimaryAction(
       { ...baseAppointment, status: "in_progress" },
       "IN_SERVICE",
     );
-    expect(action.kind).toBe("continue_treatment");
+    expect(action.kind).toBe("fill_record");
     if (action.kind !== "none") {
-      expect(action.label).toBe("繼續療程");
+      expect(action.label).toBe("填寫療程紀錄");
     }
+  });
+
+  it("maps paid + draft record to fill record, paid + completed to edit record", () => {
+    const paid = new Map([[baseAppointment.id, "tx-1"]]);
+    const draft = { status: "draft" } as never;
+    const completed = { status: "completed" } as never;
+    const fill = resolveTodayPrimaryAction(baseAppointment, "IN_SERVICE", {
+      commerceRemoteRead: true,
+      treatmentRemoteRead: true,
+      remoteTreatment: draft,
+      paidAppointmentIds: paid,
+    });
+    expect(fill.kind).toBe("fill_record");
+    const edit = resolveTodayPrimaryAction(baseAppointment, "COMPLETED", {
+      commerceRemoteRead: true,
+      treatmentRemoteRead: true,
+      remoteTreatment: completed,
+      paidAppointmentIds: paid,
+    });
+    expect(edit.kind).toBe("edit_record");
+    if (edit.kind !== "none") expect(edit.label).toBe("編輯紀錄");
+  });
+
+  it("maps in-service draft record to checkout first", () => {
+    const action = resolveTodayPrimaryAction(baseAppointment, "IN_SERVICE", {
+      commerceRemoteRead: true,
+      treatmentRemoteRead: true,
+      remoteTreatment: { id: "trt-1", status: "draft" } as never,
+      paidAppointmentIds: new Map(),
+    });
+    expect(action.kind).toBe("checkout");
+    if (action.kind !== "none") expect(action.label).toBe("前往結帳");
   });
 });

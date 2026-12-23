@@ -7,21 +7,17 @@ import {
   TreatmentProgress,
 } from "@/components/treatments/AutoSaveIndicator";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { BookedTreatmentServices } from "@/features/treatments/BookedTreatmentServices";
 import { useLeaveGuard } from "@/features/treatments/LeaveGuard";
 import { TreatmentNavigation } from "@/features/treatments/TreatmentNavigation";
-import { ConsultationFields } from "@/features/treatments/steps/ConsultationFields";
-import { DEFAULT_CONSULTATION_FIELDS, type ConsultationField } from "@/lib/consultation-settings";
+import { AssessmentStep } from "@/features/treatments/steps/AssessmentStep";
 import { BodyMapStep } from "@/features/treatments/steps/BodyMapStep";
 import { CompleteStep } from "@/features/treatments/steps/CompleteStep";
 import { CustomerSummaryStep } from "@/features/treatments/steps/CustomerSummaryStep";
 import { FollowUpStep } from "@/features/treatments/steps/FollowUpStep";
+import { OperationsStep } from "@/features/treatments/steps/OperationsStep";
 import { PhotosStep } from "@/features/treatments/steps/PhotosStep";
+import { ProfessionalNoteStep } from "@/features/treatments/steps/ProfessionalNoteStep";
 import { useTreatmentDraft } from "@/hooks/useTreatmentDraft";
-import { autoPublishCompletedMemberTreatment, syncBrowserCompletedMemberTreatment } from "@/app/staff/(app)/treatments/[id]/member-publication-actions";
-import { storeMemberTreatmentPhotos } from "@/app/staff/(app)/treatments/[id]/member-photo-actions";
-import { treatmentPhotoBase64, treatmentPhotoFile } from "@/lib/treatments/treatment-photo-files";
-import { memberSyncCompletionState } from "@/lib/treatments/member-sync-completion";
 import { getTreatmentTemplateForService } from "@/data/treatment-templates";
 import { resolveTreatmentTemplateLabel } from "@/lib/treatments/treatment-display";
 import type { CanonicalAppointmentStatus } from "@/lib/appointments/domain";
@@ -34,7 +30,6 @@ import { stepIndex } from "@/lib/treatment-draft";
 import type { Appointment, Customer } from "@/types";
 import {
   TREATMENT_STEPS,
-  CLIENT_FEELINGS,
   isOptionalStep,
   type TreatmentStepId,
 } from "@/types/treatment";
@@ -66,21 +61,6 @@ export function TreatmentWorkspace({
   const [completeError, setCompleteError] = useState("");
   const [quickBanner, setQuickBanner] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  const [consultationFields, setConsultationFields] = useState<ConsultationField[]>(DEFAULT_CONSULTATION_FIELDS);
-  const [consultationLoading, setConsultationLoading] = useState(true);
-  const [consultationError, setConsultationError] = useState("");
-  useEffect(() => {
-    let cancelled = false;
-    setConsultationLoading(true);
-    setConsultationError("");
-    fetch(`/api/staff/consultation-settings?organizationId=${encodeURIComponent(appointment.organizationId)}`, { cache: "no-store" })
-      .then(async (response) => { const data = await response.json(); if (!response.ok) throw new Error(data.error ?? "讀取諮詢設定失敗"); return data; })
-      .then((data) => { if (!cancelled) setConsultationFields(data.fields); })
-      .catch((error) => { if (!cancelled) { setConsultationFields(DEFAULT_CONSULTATION_FIELDS); setConsultationError(`目前無法同步店家自訂設定，已暫時顯示預設欄位。${error instanceof Error ? `（${error.message}）` : ""}填寫內容會依目前療程儲存模式保存。`); } })
-      .finally(() => { if (!cancelled) setConsultationLoading(false); });
-    return () => { cancelled = true; };
-  }, [appointment.organizationId]);
 
   const template = useMemo(
     () =>
@@ -116,9 +96,6 @@ export function TreatmentWorkspace({
     remoteWritePilot: treatmentRemoteWritePilot,
     appointmentStatus: canonicalStatus,
   });
-
-  const consultationValues = draft.assessment.consultationAnswers ?? {};
-  const changeConsultation = (id: string, value: string | string[]) => updateDraft((prev) => ({ ...prev, assessment: { ...prev.assessment, consultationAnswers: { ...prev.assessment.consultationAnswers, [id]: value } } }));
 
   useEffect(() => {
     if (treatmentRemoteReadPilot) return;
@@ -237,7 +214,6 @@ export function TreatmentWorkspace({
         clientFocus: previousHints.assessment?.clientFocus ?? "",
         sensitivityLevel: previousHints.assessment?.sensitivityLevel ?? 0,
         comparisonToLast: "same_as_last",
-        consultationAnswers: prev.assessment.consultationAnswers ?? {},
       },
       operations,
       products,
@@ -258,6 +234,10 @@ export function TreatmentWorkspace({
   }
 
   async function handleComplete() {
+    if (draft.clientFeeling === "不舒服" && !draft.discomfortNote.trim()) {
+      setCompleteError("請記錄客人不舒服的部位或情況後再完成服務。");
+      return;
+    }
     setCompleteError("");
 
     const mergedPhotos = [...draft.photos];
@@ -281,51 +261,7 @@ export function TreatmentWorkspace({
     };
 
     try {
-      if (treatmentRemoteWritePilot) {
-        const pending = mergedPhotos.filter((photo) => photo.hadPreview && photo.privateObject !== true);
-        if (pending.length) {
-          const uploads = [];
-          for (const photo of pending) {
-            const file = treatmentPhotoFile(photo.id);
-            if (!file) throw new Error("療程照片不在這次瀏覽器工作階段，尚未完成同步。請重新加入照片後再按完成，勿另建療程。");
-            uploads.push({
-              photoId: photo.id,
-              type: photo.type,
-              contentType: file.type,
-              bytesBase64: await treatmentPhotoBase64(file),
-            });
-          }
-          await storeMemberTreatmentPhotos(appointment.organizationId, next.id, uploads);
-          for (const photo of pending) photo.privateObject = true;
-        }
-      }
-      const persisted = await completeTreatment(next);
-      if (treatmentRemoteWritePilot && (persisted.status !== "completed" || persisted.appointmentId !== appointment.id || persisted.customerId !== customer.id || persisted.organizationId !== appointment.organizationId)) {
-        throw new Error("正式療程同步驗證失敗，尚未標記完成。請保留目前畫面並聯絡管理員。");
-      }
-      if (treatmentRemoteWritePilot) {
-        // The member-facing publication is required, not a manager approval step.
-        // A failed publication leaves the remote completion intact and visible as an error.
-        await autoPublishCompletedMemberTreatment(appointment.organizationId, persisted.id);
-      } else {
-        const uploads = [];
-        for (const photo of mergedPhotos.filter((item) => item.hadPreview && item.privateObject !== true)) {
-          const file = treatmentPhotoFile(photo.id);
-          if (!file) throw new Error("療程照片不在這次瀏覽器工作階段，尚未完成同步。請重新加入照片後再按完成，勿另建療程。");
-          uploads.push({
-            photoId: photo.id,
-            type: photo.type,
-            contentType: file.type,
-            bytesBase64: await treatmentPhotoBase64(file),
-          });
-        }
-        const synced = await syncBrowserCompletedMemberTreatment(appointment.organizationId, persisted, uploads);
-        const screen = memberSyncCompletionState(synced);
-        if (!screen.finished) {
-          setCompleteError(screen.error);
-          return;
-        }
-      }
+      await completeTreatment(next);
       if (!treatmentRemoteReadPilot) {
         setAppointmentStatus(appointment.id, "completed", appointment.organizationId);
       }
@@ -340,16 +276,28 @@ export function TreatmentWorkspace({
 
   let stepContent = null;
 
-  if (!hydrated || ((draft.currentStep === "assessment" || draft.currentStep === "professionalNote") && consultationLoading)) {
+  if (!hydrated) {
     stepContent = (
       <div className="flex min-h-[40vh] items-center justify-center text-secondary-text">
-        {"載入療程草稿及諮詢設定…"}
+        載入療程草稿…
       </div>
     );
   } else if (finished) {
     stepContent = (
+      <>
+      <div className="mb-4 flex justify-end">
+        <button
+          type="button"
+          className="min-h-11 rounded-2xl border border-border bg-surface px-4 text-sm font-medium text-text hover:bg-primary-light/40"
+          onClick={() => {
+            setFinished(false);
+            goTo("summary");
+          }}
+        >
+          編輯紀錄
+        </button>
+      </div>
       <CompleteStep
-        consultationFields={consultationFields}
         customer={customer}
         appointment={appointment}
         draft={draft}
@@ -361,6 +309,7 @@ export function TreatmentWorkspace({
         onBack={goBack}
         onComplete={handleComplete}
       />
+      </>
     );
   } else {
     switch (draft.currentStep) {
@@ -377,12 +326,14 @@ export function TreatmentWorkspace({
         break;
       case "assessment":
         stepContent = (
-          <div>
-            <div className="mb-5 rounded-2xl border border-[#C9DDD1] bg-[#F2F8F3] p-4"><p className="text-xs font-semibold text-[#426A52]">01 會員可見紀錄</p><h1 className="mt-1 text-2xl font-semibold text-text">今日評估</h1><p className="mt-2 text-sm text-secondary-text">這裡填寫的自訂評估內容，會在完成療程後提供會員查看。</p></div>
-            {consultationError ? <p role="alert" className="mb-4 rounded-xl border border-warning/30 bg-background p-3 text-sm text-secondary-text">{consultationError}</p> : null}
-            <ConsultationFields fields={consultationFields.filter((field) => field.section === "assessment")} values={consultationValues} onChange={changeConsultation} />
-            <div className="mt-5 flex justify-between gap-3"><button className="min-h-11 rounded-xl border border-border px-4" onClick={goBack}>上一步</button><button className="min-h-11 rounded-xl bg-primary px-4 text-white" onClick={goNext}>下一步：部位紀錄</button></div>
-          </div>
+          <AssessmentStep
+            template={template}
+            value={draft.assessment}
+            previousHints={previousHints}
+            onChange={(assessment) => updateDraft((prev) => ({ ...prev, assessment }))}
+            onBack={goBack}
+            onNext={goNext}
+          />
         );
         break;
       case "bodyMap":
@@ -405,18 +356,19 @@ export function TreatmentWorkspace({
         );
         break;
       case "operations":
-        // Historical drafts may still point here; show the next visible step without erasing legacy data.
         stepContent = (
-          <PhotosStep
+          <OperationsStep
             template={template}
-            treatmentId={draft.id}
-            photoMetas={draft.photos}
-            photos={photos}
-            onMetasChange={(next) => updateDraft((prev) => ({ ...prev, photos: next }))}
-            onPhotosChange={setPhotos}
+            operations={draft.operations}
+            products={draft.products}
+            onOperationsChange={(operations) =>
+              updateDraft((prev) => ({ ...prev, operations }))
+            }
+            onProductsChange={(products) =>
+              updateDraft((prev) => ({ ...prev, products }))
+            }
             onBack={goBack}
             onNext={goNext}
-            onSkip={() => skipStep("photos")}
           />
         );
         break;
@@ -437,25 +389,19 @@ export function TreatmentWorkspace({
         break;
       case "professionalNote":
         stepContent = (
-          <div>
-            <div className="mb-5 rounded-2xl border border-[#C9DDD1] bg-[#F2F8F3] p-4"><p className="text-xs font-semibold text-[#426A52]">01 會員可見紀錄</p><h1 className="mt-1 text-2xl font-semibold text-text">專業紀錄與保養推薦</h1><p className="mt-2 text-sm text-secondary-text">這裡的自訂欄位會同步會員。請填寫適合顧客閱讀的內容，不要輸入內部交班資訊。</p></div>
-            {consultationError ? <p role="alert" className="mb-4 rounded-xl border border-warning/30 bg-background p-3 text-sm text-secondary-text">{consultationError}</p> : null}
-            <ConsultationFields fields={consultationFields.filter((field) => field.section === "professionalNote")} values={consultationValues} onChange={changeConsultation} />
-            <div className="mt-5 space-y-4 rounded-2xl border border-[#C9DDD1] bg-white p-4">
-              <label className="block text-sm font-semibold text-text" htmlFor="member-professional-note">美容師服務紀錄（會員可見）</label>
-              <textarea id="member-professional-note" rows={4} className="w-full rounded-xl border border-border bg-background p-3 text-sm text-text" value={draft.professionalNote} onChange={event => updateDraft(prev => ({...prev, professionalNote:event.target.value, noteManuallyEdited:true}))} placeholder="記錄本次服務觀察與照護情況" />
-              <label className="block text-sm font-semibold text-text" htmlFor="member-client-feeling">客人療程後感受（會員可見）</label>
-              <select id="member-client-feeling" className="min-h-11 w-full rounded-xl border border-border bg-background px-3 text-sm text-text" value={draft.clientFeeling} onChange={event => updateDraft(prev => ({...prev, clientFeeling:event.target.value, discomfortNote:event.target.value==="不舒服"?prev.discomfortNote:""}))}>
-                <option value="">尚未選擇</option>
-                {CLIENT_FEELINGS.map(feeling=><option key={feeling} value={feeling}>{feeling}</option>)}
-              </select>
-              {draft.clientFeeling==="不舒服" ? <>
-                <label className="block text-sm font-semibold text-text" htmlFor="member-discomfort-note">不適情況（會員可見）</label>
-                <textarea id="member-discomfort-note" rows={3} className="w-full rounded-xl border border-border bg-background p-3 text-sm text-text" value={draft.discomfortNote} onChange={event => updateDraft(prev => ({...prev, discomfortNote:event.target.value}))} placeholder="請記錄不適部位與情況" />
-              </> : null}
-            </div>
-            <div className="mt-5 flex justify-between gap-3"><button className="min-h-11 rounded-xl border border-border px-4" onClick={goBack}>上一步</button><button className="min-h-11 rounded-xl bg-primary px-4 text-white" onClick={goNext}>下一步：下次追蹤</button></div>
-          </div>
+          <ProfessionalNoteStep
+            template={template}
+            isQuickMode={draft.mode === "QUICK"}
+            professionalNote={draft.professionalNote}
+            selectedQuickPhrases={draft.selectedQuickPhrases}
+            noteManuallyEdited={draft.noteManuallyEdited}
+            clientFeeling={draft.clientFeeling}
+            discomfortNote={draft.discomfortNote}
+            onUpdate={(patch) => updateDraft((prev) => ({ ...prev, ...patch }))}
+            onBack={goBack}
+            onNext={goNext}
+            onJumpToComplete={() => goTo("complete")}
+          />
         );
         break;
       case "followUp":
@@ -474,7 +420,6 @@ export function TreatmentWorkspace({
       case "complete":
         stepContent = (
           <CompleteStep
-            consultationFields={consultationFields}
             customer={customer}
             appointment={appointment}
             draft={draft}
@@ -528,19 +473,9 @@ export function TreatmentWorkspace({
         </div>
       </div>
 
-      <BookedTreatmentServices appointmentId={appointment.id} />
-
       {quickBanner && !finished ? (
         <div className="mb-4 rounded-2xl bg-primary-light/50 px-4 py-3 text-sm text-text">
           {quickBanner}
-        </div>
-      ) : null}
-
-      {!finished ? (
-        <div className="mb-5 rounded-2xl border border-[#E9D7D4] bg-white p-3 text-sm">
-          <p className="font-semibold text-[#552F3D]">療程紀錄分類</p>
-          <div className="mt-2 flex flex-wrap gap-2"><span className="rounded-full bg-[#EDF6EF] px-3 py-1.5 text-xs font-medium text-[#426A52]">會員可見：今日評估、部位紀錄、專業紀錄、保養建議</span><span className="rounded-full bg-[#F3EEEC] px-3 py-1.5 text-xs font-medium text-[#704351]">店內專用：照片、操作及內部資料</span></div>
-          <p className="mt-2 text-xs text-secondary-text">依原有步驟填寫並自動儲存；完成前可在確認頁檢查資料。</p>
         </div>
       ) : null}
 
