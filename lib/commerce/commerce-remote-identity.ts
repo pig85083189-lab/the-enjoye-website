@@ -102,7 +102,12 @@ export function resolveCommerceCheckoutEligibility(input: {
   if (!input.treatmentId || !input.treatmentStatus) {
     return { eligible: false, reason: "no_treatment" };
   }
-  if (!isRemoteCommerceTreatmentCompleted(input.treatmentStatus)) {
+  // 先結帳、再填療程紀錄：草稿（服務中）也可結帳，紀錄之後補填。
+  if (
+    !isRemoteCommerceTreatmentCompleted(input.treatmentStatus) &&
+    input.treatmentStatus !== "draft" &&
+    input.treatmentStatus !== "DRAFT"
+  ) {
     return { eligible: false, reason: "treatment_draft" };
   }
   if (!input.appointmentId || !input.customerId || !input.serviceId) {
@@ -124,27 +129,20 @@ export function buildCommerceTransactionHref(transactionId: string): string {
   return `/staff/transactions?id=${transactionId}`;
 }
 
-/**
- * COMPLETED Transaction only. Appointment stored status is not paid truth.
- * History rows carry the appointment database uuid in appointmentId and the
- * Booking app_id in appointmentAppId, while Today cards are keyed by app_id;
- * index both so a settled appointment never keeps showing 前往結帳.
- */
+/** COMPLETED Transaction only. Appointment stored status is not paid truth. */
 export function completedTransactionIdsByAppointment(
   transactions: ReadonlyArray<{
     id: string;
     status: string;
     appointmentId?: string | null;
-    appointmentAppId?: string | null;
   }>,
 ): ReadonlyMap<string, string> {
   const map = new Map<string, string>();
   for (const tx of transactions) {
     if (tx.status !== "COMPLETED") continue;
-    for (const key of [tx.appointmentAppId, tx.appointmentId]) {
-      const appointmentId = key?.trim();
-      if (appointmentId) map.set(appointmentId, tx.id);
-    }
+    const appointmentId = tx.appointmentId?.trim();
+    if (!appointmentId) continue;
+    map.set(appointmentId, tx.id);
   }
   return map;
 }
@@ -235,7 +233,7 @@ export function buildCommerceCheckoutCandidate(input: {
     startAt: input.appointment.startAt,
     durationMinutes: input.appointment.durationMinutes,
     appointmentStatus: input.appointment.status,
-    treatmentStatus: input.treatment.status ?? "completed",
+    treatmentStatus: input.treatment.status ?? "draft",
     href: buildCommerceCheckoutHref({
       appointmentId: input.appointment.id,
       treatmentId: input.treatment.id,

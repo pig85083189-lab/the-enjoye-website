@@ -1,13 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
-import { DEFAULT_CONSULTATION_FIELDS, type ConsultationField } from "@/lib/consultation-settings";
-import { ArrowLeft, CalendarDays, ClipboardList, HeartPulse, Image as ImageIcon, MapPinned, Sparkles, UserRound, CheckCircle2 } from "lucide-react";
+import { useMemo } from "react";
+import { ArrowLeft } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { getServiceById } from "@/data/mock-services";
-import { BREAST_TEMPLATE, GENERIC_TEMPLATE, getTreatmentTemplateForService } from "@/data/treatment-templates";
 import { useTreatmentCustomerIdentity } from "@/features/treatments/use-treatment-customer-identity";
 import { useTreatmentRemoteDetail } from "@/features/treatments/use-treatment-remote-read";
 import { localTreatmentRepository } from "@/lib/repositories/local-treatment-repository";
@@ -39,17 +37,6 @@ export function TreatmentDetailReadonly({
 }: TreatmentDetailReadonlyProps) {
   const isClient = useIsClient();
   const { organization, membership } = useOrganization();
-  const [configuredFields, setConfiguredFields] = useState<ConsultationField[]>(DEFAULT_CONSULTATION_FIELDS);
-  const [fieldsError, setFieldsError] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    setFieldsError(false);
-    fetch(`/api/staff/consultation-settings?organizationId=${encodeURIComponent(organization.id)}`, { cache: "no-store" })
-      .then(async response => { if (!response.ok) throw new Error("無法讀取店家評估設定"); return response.json(); })
-      .then(data => { if (!cancelled && Array.isArray(data.fields)) setConfiguredFields(data.fields); })
-      .catch(() => { if (!cancelled) setFieldsError(true); });
-    return () => { cancelled = true; };
-  }, [organization.id]);
   const localTreatment = useCrmJson(
     () =>
       treatmentRemoteReadPilot
@@ -122,134 +109,119 @@ export function TreatmentDetailReadonly({
     );
   }
 
-  const operationLabels = new Map(
-    [GENERIC_TEMPLATE, BREAST_TEMPLATE, getTreatmentTemplateForService(treatment.serviceId, organization.id)]
-      .flatMap((template) => template.operationGroups.flatMap((group) => group.items))
-      .map((item) => [item.id, item.label]),
-  );
-  const displayOperations = treatment.operations.map((item) => operationLabels.get(item) ?? (item.startsWith("op-") ? "未識別的舊操作項目" : item)).join("、");
-  const markers = treatment.bodyMarkers ?? [];
-  const focusAreas = treatment.suggestedTrackingAreas?.length
-    ? treatment.suggestedTrackingAreas
-    : markers.map((marker) => marker.area);
-  const consultationAnswers = treatment.assessment.consultationAnswers ?? {};
-  const configuredAnswers = configuredFields.flatMap(def => {
-    const raw = consultationAnswers[def.id];
-    const value = Array.isArray(raw) ? raw.filter(Boolean).join("、") : raw;
-    return value !== null && value !== undefined && value !== "" && (!Array.isArray(value) || value.length > 0) ? [{id:def.id,label:def.label,section:def.section,value:String(value)}] : [];
-  });
-  const detailRow = (label: string, value: string) => value ? (
-    <div className="grid grid-cols-[92px_minmax(0,1fr)] gap-3 border-b border-[#F1E6E4] py-3 last:border-0 sm:grid-cols-[140px_minmax(0,1fr)]">
-      <dt className="text-sm font-medium text-[#94666F]">{label}</dt>
-      <dd className="min-w-0 whitespace-pre-wrap break-words text-sm leading-6 text-text">{value}</dd>
-    </div>
-  ) : null;
-  const cardTitle = (Icon: typeof ClipboardList, title: string) => (
-    <h2 className="flex items-center gap-2 text-base font-semibold text-[#552F3D]">
-      <Icon className="h-5 w-5 text-[#B77781]" aria-hidden="true" />{title}
-    </h2>
-  );
-
   return (
     <div
-      className="mx-auto max-w-4xl space-y-4 pb-6"
-      data-customer-identity-source={customerRemoteReadPilot ? "remote-pilot" : "local"}
+      className="mx-auto max-w-3xl space-y-5"
+      data-customer-identity-source={
+        customerRemoteReadPilot ? "remote-pilot" : "local"
+      }
       data-treatment-record-source={treatmentRemoteReadPilot ? "remote-pilot" : "local"}
     >
-      <Link href={customer ? `/staff/customers/${customer.id}` : "/staff/customers"}
-        className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-secondary-text">
-        <ArrowLeft className="h-4 w-4" />{customer ? `返回 ${customer.name}` : "返回客戶管理"}
+      <Link
+        href={customer ? `/staff/customers/${customer.id}` : "/staff/customers"}
+        className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-secondary-text"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        {customer ? `返回 ${customer.name}` : "返回客戶管理"}
       </Link>
 
-      <header className="text-center">
-        <h1 className="text-xl font-semibold text-[#552F3D] sm:text-2xl">查看完整療程紀錄</h1>
-        <p className="mt-1 text-sm text-secondary-text">回顧上次評估、實際操作與下次追蹤重點</p>
-      </header>
-
-      <Card padding="lg" className="border-[#F0DFDF]">
-        <div className="flex items-center gap-3">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#F8E9EB] text-[#B77781]"><UserRound className="h-6 w-6" /></span>
-          <div className="min-w-0 flex-1">
-            <p className="text-lg font-semibold text-[#552F3D]">{customer?.name ?? "顧客紀錄"}</p>
-            <p className="text-xs text-secondary-text">{serviceName}</p>
+      <Card padding="lg">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-sm text-secondary-text">療程紀錄</p>
+            <h1 className="mt-1 text-2xl font-semibold text-text">
+              {serviceName}
+            </h1>
+            <p className="mt-2 text-[15px] text-secondary-text">
+              {formatDateTime(treatment.updatedAt)}
+            </p>
           </div>
-          <Badge tone="success">已完成</Badge>
+          <div className="flex items-center gap-2">
+            <Badge tone={treatment.status === "completed" ? "success" : "warning"}>
+              {treatment.status === "completed" ? "已完成" : "待填紀錄"}
+            </Badge>
+            {treatment.appointmentId ? (
+              <Link
+                href={`/staff/treatments/new?customer=${treatment.customerId}&appointment=${treatment.appointmentId}`}
+                className="inline-flex min-h-11 items-center rounded-2xl bg-primary px-4 text-sm font-medium text-white"
+              >
+                {treatment.status === "completed" ? "編輯紀錄" : "填寫療程紀錄"}
+              </Link>
+            ) : null}
+          </div>
         </div>
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#F1E6E4] pt-4 text-sm text-secondary-text">
-          <CalendarDays className="h-4 w-4 text-[#B77781]" />
-          <span>{formatDateTime(treatment.updatedAt)}</span>
-          <span className="rounded-full bg-[#F8E9EB] px-2 py-1 text-xs text-[#94666F]">{treatment.mode === "QUICK" ? "快速紀錄" : "標準流程"}</span>
-        </div>
+
+        <dl className="mt-6 grid gap-4 sm:grid-cols-2">
+          <div>
+            <dt className="text-sm text-secondary-text">客戶</dt>
+            <dd className="mt-1 font-medium text-text">{customer?.name ?? treatment.customerId}</dd>
+          </div>
+          <div>
+            <dt className="text-sm text-secondary-text">美容師</dt>
+            <dd className="mt-1 font-medium text-text">
+              {staffName}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-sm text-secondary-text">模式</dt>
+            <dd className="mt-1 font-medium text-text">
+              {treatment.mode === "QUICK" ? "快速紀錄" : "標準流程"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-sm text-secondary-text">操作時間</dt>
+            <dd className="mt-1 font-medium text-text">{formatDateTime(treatment.updatedAt)}</dd>
+          </div>
+        </dl>
       </Card>
 
-      <nav aria-label="療程紀錄快速導覽" className="flex gap-2 overflow-x-auto rounded-2xl border border-[#F0DFDF] bg-white p-2">
-        <a href="#member-visible" className="shrink-0 rounded-xl bg-[#EDF6EF] px-3 py-2 text-sm font-medium text-[#426A52]">會員可見紀錄</a>
-        <a href="#internal-only" className="shrink-0 rounded-xl bg-[#F9F0F0] px-3 py-2 text-sm font-medium text-[#94666F]">店內專用紀錄</a>
-      </nav>
+      <Card padding="lg" className="space-y-3">
+        <h2 className="text-base font-semibold text-text">評估摘要</h2>
+        <p className="text-[15px] text-text">
+          關注：{treatment.assessment.concerns.join("、") || "—"}
+        </p>
+        {treatment.assessment.clientFocus ? (
+          <p className="text-[15px] text-secondary-text">{treatment.assessment.clientFocus}</p>
+        ) : null}
+      </Card>
 
-      {fieldsError ? <p role="status" className="rounded-xl border border-[#E9D7D4] p-3 text-sm text-secondary-text">店家自訂評估設定暫時無法載入，以下僅依預設欄位顯示；不代表既有紀錄遺失。</p> : null}
-      <section id="member-visible" className="scroll-mt-5 space-y-4">
-        <div className="rounded-2xl border border-[#C9DDD1] bg-[#F2F8F3] p-4">
-          <h2 className="flex items-center gap-2 font-semibold text-[#426A52]">01 會員可見紀錄</h2>
-          <p className="mt-1 text-sm text-secondary-text">已完成療程的指定欄位會提供給對應會員查看。</p>
-        </div>
-        <Card padding="lg" className="space-y-3 border-[#C9DDD1]">
-          {cardTitle(Sparkles,"今日評估")}
-          <dl>
-            {configuredAnswers.filter(a=>a.section==="assessment").map(a=><div key={a.id}>{detailRow(a.label,a.value)}</div>)}
-            {!configuredAnswers.some(a=>a.section==="assessment") && <p className="text-sm text-secondary-text">本次沒有填寫今日評估自訂欄位。</p>}
-          </dl>
-        </Card>
-        <Card padding="lg" className="space-y-3 border-[#C9DDD1]">
-          {cardTitle(MapPinned,"身體部位紀錄")}
-          {markers.length ? <div className="grid gap-3 sm:grid-cols-2">{markers.map(marker =>
-            <div key={marker.id} className="rounded-xl border border-[#E1EDE4] bg-[#F8FBF8] p-3">
-              <p className="font-semibold text-[#426A52]">{marker.area}</p>
-              {marker.conditions.length>0 && <p className="mt-1 text-sm text-text">{marker.conditions.join("、")}</p>}
-              {marker.note && <p className="mt-2 whitespace-pre-wrap text-sm text-secondary-text">{marker.note}</p>}
-            </div>
-          )}</div> : <p className="text-sm text-secondary-text">本次沒有身體部位標記。</p>}
-          <dl>{detailRow("部位補充說明",treatment.bodyMapNote)}</dl>
-        </Card>
-        <Card padding="lg" className="space-y-3 border-[#C9DDD1]">
-          {cardTitle(HeartPulse,"專業紀錄")}
-          <dl>{detailRow("美容師服務紀錄",treatment.professionalNote)}
-            {detailRow("顧客療程後感受",treatment.clientFeeling)}
-            {detailRow("不適情況",treatment.discomfortNote)}</dl>
-        </Card>
-        <Card padding="lg" className="space-y-3 border-[#C9DDD1]">
-          {cardTitle(CalendarDays,"下次追蹤")}
-          <dl>{detailRow("保養建議",treatment.followUp.note)}
-            {detailRow("建議下次保養日期",treatment.followUp.suggestedDate)}
-            {configuredAnswers.filter(a=>["next-course","recommendation-reason","next-care-date"].includes(a.id)).map(a=><div key={a.id}>{detailRow(a.label,a.value)}</div>)}</dl>
-        </Card>
-      </section>
+      <Card padding="lg" className="space-y-3">
+        <h2 className="text-base font-semibold text-text">操作與產品</h2>
+        <p className="text-[15px] text-text">操作：{treatment.operations.join("、") || "—"}</p>
+        <p className="text-[15px] text-text">產品：{treatment.products.join("、") || "—"}</p>
+        <p className="text-[15px] text-text">
+          重點部位：
+          {treatment.suggestedTrackingAreas.join("、") ||
+            treatment.bodyMarkers.map((m) => m.area).join("、") ||
+            "—"}
+        </p>
+      </Card>
 
-      <section id="internal-only" className="scroll-mt-5 space-y-4">
-        <div className="rounded-2xl border border-[#F0DFDF] bg-[#FBF5F5] p-4">
-          <h2 className="font-semibold text-[#704351]">02 店內專用紀錄</h2>
-          <p className="mt-1 text-sm text-secondary-text">僅供 Beauty OS 授權員工查看，不同步會員系統。</p>
-        </div>
-        <Card padding="lg" className="space-y-3 border-[#F0DFDF]">
-          {cardTitle(ClipboardList,"本次操作與產品")}
-          <dl>{detailRow("操作項目",displayOperations)}{detailRow("實際使用產品",treatment.products.join("、"))}</dl>
-        </Card>
-        <Card padding="lg" className="space-y-3 border-[#F0DFDF]">
-          {cardTitle(ImageIcon,"療程照片")}
-          <p className="text-xs text-secondary-text">照片僅顯示紀錄數量，不公開至會員。</p>
-          <div className="grid grid-cols-2 gap-3">{(["BEFORE","AFTER"] as const).map(type=>{
-            const count=treatment.photos.filter(photo=>photo.type===type).length;
-            return <div key={type} className="rounded-xl bg-[#FBF5F5] p-4 text-center"><ImageIcon className="mx-auto h-7 w-7 text-[#C49BA3]"/><p className="mt-2 text-sm font-medium">{type==="BEFORE"?"操作前":"操作後"}</p><p className="mt-1 text-xs text-secondary-text">{count} 張</p></div>;
-          })}</div>
-        </Card>
-        {(treatment.assessment.concerns.length>0||treatment.assessment.clientFocus||treatment.followUp.tags.length>0||focusAreas.length>0) && <Card padding="lg" className="space-y-3 border-[#F0DFDF]">
-          {cardTitle(ClipboardList,"其他店內紀錄")}
-          <dl>{detailRow("舊版客戶主訴",treatment.assessment.concerns.join("、"))}
-            {detailRow("舊版評估重點",treatment.assessment.clientFocus)}
-            {detailRow("追蹤標籤",treatment.followUp.tags.join("、"))}
-            {detailRow("建議追蹤部位",focusAreas.join("、"))}</dl>
-        </Card>}
-      </section>
+      <Card padding="lg" className="space-y-3">
+        <h2 className="text-base font-semibold text-text">專業摘要</h2>
+        <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-text">
+          {treatment.professionalNote || "—"}
+        </p>
+        <p className="text-[15px] text-secondary-text">
+          客戶感受：{treatment.clientFeeling || "—"}
+        </p>
+      </Card>
+
+      <Card padding="lg" className="space-y-3">
+        <h2 className="text-base font-semibold text-text">Follow Up</h2>
+        <p className="text-[15px] text-text">
+          {treatment.followUp.tags.join("、") || "—"}
+        </p>
+        {treatment.followUp.note ? (
+          <p className="text-[15px] text-secondary-text">{treatment.followUp.note}</p>
+        ) : null}
+        {treatment.followUp.suggestedDate ? (
+          <p className="text-sm text-secondary-text">
+            建議回訪：{treatment.followUp.suggestedDate}
+          </p>
+        ) : null}
+      </Card>
+
     </div>
   );
 }
