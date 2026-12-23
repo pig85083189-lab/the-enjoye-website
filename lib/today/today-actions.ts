@@ -38,8 +38,7 @@ export function shouldShowTodayPrimaryAction(
   kind: TodayPrimaryAction["kind"],
   readOnly: boolean,
 ): boolean {
-  if (kind === "none") return false;
-  if (!readOnly) return true;
+  void readOnly;
   return kind !== "none";
 }
 

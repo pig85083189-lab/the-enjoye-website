@@ -9,7 +9,6 @@ import {
   CircleCheck,
   Clock3,
   Pencil,
-  Play,
   Sparkles,
   UserRound,
   X,
@@ -41,6 +40,7 @@ import {
   lastServiceSummary,
 } from "@/lib/today/briefing";
 import { resolveTodayPrimaryAction } from "@/lib/today/today-actions";
+import { TodayPrimaryButton } from "@/components/appointments/TodayPrimaryButton";
 import { presentAppointmentStatusFromTreatment } from "@/lib/treatments/treatment-today";
 import { useTreatmentRemoteByAppointment } from "@/features/treatments/use-treatment-remote-read";
 import type { TreatmentDraft } from "@/types/treatment";
@@ -49,11 +49,7 @@ import {
   subscribeTreatmentDrafts,
 } from "@/lib/treatment-draft";
 import { cn, MEMBERSHIP_LABEL } from "@/lib/utils";
-import {
-  CALENDAR_ROSE_FILL,
-  CALENDAR_ROSE_HOVER,
-  WORKSPACE_RADIUS_CLASS,
-} from "./grid-shared";
+import { WORKSPACE_RADIUS_CLASS } from "./grid-shared";
 
 const membershipTone = {
   vip: "vip" as const,
@@ -119,7 +115,6 @@ export function AppointmentQuickView({
     allowCheckout,
     paidAppointmentIds,
   });
-  const showRemoteCheckout = primary.kind === "checkout";
   const attention = collectAttentionNotes(
     item.organizationId,
     customer,
@@ -381,34 +376,13 @@ export function AppointmentQuickView({
               行事曆遠端讀取試點為唯讀
             </p>
           ) : null}
-          {showRemoteCheckout ||
-          primary.kind === "start_treatment" ||
-          primary.kind === "continue_treatment" ||
-          primary.kind === "view_record" ? (
-            <Link
-              href={primary.href}
-              className={cn(
-                "inline-flex h-[50px] min-h-[50px] w-full items-center justify-center gap-1.5 rounded-full text-[15px] font-medium text-white transition-colors",
-                CALENDAR_ROSE_FILL,
-                CALENDAR_ROSE_HOVER,
-              )}
-              onClick={() => {
-                if (
-                  actions.canTransition &&
-                  primary.kind === "start_treatment" &&
-                  item.status === "ARRIVED"
-                ) {
-                  try {
-                    onTransition("IN_SERVICE");
-                  } catch {
-                    /* still navigate to treatment */
-                  }
-                }
-              }}
-            >
-              <Play className="h-3.5 w-3.5 fill-current" aria-hidden />
-              {primary.label}
-            </Link>
+          {primary.kind !== "none" ? (
+            <TodayPrimaryButton
+              appointment={legacy}
+              action={primary}
+              treatmentRemoteRead={treatmentRemoteReadPilot}
+              className="h-[50px] min-h-[50px] w-full rounded-full text-[15px]"
+            />
           ) : null}
           <div className="flex gap-2">
             {canEdit ? (
