@@ -22,6 +22,12 @@
  * 獎品分配／目標格／骰子點數都走 lib/tickets/fortune-board，
  * 字級用 cqw 跟棋盤寬度縮放，360px 與 320px 手機寬都不溢出。
  * prefers-reduced-motion 時直接顯示結果。
+ *
+ * 特殊格（v11）：specials.enabled 時棋盤顯示前進／搭飛機／獎勵x2／
+ * 後退／終點大獎格，試玩多一排「直接踩到」按鈕；journey 由
+ * lib/tickets/fortune-board 的 planner 規劃（連鎖上限、橫幅、最後
+ * 停抽中獎品格、位置跨抽保留）。店家代抽由伺服器回傳 resultJourney，
+ * 這裡照 segments 演出，不自己決定 multiplier。
  */
 
 /* eslint-disable @next/next/no-img-element -- v10 美術圖是 data URI 常數，不走 next/image 最佳化 */
@@ -29,14 +35,16 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   assignFortuneTiles,
-  fortuneDiceForSteps,
-  fortuneTargetForPrize,
+  DEFAULT_FORTUNE_SPECIALS,
   FORTUNE_BOARD_TILE_COUNT,
-  FORTUNE_REACHABLE_MAX,
-  FORTUNE_REACHABLE_MIN,
+  FORTUNE_SPECIAL_PRESENTATION,
+  normalizeFortuneSpecials,
+  planFortuneForceJourney,
+  planFortuneJourney,
+  type FortuneJourney,
   type FortunePrizeInput,
-  type FortuneTarget,
-  type FortuneTile,
+  type FortuneSpecialsConfig,
+  type FortuneSpecialType,
 } from "@/lib/tickets/fortune-board";
 import {
   FORTUNE_BOARD_BACKGROUND,
@@ -92,53 +100,6 @@ function tileRect(index: number): TileRect {
   return { left: far, top: corner + (index - 16) * edge, width: corner, height: edge };
 }
 
-/**
- * 試玩連續擲骰的目標格：獎品先依權重抽好（機率不變），棋子從上次
- * 停留的格子沿行進方向（底邊往左→左邊往上→頂邊往右→右邊往下）
- * 走兩顆骰子的 2–12 步，停在該獎品在這個範圍內的一格；範圍內沒有
- * 該獎品的格子時，改停機會／命運／好運角落格翻牌揭曉（與正式版
- * fortuneTargetForPrize 停機會／命運翻牌同一套道理，只是出發點不
- * 再固定是起點，所以好運格也可能在可達範圍）。骰子點數永遠等於
- * 實際走的步數。第一次試玩出發點是起點，結果與 fortuneTargetForPrize
- * 相同。
- */
-function trialTargetForPrize(
-  tiles: FortuneTile[],
-  prizeIndex: number,
-  fromIndex: number,
-): FortuneTarget {
-  const forwardSteps = (toIndex: number) =>
-    (toIndex - fromIndex + FORTUNE_BOARD_TILE_COUNT) % FORTUNE_BOARD_TILE_COUNT;
-  const reachable = (steps: number) =>
-    steps >= FORTUNE_REACHABLE_MIN && steps <= FORTUNE_REACHABLE_MAX;
-  const pick = <T,>(items: T[]): T => items[Math.floor(Math.random() * items.length)];
-
-  const direct = tiles
-    .filter((tile) => tile.prizeIndex === prizeIndex)
-    .map((tile) => ({ tileIndex: tile.index, steps: forwardSteps(tile.index) }))
-    .filter((candidate) => reachable(candidate.steps));
-  if (direct.length) {
-    const chosen = pick(direct);
-    return {
-      tileIndex: chosen.tileIndex,
-      steps: chosen.steps,
-      dice: fortuneDiceForSteps(chosen.steps) ?? [1, 1],
-      viaSpecial: false,
-    };
-  }
-  // 三個翻牌角落每 5 格一個，2–12 步範圍內一定至少有一個可達。
-  const specials = [5, 10, 15]
-    .map((tileIndex) => ({ tileIndex, steps: forwardSteps(tileIndex) }))
-    .filter((candidate) => reachable(candidate.steps));
-  const chosen = pick(specials.length ? specials : [{ tileIndex: 5, steps: forwardSteps(5) || 20 }]);
-  return {
-    tileIndex: chosen.tileIndex,
-    steps: chosen.steps,
-    dice: fortuneDiceForSteps(chosen.steps) ?? [1, 1],
-    viaSpecial: true,
-  };
-}
-
 function DiceImage({
   value,
   rolling,
@@ -169,22 +130,35 @@ export function FortuneBoardPreview({
   prizes,
   buttonText = "擲骰子",
   trial = true,
+  specials: specialsInput,
   resultPrizeIndex = null,
+  resultJourney = null,
   resultNonce = 0,
   onAnimationDone,
+  onPositionChange,
   idleStatus,
 }: {
   prizes: FortuneBoardPrize[];
   buttonText?: string;
   trial?: boolean;
+  /** 特殊格設定（appearance.gameStyle.fortuneSpecials）；沒傳＝預設關閉。 */
+  specials?: FortuneSpecialsConfig | null;
   resultPrizeIndex?: number | null;
+  /** 伺服器規劃好的 journey（含 multiplier）；有傳就照 segments 演出。 */
+  resultJourney?: FortuneJourney | null;
   resultNonce?: number;
   onAnimationDone?: () => void;
+  /** 精靈停留格改變時通知父層（代抽下一次 fromIndex、位置跨抽保留）。 */
+  onPositionChange?: (tileIndex: number) => void;
   idleStatus?: string;
 }) {
   const usingSample = prizes.length === 0;
   const pool = usingSample ? SAMPLE_PRIZES : prizes;
   const tiles = useMemo(() => assignFortuneTiles(pool), [pool]);
+  const specials = useMemo(
+    () => normalizeFortuneSpecials(specialsInput ?? DEFAULT_FORTUNE_SPECIALS),
+    [specialsInput],
+  );
   const defaultStatus = idleStatus ?? "森林精靈等你擲骰子 🌿";
 
   const [tokenIndex, setTokenIndex] = useState(0);
@@ -192,17 +166,24 @@ export function FortuneBoardPreview({
   const [phase, setPhase] = useState<"idle" | "rolling" | "hopping" | "landed">("idle");
   const [trail, setTrail] = useState<number[]>([]);
   const [landedIndex, setLandedIndex] = useState<number | null>(null);
-  const [win, setWin] = useState<{ title: string; prizeName: string; icon: FortuneBoardIconName } | null>(
-    null,
-  );
+  const [banner, setBanner] = useState<{ text: string; key: number } | null>(null);
+  const [flying, setFlying] = useState(false);
+  const [win, setWin] = useState<{
+    title: string;
+    prizeName: string;
+    icon: FortuneBoardIconName;
+    multiplier: 1 | 2;
+  } | null>(null);
   const [confettiSeed, setConfettiSeed] = useState(0);
   const [status, setStatus] = useState(defaultStatus);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
-  // 試玩連續擲骰的出發點：上次停留的格子。tokenIndex state 本來就
-  // 會停在落地格，這個 ref 讓下一次試玩同步讀到它，不回起點。
+  // 連續擲骰的出發點：上次停留的格子，不回起點（試玩與代抽都一樣）。
   const tokenIndexRef = useRef(0);
   useEffect(() => {
     tokenIndexRef.current = tokenIndex;
+    onPositionChange?.(tokenIndex);
+    // onPositionChange 只在位置改變時通知，不因父層重渲染重複呼叫。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tokenIndex]);
   const doneRef = useRef(onAnimationDone);
   doneRef.current = onAnimationDone;
@@ -230,34 +211,47 @@ export function FortuneBoardPreview({
     setTokenIndex(0);
     setTrail([]);
     setLandedIndex(null);
+    setBanner(null);
     setWin(null);
     setStatus(defaultStatus);
     // defaultStatus 只在重置當下讀取，不因它改變而重置。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [poolSignature]);
 
-  function runAnimation(
-    prizeIndex: number,
-    statusPrefix: string,
-    continueFromCurrent = false,
-  ) {
+  function weightedTrialPrizeIndex(): number {
+    const weights = pool.map((prize) =>
+      typeof prize.weight === "number" && prize.weight > 0 ? prize.weight : 0,
+    );
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    if (total > 0) {
+      let cursor = Math.random() * total;
+      const found = weights.findIndex((weight) => {
+        cursor -= weight;
+        return cursor < 0;
+      });
+      return found >= 0 ? found : pool.length - 1;
+    }
+    return Math.floor(Math.random() * pool.length);
+  }
+
+  function runJourney(journey: FortuneJourney, prizeName: string, statusPrefix: string) {
     clearTimers();
-    // 試玩從上次停留格繼續；店家代抽演出（伺服器結果）維持從起點出發。
-    const fromIndex = continueFromCurrent ? tokenIndexRef.current : 0;
-    const target = continueFromCurrent
-      ? trialTargetForPrize(tiles, prizeIndex, fromIndex)
-      : fortuneTargetForPrize(tiles, prizeIndex, Math.random());
-    const prizeName = pool[prizeIndex]?.name ?? "獎品";
-    const specialLabel = tiles[target.tileIndex]?.label ?? "";
-    const finishStatus = target.viaSpecial
-      ? `${statusPrefix}停在${specialLabel}格，翻牌抽中「${prizeName}」！`
-      : `${statusPrefix}停在「${tiles[target.tileIndex]?.label}」格，抽中「${prizeName}」！`;
+    const finalTile = tiles[journey.finalTileIndex];
+    const multiplierSuffix = journey.multiplier > 1 ? ` x${journey.multiplier}（兩份）` : "";
+    const finishStatus = journey.isGrand
+      ? `${statusPrefix}👑 終點大獎！停在金色大獎格，抽中「${prizeName}」${multiplierSuffix}！`
+      : journey.viaFlip
+        ? `${statusPrefix}停在${finalTile?.label ?? ""}格，翻牌抽中「${prizeName}」${multiplierSuffix}！`
+        : `${statusPrefix}停在「${finalTile?.label ?? ""}」格，抽中「${prizeName}」${multiplierSuffix}！`;
     const winCard = {
-      title: target.viaSpecial
-        ? `停在「${specialLabel}」格，翻牌抽中！`
-        : `停在「${tiles[target.tileIndex]?.label}」格！`,
+      title: journey.isGrand
+        ? "👑 終點大獎！"
+        : journey.viaFlip
+          ? `停在「${finalTile?.label ?? ""}」格，翻牌抽中！`
+          : `停在「${finalTile?.label ?? ""}」格！`,
       prizeName,
-      icon: TILE_ICONS[target.tileIndex % TILE_ICONS.length],
+      icon: TILE_ICONS[journey.finalTileIndex % TILE_ICONS.length],
+      multiplier: journey.multiplier,
     };
     const reduced =
       typeof window !== "undefined" &&
@@ -265,15 +259,18 @@ export function FortuneBoardPreview({
 
     setTrail([]);
     setLandedIndex(null);
+    setBanner(null);
+    setFlying(false);
     setWin(null);
-    tokenIndexRef.current = fromIndex;
-    setTokenIndex(fromIndex);
+    tokenIndexRef.current = journey.fromIndex;
+    setTokenIndex(journey.fromIndex);
 
     if (reduced) {
-      setDice(target.dice);
-      tokenIndexRef.current = target.tileIndex;
-      setTokenIndex(target.tileIndex);
-      setLandedIndex(target.tileIndex);
+      const diceSegment = journey.segments.find((segment) => segment.dice);
+      if (diceSegment?.dice) setDice(diceSegment.dice);
+      tokenIndexRef.current = journey.finalTileIndex;
+      setTokenIndex(journey.finalTileIndex);
+      setLandedIndex(journey.finalTileIndex);
       setPhase("landed");
       setWin(winCard);
       setStatus(finishStatus);
@@ -281,73 +278,144 @@ export function FortuneBoardPreview({
       return;
     }
 
-    setPhase("rolling");
-    setStatus(`${statusPrefix}骰子滾動中…`);
-    const tumble = setInterval(() => {
-      setDice([1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)]);
-    }, 85);
-    timers.current.push(tumble as unknown as ReturnType<typeof setTimeout>);
-
-    later(() => {
-      clearInterval(tumble);
-      setDice(target.dice);
-      setPhase("hopping");
-      setStatus(
-        `${statusPrefix}擲出 ${target.dice[0]} + ${target.dice[1]} = ${target.steps} 步，精靈出發！`,
-      );
-      for (let step = 1; step <= target.steps; step += 1) {
+    const totalHops = journey.segments.reduce((sum, segment) => sum + segment.steps, 0);
+    const hopMs = totalHops > 18 ? 180 : 300;
+    let at = 0;
+    let bannerKey = 0;
+    const scheduleHops = (fromIndex: number, steps: number, direction: 1 | -1, fly: boolean) => {
+      for (let step = 1; step <= steps; step += 1) {
+        const index =
+          ((fromIndex + direction * step) % FORTUNE_BOARD_TILE_COUNT + FORTUNE_BOARD_TILE_COUNT) %
+          FORTUNE_BOARD_TILE_COUNT;
+        const when = at + step * hopMs;
         later(() => {
-          // 沿行進方向逐格前進，繞過起點時回到 0 再繼續（20 格一圈）。
-          const index = (fromIndex + step) % FORTUNE_BOARD_TILE_COUNT;
           tokenIndexRef.current = index;
           setTokenIndex(index);
           setTrail((prev) => [...prev.slice(-7), index]);
-        }, step * 300);
+          setFlying(fly);
+        }, when);
       }
-      later(
-        () => {
-          tokenIndexRef.current = target.tileIndex;
-          setPhase("landed");
-          setLandedIndex(target.tileIndex);
-          setConfettiSeed((seed) => seed + 1);
-          setStatus(finishStatus);
-          later(() => setWin(winCard), 650);
-          later(() => doneRef.current?.(), target.viaSpecial ? 1100 : 700);
-        },
-        target.steps * 300 + 320,
-      );
-    }, 1000);
+      at += steps * hopMs + 120;
+      later(() => setFlying(false), at);
+    };
+    const scheduleBanner = (text: string) => {
+      bannerKey += 1;
+      const key = bannerKey;
+      later(() => {
+        setBanner({ text, key });
+        setStatus(`${statusPrefix}${text}`);
+      }, at);
+      at += 1150;
+      later(() => setBanner((prev) => (prev?.key === key ? null : prev)), at);
+    };
+
+    setPhase("rolling");
+    for (const segment of journey.segments) {
+      if (segment.kind === "dice" && segment.dice) {
+        const segmentDice = segment.dice;
+        later(() => setStatus(`${statusPrefix}骰子滾動中…`), at);
+        const tumbleStart = at;
+        later(() => {
+          const tumble = setInterval(() => {
+            setDice([1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)]);
+          }, 85);
+          timers.current.push(tumble as unknown as ReturnType<typeof setTimeout>);
+          later(() => clearInterval(tumble), 1000);
+        }, tumbleStart);
+        at += 1000;
+        later(() => {
+          setDice(segmentDice);
+          setPhase("hopping");
+          setStatus(
+            `${statusPrefix}擲出 ${segmentDice[0]} + ${segmentDice[1]} = ${segment.steps} 步，精靈出發！`,
+          );
+        }, at);
+        at += 250;
+        scheduleHops(segment.fromIndex, segment.steps, segment.direction, false);
+      } else if (segment.kind === "force") {
+        later(() => {
+          setPhase("hopping");
+          setStatus(`${statusPrefix}直接踩到特殊格！`);
+        }, at);
+        at += 200;
+        scheduleHops(segment.fromIndex, segment.steps, segment.direction, false);
+      } else if (segment.kind === "move") {
+        if (segment.banner) scheduleBanner(segment.banner);
+        later(() => setPhase("hopping"), at);
+        scheduleHops(
+          segment.fromIndex,
+          segment.steps,
+          segment.direction,
+          segment.specialType === "plane",
+        );
+      } else if (segment.kind === "banner") {
+        if (segment.banner) scheduleBanner(segment.banner);
+      } else if (segment.kind === "continue") {
+        later(() => {
+          setPhase("hopping");
+          setStatus(`${statusPrefix}好運繼續走，停在獎品格！`);
+        }, at);
+        scheduleHops(segment.fromIndex, segment.steps, segment.direction, false);
+      }
+    }
+
+    later(() => {
+      tokenIndexRef.current = journey.finalTileIndex;
+      setTokenIndex(journey.finalTileIndex);
+      setPhase("landed");
+      setLandedIndex(journey.finalTileIndex);
+      setConfettiSeed((seed) => seed + 1);
+      setStatus(finishStatus);
+      later(() => setWin(winCard), 650);
+      later(() => doneRef.current?.(), journey.viaFlip ? 1100 : 700);
+    }, at + 200);
   }
 
   // 父層傳入伺服器結果（nonce 遞增）時演出；第一次掛載不演。
   const lastNonce = useRef(0);
   useEffect(() => {
-    if (resultNonce > 0 && resultNonce !== lastNonce.current && resultPrizeIndex != null) {
-      lastNonce.current = resultNonce;
-      runAnimation(resultPrizeIndex, "");
+    if (resultNonce > 0 && resultNonce !== lastNonce.current) {
+      if (resultJourney) {
+        lastNonce.current = resultNonce;
+        const prizeIndex = resultJourney.prizeIndex ?? resultPrizeIndex;
+        runJourney(resultJourney, pool[prizeIndex ?? 0]?.name ?? "獎品", "");
+      } else if (resultPrizeIndex != null) {
+        // 伺服器沒回 journey（舊版／特殊格未開啟）：只演普通走格，
+        // 不自己觸發特殊格，避免演了 x2 卻只發一份。
+        lastNonce.current = resultNonce;
+        const journey = planFortuneJourney({
+          tiles,
+          prizeIndex: resultPrizeIndex,
+          fromIndex: tokenIndexRef.current,
+          specials: DEFAULT_FORTUNE_SPECIALS,
+          allowDouble: false,
+        });
+        runJourney(journey, pool[resultPrizeIndex]?.name ?? "獎品", "");
+      }
     }
-    // runAnimation 讀最新 tiles/pool；只以 nonce 觸發，避免重演。
+    // runJourney 讀最新 tiles/pool；只以 nonce 觸發，避免重演。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resultNonce, resultPrizeIndex]);
+  }, [resultNonce, resultPrizeIndex, resultJourney]);
 
   function trialRoll() {
     if (animating) return;
-    const weights = pool.map((prize) =>
-      typeof prize.weight === "number" && prize.weight > 0 ? prize.weight : 0,
-    );
-    const total = weights.reduce((sum, weight) => sum + weight, 0);
-    let prizeIndex = 0;
-    if (total > 0) {
-      let cursor = Math.random() * total;
-      prizeIndex = weights.findIndex((weight) => {
-        cursor -= weight;
-        return cursor < 0;
-      });
-      if (prizeIndex < 0) prizeIndex = pool.length - 1;
-    } else {
-      prizeIndex = Math.floor(Math.random() * pool.length);
-    }
-    runAnimation(prizeIndex, "試玩：", true);
+    const prizeIndex = weightedTrialPrizeIndex();
+    const journey = planFortuneJourney({
+      tiles,
+      prizeIndex,
+      fromIndex: tokenIndexRef.current,
+      specials,
+      allowDouble: true,
+    });
+    runJourney(journey, pool[prizeIndex]?.name ?? "獎品", "試玩：");
+  }
+
+  function forceTrial(type: FortuneSpecialType) {
+    if (animating) return;
+    const journey = planFortuneForceJourney({ tiles, specials, type });
+    if (!journey) return;
+    const prizeIndex = journey.prizeIndex ?? weightedTrialPrizeIndex();
+    runJourney(journey, pool[prizeIndex]?.name ?? "獎品", "試玩：");
   }
 
   const tokenRect = tileRect(tokenIndex);
@@ -365,10 +433,14 @@ export function FortuneBoardPreview({
         .fb-arrow-nudge { animation: fb-arrow-nudge 1s ease-in-out infinite alternate; }
         @keyframes fb-win-in { 0%{transform:translateY(14px) scale(.94);opacity:0} 100%{transform:translateY(0) scale(1);opacity:1} }
         .fb-win-in { animation: fb-win-in .35s ease-out; }
+        @keyframes fb-spirit-fly { 0%{transform:translateY(0) scale(1)} 50%{transform:translateY(-130%) scale(1.18)} 100%{transform:translateY(0) scale(1)} }
+        .fb-spirit-fly { animation: fb-spirit-fly .3s ease-in-out; }
+        @keyframes fb-banner-in { 0%{transform:translate(-50%,-50%) scale(.6);opacity:0} 100%{transform:translate(-50%,-50%) scale(1);opacity:1} }
+        .fb-banner-in { animation: fb-banner-in .25s ease-out; }
         @keyframes fb-confetti-fall { 0%{transform:translate(0,-6%) rotate(0);opacity:1} 100%{transform:translate(var(--fb-x), 340%) rotate(var(--fb-r));opacity:0} }
         .fb-confetti { animation: fb-confetti-fall var(--fb-d) ease-in forwards; }
         @media (prefers-reduced-motion: reduce) {
-          .fb-dice-tumble,.fb-spirit-hop,.fb-spirit-bob,.fb-arrow-nudge,.fb-win-in,.fb-confetti { animation: none !important; }
+          .fb-dice-tumble,.fb-spirit-hop,.fb-spirit-fly,.fb-spirit-bob,.fb-arrow-nudge,.fb-win-in,.fb-banner-in,.fb-confetti { animation: none !important; }
         }
       `}</style>
 
@@ -462,13 +534,18 @@ export function FortuneBoardPreview({
           const isSpecial = tile.kind !== "prize";
           const prizeName =
             tile.prizeIndex != null ? (pool[tile.prizeIndex]?.name ?? tile.label) : tile.label;
+          const specialTile = specials.enabled
+            ? specials.tiles.find((item) => item.enabled && item.index === tile.index)
+            : undefined;
+          const grandTile =
+            specials.enabled && specials.grand.enabled && tile.isGrandPrize && !specialTile;
           const trailStep = trail.indexOf(tile.index);
           const landed = landedIndex === tile.index;
           const glowing = phase === "hopping" && tokenIndex === tile.index;
           return (
             <div
               key={tile.index}
-              title={prizeName}
+              title={specialTile ? `${specialTile.label}（底下獎品：${prizeName}）` : grandTile ? `${specials.grand.label}（${prizeName}）` : prizeName}
               style={{
                 position: "absolute",
                 left: `${rect.left}%`,
@@ -483,6 +560,8 @@ export function FortuneBoardPreview({
                 boxSizing: "border-box",
                 boxShadow: landed
                   ? "inset 0 0 0 3px #e08a00, 0 0 22px #ffcf3d"
+                  : specialTile || grandTile
+                    ? "inset 0 0 0 2px #ffffff, inset 0 0 0 4px #e08a00"
                   : glowing
                     ? "inset 0 0 0 3px #f2b705, 0 0 14px #ffd94d"
                     : trailStep >= 0
@@ -587,6 +666,21 @@ export function FortuneBoardPreview({
                   >
                     {tile.isGrandPrize ? "★大獎★" : ""}
                   </span>
+                  {specialTile || grandTile ? (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        position: "absolute",
+                        left: 0,
+                        right: 0,
+                        top: "20%",
+                        fontSize: "clamp(18px,6.5cqw,28px)",
+                        lineHeight: 1,
+                      }}
+                    >
+                      {FORTUNE_SPECIAL_PRESENTATION[specialTile?.type ?? "grand"].emoji}
+                    </span>
+                  ) : (
                   <img
                     src={FORTUNE_BOARD_ICONS[tile.isGrandPrize ? "star" : TILE_ICONS[tile.index % TILE_ICONS.length]]}
                     alt=""
@@ -600,6 +694,7 @@ export function FortuneBoardPreview({
                       objectFit: "contain",
                     }}
                   />
+                  )}
                   <span
                     style={{
                       position: "absolute",
@@ -617,7 +712,7 @@ export function FortuneBoardPreview({
                       overflow: "hidden",
                     }}
                   >
-                    {prizeName}
+                    {specialTile ? specialTile.label : grandTile ? specials.grand.label : prizeName}
                   </span>
                 </>
               )}
@@ -644,10 +739,41 @@ export function FortuneBoardPreview({
             key={tokenIndex}
             src={FORTUNE_BOARD_SPIRIT}
             alt=""
-            className={phase === "hopping" ? "fb-spirit-hop" : "fb-spirit-bob"}
+            className={flying ? "fb-spirit-fly" : phase === "hopping" ? "fb-spirit-hop" : "fb-spirit-bob"}
             style={{ width: "100%", display: "block" }}
           />
         </div>
+
+        {/* 特殊格橫幅（v11 demo 同款膠囊橫幅） */}
+        {banner ? (
+          <div
+            key={banner.key}
+            role="status"
+            className="fb-banner-in"
+            style={{
+              position: "absolute",
+              left: "50%",
+              top: "38%",
+              transform: "translate(-50%,-50%)",
+              zIndex: 9,
+              background: "linear-gradient(#fff8e6,#ffe3a3)",
+              border: "3px solid #e08a00",
+              color: "#8a5a1e",
+              fontWeight: 900,
+              fontSize: "clamp(16px,5.5cqw,24px)",
+              padding: "12px 20px",
+              borderRadius: 999,
+              boxShadow: "0 14px 34px rgba(0,0,0,.3)",
+              whiteSpace: "nowrap",
+              maxWidth: "94%",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              pointerEvents: "none",
+            }}
+          >
+            {banner.text}
+          </div>
+        ) : null}
 
         {/* 落地彩帶 */}
         {confettiSeed > 0 && phase === "landed" ? (
@@ -737,6 +863,7 @@ export function FortuneBoardPreview({
                 }}
               >
                 🎟️ {win.prizeName}
+                {win.multiplier > 1 ? ` x${win.multiplier}（兩份）` : ""}
               </div>
               <button
                 type="button"
@@ -797,6 +924,70 @@ export function FortuneBoardPreview({
             {usingSample ? "示意獎品（選好獎品池後格子會換成你的獎品）。" : ""}
             試玩預覽：按了只會演動畫，不會真的抽獎、不會發票、也不扣資格。
           </p>
+          {specials.enabled ? (
+            <div
+              style={{
+                marginTop: 12,
+                border: "2px dashed #d9a441",
+                borderRadius: 14,
+                padding: "10px 10px 12px",
+                background: "#fff8e6",
+                textAlign: "center",
+              }}
+            >
+              <p style={{ margin: "0 0 8px", fontSize: 13, fontWeight: 900, color: "#8a5a1e" }}>
+                試玩特殊格（點了直接踩到）：
+              </p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
+                {specials.tiles
+                  .filter((tile) => tile.enabled)
+                  .map((tile) => (
+                    <button
+                      key={tile.type}
+                      type="button"
+                      disabled={animating}
+                      onClick={() => forceTrial(tile.type)}
+                      style={{
+                        border: "1.5px solid #d9a441",
+                        background: "#fff",
+                        color: "#8a5a1e",
+                        fontWeight: 800,
+                        fontSize: 13,
+                        padding: "7px 12px",
+                        borderRadius: 999,
+                        cursor: animating ? "wait" : "pointer",
+                        opacity: animating ? 0.55 : 1,
+                      }}
+                    >
+                      {FORTUNE_SPECIAL_PRESENTATION[tile.type].emoji} {tile.label}
+                    </button>
+                  ))}
+                {specials.grand.enabled ? (
+                  <button
+                    type="button"
+                    disabled={animating}
+                    onClick={() => forceTrial("grand")}
+                    style={{
+                      border: "1.5px solid #d9a441",
+                      background: "#fff",
+                      color: "#8a5a1e",
+                      fontWeight: 800,
+                      fontSize: 13,
+                      padding: "7px 12px",
+                      borderRadius: 999,
+                      cursor: animating ? "wait" : "pointer",
+                      opacity: animating ? 0.55 : 1,
+                    }}
+                  >
+                    {FORTUNE_SPECIAL_PRESENTATION.grand.emoji} {specials.grand.label}
+                  </button>
+                ) : null}
+              </div>
+              <p style={{ margin: "8px 0 0", fontSize: 12, color: "#6b5638" }}>
+                特殊格會連鎖（最多 {specials.chainLimit} 次），最後停的格子就是抽中的獎品；位置會跨抽保留，不回起點。
+              </p>
+            </div>
+          ) : null}
         </>
       ) : null}
     </div>

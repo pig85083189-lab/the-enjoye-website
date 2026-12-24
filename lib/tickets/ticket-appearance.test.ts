@@ -258,3 +258,67 @@ describe("wheel label layout (preview matches member site)", () => {
     expect(wheelLabelLayout("超級無敵長的獎品名稱測試文字券", 0, 8).lines).toHaveLength(3);
   });
 });
+
+describe("fortune special tiles appearance config", () => {
+  it("defaults disabled and round-trips through save/load", () => {
+    const board = defaultAppearance("fortune_board");
+    expect(board.gameStyle.fortuneSpecials.enabled).toBe(false);
+    expect(board.gameStyle.fortuneSpecials.chainLimit).toBe(6);
+    const enabled = {
+      ...board,
+      gameStyle: {
+        ...board.gameStyle,
+        fortuneSpecials: { ...board.gameStyle.fortuneSpecials, enabled: true },
+      },
+    };
+    const loaded = normalizeAppearance(JSON.parse(JSON.stringify(enabled)) as unknown, "fortune_board");
+    expect(loaded).toEqual(enabled);
+    expect(validateAppearance(loaded)).toBeNull();
+    // 舊 appearance 沒有 fortuneSpecials：補預設關閉，不影響既有活動。
+    const legacy = JSON.parse(JSON.stringify(board)) as Record<string, unknown>;
+    delete (legacy.gameStyle as Record<string, unknown>).fortuneSpecials;
+    expect(normalizeAppearance(legacy, "fortune_board").gameStyle.fortuneSpecials.enabled).toBe(false);
+    expect(validateAppearance(legacy)).toBeNull();
+  });
+
+  it("partial merge keeps special tiles the patch does not carry", () => {
+    const board = defaultAppearance("fortune_board");
+    const existing = {
+      ...board,
+      gameStyle: {
+        ...board.gameStyle,
+        fortuneSpecials: { ...board.gameStyle.fortuneSpecials, enabled: true },
+      },
+    };
+    const merged = normalizeAppearance(
+      mergeAppearance(existing, { gameStyle: { bagEmoji: "🌸" } }, "fortune_board"),
+      "fortune_board",
+    );
+    expect(merged.gameStyle.fortuneSpecials.enabled).toBe(true);
+    const toggled = normalizeAppearance(
+      mergeAppearance(existing, { gameStyle: { fortuneSpecials: { chainLimit: 3 } } }, "fortune_board"),
+      "fortune_board",
+    );
+    expect(toggled.gameStyle.fortuneSpecials.enabled).toBe(true);
+    expect(toggled.gameStyle.fortuneSpecials.chainLimit).toBe(3);
+    expect(toggled.gameStyle.fortuneSpecials.tiles).toHaveLength(4);
+  });
+
+  it("rejects duplicate special tile indices on save", () => {
+    const board = defaultAppearance("fortune_board");
+    const bad = {
+      ...board,
+      gameStyle: {
+        ...board.gameStyle,
+        fortuneSpecials: {
+          ...board.gameStyle.fortuneSpecials,
+          enabled: true,
+          tiles: board.gameStyle.fortuneSpecials.tiles.map((tile) =>
+            tile.type === "plane" ? { ...tile, index: 3 } : tile,
+          ),
+        },
+      },
+    };
+    expect(validateAppearance(bad)).toContain("同一格");
+  });
+});

@@ -16,6 +16,13 @@ import {
 } from "@/lib/tickets/ticket-appearance";
 import { FortuneBoardPreview } from "./FortuneBoardPreview";
 import {
+  assignFortuneTiles,
+  estimateFortuneSpecialRates,
+  FORTUNE_SPECIAL_PRESENTATION,
+  type FortuneSpecialsConfig,
+  type FortuneSpecialTileConfig,
+} from "@/lib/tickets/fortune-board";
+import {
   MAX_LIST_CAROUSEL_SLIDES,
   normalizeListCarousel,
   type ListCarouselSlide,
@@ -126,6 +133,39 @@ export function ActivityAppearanceClient() {
 
   function patchStyle(part: Partial<ActivityAppearance["gameStyle"]>) {
     setAppearance({ ...appearance, gameStyle: { ...appearance.gameStyle, ...part } });
+  }
+
+  function patchSpecials(part: Partial<FortuneSpecialsConfig>) {
+    patchStyle({
+      fortuneSpecials: { ...appearance.gameStyle.fortuneSpecials, ...part },
+    });
+  }
+
+  function patchSpecialTile(
+    type: FortuneSpecialTileConfig["type"],
+    part: Partial<FortuneSpecialTileConfig>,
+  ) {
+    const specials = appearance.gameStyle.fortuneSpecials;
+    patchSpecials({
+      tiles: specials.tiles.map((tile) => {
+        if (tile.type !== type) return tile;
+        const next = { ...tile, ...part };
+        // 步數改了、標籤／橫幅還是舊的預設寫法時，自動跟著改，
+        // 店家自訂過的文字不動。
+        if (part.steps != null && part.steps !== tile.steps) {
+          if (type === "forward" || type === "back") {
+            const verb = type === "forward" ? "前進" : "後退";
+            const arrow = type === "forward" ? "➡️" : "⬅️";
+            if (tile.label === `${verb}${tile.steps}格`) next.label = `${verb}${part.steps}格`;
+            if (tile.banner === `${arrow} ${verb} ${tile.steps} 格！`)
+              next.banner = `${arrow} ${verb} ${part.steps} 格！`;
+          }
+          if (type === "plane" && tile.banner === `✈️ 搭飛機往前 ${tile.steps} 格！`)
+            next.banner = `✈️ 搭飛機往前 ${part.steps} 格！`;
+        }
+        return next;
+      }),
+    });
   }
 
   function switchGame(next: TicketGameType) {
@@ -807,12 +847,233 @@ export function ActivityAppearanceClient() {
                 </p>
               ) : null}
               {gameType === "fortune_board" ? (
-                <p className="mt-2 text-sm text-stone-600">
-                  療癒森林好運環遊：正方形 20 格棋盤，格子依獎品池自動排（常見獎品多格、
-                  最稀有獎品是金色大獎格），客人擲兩顆骰子走棋，停在哪格抽中哪格；
-                  停在機會／命運格會翻牌揭曉。右邊手機預覽可以按「擲骰子」試玩，
-                  試玩不會真的抽獎。按鈕文字在上方改，預設「擲骰子」。
-                </p>
+                <div className="mt-2 grid gap-3">
+                  <p className="text-sm text-stone-600">
+                    療癒森林好運環遊：正方形 20 格棋盤，格子依獎品池自動排（常見獎品多格、
+                    最稀有獎品是金色大獎格），客人擲兩顆骰子走棋，停在哪格抽中哪格；
+                    停在機會／命運格會翻牌揭曉。右邊手機預覽可以按「擲骰子」試玩，
+                    試玩不會真的抽獎。按鈕文字在上方改，預設「擲骰子」。
+                  </p>
+                  {(() => {
+                    const specials = appearance.gameStyle.fortuneSpecials;
+                    const boardTiles = assignFortuneTiles(
+                      (activity?.prizes ?? []).map((prize) => ({
+                        name: ticketNames[prize.ticketId] || "獎品票券",
+                        weight: prize.weight,
+                      })),
+                    );
+                    const goldIndex = boardTiles.findIndex((tile) => tile.isGrandPrize);
+                    const prizeNameAt = (index: number) => {
+                      const tile = boardTiles[index];
+                      if (!tile || tile.prizeIndex == null) return "角落格";
+                      return prizeNames[tile.prizeIndex] || "獎品票券";
+                    };
+                    const enabledIndices = specials.tiles
+                      .filter((tile) => tile.enabled)
+                      .map((tile) => tile.index);
+                    const rates = estimateFortuneSpecialRates({
+                      tiles: boardTiles,
+                      prizes: (activity?.prizes ?? []).map((prize) => ({
+                        name: ticketNames[prize.ticketId] || "獎品票券",
+                        weight: prize.weight,
+                      })),
+                      specials,
+                    });
+                    const duplicateIndex = enabledIndices.some(
+                      (index, i) => enabledIndices.indexOf(index) !== i,
+                    );
+                    return (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3">
+                        <label className="flex items-start gap-2 text-sm font-bold text-stone-900">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 h-4 w-4"
+                            checked={specials.enabled}
+                            onChange={(e) => patchSpecials({ enabled: e.target.checked })}
+                          />
+                          <span>
+                            開啟特殊格（前進／搭飛機／獎勵x2／後退／終點大獎）
+                            <span className="block text-xs font-normal text-stone-600">
+                              每個活動自己開關，預設關閉。開啟後客人擲骰子停到特殊格會跳橫幅並連鎖移動，
+                              最後停的格子就是抽中的獎品，位置跨抽保留、不回起點。獎品機率與資格不變。
+                            </span>
+                          </span>
+                        </label>
+                        {specials.enabled ? (
+                          <div className="mt-3 grid gap-3">
+                            <label className={labelClass}>
+                              連鎖上限（最多連續觸發幾次特殊格，1–6）
+                              <input
+                                type="number"
+                                min={1}
+                                max={6}
+                                className={inputClass}
+                                value={specials.chainLimit}
+                                onChange={(e) =>
+                                  patchSpecials({ chainLimit: Number(e.target.value) || 6 })
+                                }
+                              />
+                            </label>
+                            {specials.tiles.map((tile) => (
+                              <div
+                                key={tile.type}
+                                className="rounded-lg border border-stone-200 bg-white p-3"
+                              >
+                                <label className="flex items-center gap-2 text-sm font-bold text-stone-900">
+                                  <input
+                                    type="checkbox"
+                                    className="h-4 w-4"
+                                    checked={tile.enabled}
+                                    onChange={(e) =>
+                                      patchSpecialTile(tile.type, { enabled: e.target.checked })
+                                    }
+                                  />
+                                  {FORTUNE_SPECIAL_PRESENTATION[tile.type].emoji} {tile.label}
+                                  <span className="text-xs font-normal text-stone-500">
+                                    第 {tile.index} 格，底下獎品：{prizeNameAt(tile.index)}
+                                    {tile.index === goldIndex
+                                      ? "（注意：這格同時是金色大獎格，抽中大獎時以終點大獎為準）"
+                                      : ""}
+                                  </span>
+                                </label>
+                                {tile.enabled ? (
+                                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                                    <label className={labelClass}>
+                                      格號（1–19，不可放角落 0、5、10、15）
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={19}
+                                        className={inputClass}
+                                        value={tile.index}
+                                        onChange={(e) =>
+                                          patchSpecialTile(tile.type, {
+                                            index: Number(e.target.value) || tile.index,
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                    {tile.type !== "double" ? (
+                                      <label className={labelClass}>
+                                        移動步數（1–12）
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          max={12}
+                                          className={inputClass}
+                                          value={tile.steps}
+                                          onChange={(e) =>
+                                            patchSpecialTile(tile.type, {
+                                              steps: Number(e.target.value) || tile.steps,
+                                            })
+                                          }
+                                        />
+                                      </label>
+                                    ) : (
+                                      <p className="text-xs leading-5 text-stone-600">
+                                        停到或連鎖到這格，抽中的票券發兩份（同一個資格、庫存扣 2 張；
+                                        庫存只剩 1 張時不會觸發 x2）。
+                                        {activity?.topUpAmount
+                                          ? "這是儲值活動：x2 不會觸發，儲值本金不會變兩倍，建議關閉獎勵x2。"
+                                          : ""}
+                                      </p>
+                                    )}
+                                    <label className={labelClass}>
+                                      格子標籤
+                                      <input
+                                        className={inputClass}
+                                        maxLength={12}
+                                        value={tile.label}
+                                        onChange={(e) =>
+                                          patchSpecialTile(tile.type, { label: e.target.value })
+                                        }
+                                      />
+                                    </label>
+                                    <label className={labelClass}>
+                                      橫幅文字
+                                      <input
+                                        className={inputClass}
+                                        maxLength={30}
+                                        value={tile.banner}
+                                        onChange={(e) =>
+                                          patchSpecialTile(tile.type, { banner: e.target.value })
+                                        }
+                                      />
+                                    </label>
+                                  </div>
+                                ) : null}
+                              </div>
+                            ))}
+                            <div className="rounded-lg border border-stone-200 bg-white p-3">
+                              <label className="flex items-center gap-2 text-sm font-bold text-stone-900">
+                                <input
+                                  type="checkbox"
+                                  className="h-4 w-4"
+                                  checked={specials.grand.enabled}
+                                  onChange={(e) =>
+                                    patchSpecials({
+                                      grand: { ...specials.grand, enabled: e.target.checked },
+                                    })
+                                  }
+                                />
+                                👑 {specials.grand.label}
+                                <span className="text-xs font-normal text-stone-500">
+                                  最稀有獎品的金色大獎格（目前第 {goldIndex} 格，底下獎品：
+                                  {prizeNameAt(goldIndex)}），抽中大獎停在金格時跳橫幅
+                                </span>
+                              </label>
+                              {specials.grand.enabled ? (
+                                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                                  <label className={labelClass}>
+                                    格子標籤
+                                    <input
+                                      className={inputClass}
+                                      maxLength={12}
+                                      value={specials.grand.label}
+                                      onChange={(e) =>
+                                        patchSpecials({
+                                          grand: { ...specials.grand, label: e.target.value },
+                                        })
+                                      }
+                                    />
+                                  </label>
+                                  <label className={labelClass}>
+                                    橫幅文字
+                                    <input
+                                      className={inputClass}
+                                      maxLength={30}
+                                      value={specials.grand.banner}
+                                      onChange={(e) =>
+                                        patchSpecials({
+                                          grand: { ...specials.grand, banner: e.target.value },
+                                        })
+                                      }
+                                    />
+                                  </label>
+                                </div>
+                              ) : null}
+                            </div>
+                            {duplicateIndex ? (
+                              <p className="text-sm font-bold text-red-700">
+                                有兩個特殊格放在同一格，請改格號再儲存。
+                              </p>
+                            ) : null}
+                            <p className="text-xs leading-5 text-stone-600">
+                              估算觸發率（依目前獎品池）：約 {Math.round(rates.anySpecialRate * 100)}%
+                              抽獎會觸發特殊格，其中約 {Math.round(rates.doubleRate * 100)}%
+                              會獎勵 x2 發兩份票。實際比例依客人停留位置與庫存略有不同。
+                            </p>
+                            <p className="text-xs leading-5 text-stone-600">
+                              右邊預覽下方有「試玩特殊格」按鈕，點了直接踩到該格看連鎖。
+                              預設格號會連鎖：前進第 3 格 → 搭飛機第 6 格 → 終點大獎金格。
+                              改完按下方「儲存活動頁」才會存到這個活動。
+                            </p>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })()}
+                </div>
               ) : null}
               {gameType === "buy_bag_draw" ? (
                 <div className="mt-2 grid gap-3 sm:grid-cols-2">
@@ -919,6 +1180,10 @@ export function ActivityAppearanceClient() {
                     wheelBackgroundPath: appearance.wheelBackgroundPath,
                     introText: appearance.introText,
                     howToText: appearance.howToText,
+                    gameStyle: {
+                      ...example.appearance.gameStyle,
+                      fortuneSpecials: appearance.gameStyle.fortuneSpecials,
+                    },
                     buttonText: defaultAppearance(gameType).buttonText,
                   });
                   setMessage(`已套用「${example.title}」，封面、遊戲區與輪盤背景圖、介紹與怎麼參加保留原本設定。按儲存活動頁才會存。`);
@@ -1071,6 +1336,7 @@ export function ActivityAppearanceClient() {
                       weight: prize.weight,
                     }))}
                     buttonText={appearance.buttonText}
+                    specials={appearance.gameStyle.fortuneSpecials}
                   />
                 ) : null}
                 {gameType === "scratch" ? (

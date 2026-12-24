@@ -18,6 +18,7 @@ import {
 } from "@/lib/tickets/ticket-game";
 import { ticketTemplateSets } from "@/lib/tickets/ticket-templates";
 import { FortuneBoardPreview } from "./FortuneBoardPreview";
+import type { FortuneJourney } from "@/lib/tickets/fortune-board";
 
 type WalletEntry = {
   id: string;
@@ -77,7 +78,13 @@ export function TicketGameDesignerClient() {
   const [directConfirm, setDirectConfirm] = useState(false);
   const [directReference, setDirectReference] = useState("");
   // 好運環遊代抽演出：伺服器先決定結果，棋盤再把棋子走到對應獎品格。
-  const [boardResult, setBoardResult] = useState<{ prizeIndex: number; nonce: number } | null>(null);
+  const [boardResult, setBoardResult] = useState<{
+    prizeIndex: number;
+    journey: FortuneJourney | null;
+    nonce: number;
+  } | null>(null);
+  // 代抽棋子停留格：連續代抽從上次停留格繼續，送給伺服器規劃 journey。
+  const [boardPosition, setBoardPosition] = useState(0);
   const boardDoneRef = useRef<(() => void) | null>(null);
 
   const load = useCallback(async () => {
@@ -178,6 +185,9 @@ export function TicketGameDesignerClient() {
         memberKey,
         paymentReference,
         paymentConfirmed,
+        // 好運環遊特殊格：棋子目前停留格，伺服器據此規劃 journey
+        // 並決定獎勵 x2；其他遊戲忽略這個欄位。
+        fromIndex: boardPosition,
       });
       if (playActivity.gameType === "wheel") {
         const total = playActivity.prizes.reduce((sum, prize) => sum + prize.weight, 0) || 1;
@@ -199,17 +209,26 @@ export function TicketGameDesignerClient() {
         if (prizeIndex >= 0) {
           await new Promise<void>((resolve) => {
             boardDoneRef.current = resolve;
-            setBoardResult((prev) => ({ prizeIndex, nonce: (prev?.nonce ?? 0) + 1 }));
+            setBoardResult((prev) => ({
+              prizeIndex,
+              journey: (data.journey as FortuneJourney | null) ?? null,
+              nonce: (prev?.nonce ?? 0) + 1,
+            }));
             // 動畫異常時不要卡住發票流程：逾時直接顯示結果（票已由伺服器發出）。
-            setTimeout(resolve, 9000);
+            // 特殊格連鎖動畫較長，逾時放寬到 25 秒。
+            setTimeout(resolve, 25000);
           });
           boardDoneRef.current = null;
         }
       }
       if (playActivity.gameType === "scratch") setScratchRevealed(true);
-      setPlayResult(data.ticket.name);
+      setPlayResult(
+        data.multiplier === 2 ? `${data.ticket.name} x2（兩份）` : data.ticket.name,
+      );
       setMessage(
-        `🎉 ${memberKey} 拿到「${data.ticket.name}」，已經發到會員票券包。結帳核銷下一步接，現在先不要用這張票算錢。`,
+        data.multiplier === 2
+          ? `🎁 獎勵 x2！${memberKey} 拿到「${data.ticket.name}」兩份，已經發到會員票券包。`
+          : `🎉 ${memberKey} 拿到「${data.ticket.name}」，已經發到會員票券包。結帳核銷下一步接，現在先不要用這張票算錢。`,
       );
       setPaymentConfirmed(false);
       setPaymentReference("");
@@ -332,6 +351,7 @@ export function TicketGameDesignerClient() {
                   name: ticketById.get(prize.ticketId)?.name ?? "獎品票券",
                   weight: prize.weight,
                 }))}
+                specials={draft.appearance?.gameStyle.fortuneSpecials ?? null}
               />
             </div>
           ) : null}
@@ -696,15 +716,19 @@ export function TicketGameDesignerClient() {
 
               {playActivity?.gameType === "fortune_board" ? (
                 <FortuneBoardPreview
+                  key={playActivity.id}
                   prizes={playActivity.prizes.map((prize) => ({
                     name: ticketById.get(prize.ticketId)?.name ?? "獎品票券",
                     weight: prize.weight,
                   }))}
+                  specials={playActivity.appearance?.gameStyle.fortuneSpecials ?? null}
                   trial={false}
                   resultPrizeIndex={boardResult?.prizeIndex ?? null}
+                  resultJourney={boardResult?.journey ?? null}
                   resultNonce={boardResult?.nonce ?? 0}
                   onAnimationDone={() => boardDoneRef.current?.()}
-                  idleStatus="確認付款後按「擲骰子」，結果由系統決定，棋子會走到抽中的格子。"
+                  onPositionChange={setBoardPosition}
+                  idleStatus="確認付款後按「擲骰子」，結果由系統決定，棋子會走到抽中的格子，連續代抽從上次停留格繼續。"
                 />
               ) : null}
 

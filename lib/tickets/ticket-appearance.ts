@@ -31,10 +31,29 @@
  *     scratchCoverColor: string, // 刮刮樂：刮開前底色 #RRGGBB
  *     scratchImageUrl: string,   // 刮刮樂：刮開前底圖 https 網址，"" 表示不用
  *     scratchText: string,       // 刮刮樂：刮開前文字
- *     directEmoji: string        // 直接發送：票券圖案
+ *     directEmoji: string,       // 直接發送：票券圖案
+ *     fortuneSpecials: {         // 好運環遊特殊格（逐活動開關，預設關閉）
+ *       enabled: boolean,
+ *       chainLimit: number,      // 連鎖上限 1-6，預設 6
+ *       tiles: [{ type: "forward"|"plane"|"double"|"back", enabled: boolean,
+ *                 index: number, // 格號 1-19，不可放角落 0/5/10/15
+ *                 steps: number, // 移動步數 1-12，double 固定 0
+ *                 label: string, banner: string }],
+ *       grand: { enabled: boolean, label: string, banner: string }
+ *              // 終點大獎＝最稀有獎品金格，無固定格號
+ *     }
  *   }
  * }
  */
+
+import {
+  DEFAULT_FORTUNE_SPECIALS,
+  normalizeFortuneSpecials,
+  validateFortuneSpecials,
+  type FortuneSpecialsConfig,
+} from "./fortune-board";
+
+export type { FortuneSpecialsConfig };
 
 export type AppearanceGameType = "buy_bag_draw" | "wheel" | "scratch" | "fortune_board" | "direct";
 export type PrizeDisplay = "tag" | "card";
@@ -65,6 +84,7 @@ export type ActivityAppearance = {
     scratchImageUrl: string;
     scratchText: string;
     directEmoji: string;
+    fortuneSpecials: FortuneSpecialsConfig;
   };
 };
 
@@ -118,6 +138,7 @@ export function defaultAppearance(gameType: AppearanceGameType): ActivityAppeara
       scratchImageUrl: "",
       scratchText: "刮開看看",
       directEmoji: "🎟️",
+      fortuneSpecials: normalizeFortuneSpecials(DEFAULT_FORTUNE_SPECIALS),
     },
   };
 }
@@ -236,6 +257,7 @@ export function normalizeAppearance(
       scratchText: text(style.scratchText, fallback.gameStyle.scratchText),
       directEmoji:
         text(style.directEmoji, fallback.gameStyle.directEmoji) || fallback.gameStyle.directEmoji,
+      fortuneSpecials: normalizeFortuneSpecials(style.fortuneSpecials),
     },
   };
 }
@@ -340,6 +362,8 @@ export function validateAppearance(value: unknown): string | null {
     style.wheelColors.some((item) => typeof item !== "string" || !hexPattern.test(item))
   )
     return "轉盤顏色請選 2 到 8 種";
+  const fortuneSpecialsError = validateFortuneSpecials(style.fortuneSpecials);
+  if (fortuneSpecialsError) return fortuneSpecialsError;
   return null;
 }
 
@@ -358,10 +382,35 @@ export function mergeAppearance(
   const merged: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(row)) {
     if (key === "gameStyle" && value && typeof value === "object" && !Array.isArray(value)) {
-      merged.gameStyle = {
-        ...(base.gameStyle as Record<string, unknown>),
-        ...(value as Record<string, unknown>),
-      };
+      const stylePatch = value as Record<string, unknown>;
+      const baseStyle = base.gameStyle as Record<string, unknown>;
+      merged.gameStyle = { ...baseStyle, ...stylePatch };
+      // fortuneSpecials 部分更新時逐欄合併（tiles 依 type、grand 逐欄），
+      // patch 沒帶的特殊格保留既有設定，不被預設值蓋掉。
+      const specialsPatch = stylePatch.fortuneSpecials;
+      if (specialsPatch && typeof specialsPatch === "object" && !Array.isArray(specialsPatch)) {
+        const baseSpecials = normalizeFortuneSpecials(baseStyle.fortuneSpecials);
+        const patchRow = specialsPatch as Record<string, unknown>;
+        const patchTiles = Array.isArray(patchRow.tiles) ? patchRow.tiles : [];
+        (merged.gameStyle as Record<string, unknown>).fortuneSpecials = {
+          ...baseSpecials,
+          ...patchRow,
+          tiles: baseSpecials.tiles.map((tile) => {
+            const found = patchTiles.find(
+              (item): item is Record<string, unknown> =>
+                Boolean(item) && typeof item === "object" && !Array.isArray(item) &&
+                (item as Record<string, unknown>).type === tile.type,
+            );
+            return found ? { ...tile, ...found } : tile;
+          }),
+          grand: {
+            ...baseSpecials.grand,
+            ...(patchRow.grand && typeof patchRow.grand === "object" && !Array.isArray(patchRow.grand)
+              ? (patchRow.grand as Record<string, unknown>)
+              : {}),
+          },
+        };
+      }
     } else {
       merged[key] = value;
     }
