@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   switchableGameTypes,
   type TicketGameActivity,
@@ -18,6 +18,17 @@ import {
   type ActivityAppearance,
 } from "@/lib/tickets/ticket-appearance";
 import { FortuneBoardPreview } from "./FortuneBoardPreview";
+import {
+  WHEEL_DIAMETER_RATIO,
+  WHEEL_FRAME_CENTER_LEFT,
+  WHEEL_FRAME_CENTER_TOP,
+  WHEEL_FRAME_IMAGE,
+} from "./wheel-frame-asset";
+import {
+  nextWheelRotation,
+  pickWheelTrialIndex,
+  wheelSegmentIcon,
+} from "@/lib/tickets/wheel-preview";
 import {
   assignFortuneTiles,
   estimateFortuneSpecialRates,
@@ -923,8 +934,10 @@ export function ActivityAppearanceClient() {
               </p>
               {gameType === "wheel" ? (
                 <p className="mt-2 text-sm text-stone-600">
-                  會員站是原創森林轉盤：金框木轉盤、粉彩獎品格、燈泡與紅寶石指針，
-                  格數依獎品池。右邊手機預覽即時顯示；遊戲區、輪盤兩種背景圖在上方分別上傳。
+                  幸運轉盤是森林木框轉盤：藤蔓木框、葉子指針在正上方、粉彩獎品格，
+                  格數、獎品名稱與顏色依獎品池與上方設定。右邊手機預覽可以按
+                  「開始轉盤」試玩，試玩不會真的抽獎、不扣資格；遊戲區、輪盤兩種
+                  背景圖在上方分別上傳。
                 </p>
               ) : null}
               {gameType === "fortune_board" ? (
@@ -1437,9 +1450,20 @@ export function ActivityAppearanceClient() {
                 ) : null}
                 {gameType === "wheel" ? (
                   <ForestWheelPreview
+                    // 切換活動就重新掛載：試玩轉盤回到起點，不帶著上一個
+                    // 活動停留的角度；同一活動內連續試玩則從上次停格繼續轉。
+                    key={activityId || "wheel-preview"}
                     prizeNames={prizeNames.length ? prizeNames : ["獎品一", "獎品二", "獎品三", "獎品四", "獎品五", "獎品六", "獎品七", "獎品八"]}
+                    prizeWeights={
+                      prizeNames.length
+                        ? (activity?.prizes ?? []).map((prize) => prize.weight)
+                        : []
+                    }
                     colors={appearance.gameStyle.wheelColors}
                     backgroundSrc={wheelBackgroundSrc}
+                    buttonText={appearance.buttonText}
+                    winTitle={appearance.winTitle}
+                    winText={appearance.winText}
                   />
                 ) : null}
                 {gameType === "fortune_board" ? (
@@ -1476,8 +1500,8 @@ export function ActivityAppearanceClient() {
                   </div>
                 ) : null}
 
-                {/* 好運環遊的按鈕在棋盤中心（可試玩），下方不再重複一顆。 */}
-                {gameType === "fortune_board" ? null : (
+                {/* 好運環遊／幸運轉盤的按鈕在遊戲區裡（可試玩），下方不再重複一顆。 */}
+                {gameType === "fortune_board" || gameType === "wheel" ? null : (
                 <button
                   type="button"
                   className="w-full rounded-full px-4 py-3.5 font-bold text-white"
@@ -1517,17 +1541,60 @@ export function ActivityAppearanceClient() {
   );
 }
 
-/** 後台預覽用原創森林轉盤（與會員站同樣式：金框木框、燈泡、紅寶石指針；左右上角不放花葉裝飾）。 */
+/**
+ * 後台預覽用幸運轉盤（Jun 核准 demo：森林木框＋葉子指針＋粉彩獎品格）。
+ * 框圖對齊定案：圓心 49.16% / 47.79%、轉盤直徑 = 框寬 68.8%，
+ * 葉子指針尖端正對圓心正上方，停格時中獎格中心停在指針下。
+ *
+ * 格數／名稱／圖示／顏色依真實獎品池與外觀設定即時顯示；
+ * 按中心「抽獎」或下方按鈕立刻開始試玩轉動（依獎品池權重模擬停格），
+ * 結果卡停住不自動消失，按「確認」關掉後才能再轉。試玩只演動畫：
+ * 不打任何 API、不真的抽獎、不發票、不扣資格，獎品池與資格邏輯不動。
+ */
 function ForestWheelPreview({
   prizeNames,
+  prizeWeights,
   colors,
   backgroundSrc,
+  buttonText,
+  winTitle,
+  winText,
 }: {
   prizeNames: string[];
+  prizeWeights: number[];
   colors: string[];
   backgroundSrc: string;
+  buttonText: string;
+  winTitle: string;
+  winText: string;
 }) {
+  const [rotation, setRotation] = useState(0);
+  const [spinning, setSpinning] = useState(false);
+  const [winName, setWinName] = useState("");
+  const [confettiSeed, setConfettiSeed] = useState(0);
+  const [status, setStatus] = useState("點抽獎開始試玩");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const awaitingConfirm = Boolean(winName);
   const segment = 360 / prizeNames.length;
+  // 獎品池被編輯（格數／名稱／權重變了）就回起點，不帶著舊停格對新格子。
+  const poolSignature = `${prizeNames.join("\u0001")}|${prizeWeights.join(",")}`;
+  const lastPoolSignature = useRef(poolSignature);
+  useEffect(() => {
+    if (lastPoolSignature.current === poolSignature) return;
+    lastPoolSignature.current = poolSignature;
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    setRotation(0);
+    setSpinning(false);
+    setWinName("");
+    setStatus("點抽獎開始試玩");
+  }, [poolSignature]);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
   // 有輪盤背景圖：獎品格改粉彩半透明疊在圖上；沒設定維持原本粉彩格。
   const segmentColor = (color: string) => {
     if (!backgroundSrc) return color;
@@ -1536,102 +1603,210 @@ function ForestWheelPreview({
     const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
     return `rgba(${r}, ${g}, ${b}, 0.55)`;
   };
+  const spin = () => {
+    if (spinning || awaitingConfirm || !prizeNames.length) return;
+    // 按下去立刻轉：先切狀態與角度，停格計算只是純函式不卡畫面。
+    const winIndex = pickWheelTrialIndex(prizeWeights);
+    setSpinning(true);
+    setStatus("轉盤轉動中…");
+    setRotation((current) =>
+      nextWheelRotation(current, winIndex, prizeNames.length),
+    );
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      setSpinning(false);
+      setWinName(prizeNames[winIndex] ?? "獎品票券");
+      setStatus(`停在「${prizeNames[winIndex] ?? "獎品票券"}」`);
+      setConfettiSeed((seed) => seed + 1);
+    }, 5350);
+  };
+  const confirmWin = () => {
+    setWinName("");
+    setStatus("還可以再試玩一次");
+  };
+  // 轉盤直徑佔舞台寬的比例（cqw 以舞台寬為 100），字級／距離都跟著縮放。
+  const wheelCqw = WHEEL_DIAMETER_RATIO * 100;
   return (
-    <div className="relative mx-auto w-fit px-2 pt-5" aria-label="森林轉盤預覽">
-      <div className="relative h-64 w-64 max-w-full">
-        <div
-          className="absolute left-1/2 top-[-14px] z-10 -translate-x-1/2"
-          aria-hidden="true"
-          style={{
-            width: 0,
-            height: 0,
-            borderLeft: "14px solid transparent",
-            borderRight: "14px solid transparent",
-            borderTop: "28px solid #b91c1c",
-          }}
-        >
-          <span
-            className="absolute left-1/2 top-[-40px] block h-5 w-5 -translate-x-1/2 rotate-45 rounded-[4px] border-[3px] border-[#d4af37]"
-            style={{ background: "linear-gradient(135deg,#fda4af,#e11d48 55%,#881337)" }}
-          />
-        </div>
-        {Array.from({ length: 16 }, (_, i) => (
-          <span
-            key={i}
-            aria-hidden="true"
-            className="absolute left-1/2 top-1/2 z-10 h-2.5 w-2.5 rounded-full"
+    <div aria-label="幸運轉盤預覽">
+      <style>{`
+        @keyframes wheel-preview-pop { from { transform: scale(.7); opacity: 0; } }
+        @keyframes wheel-preview-confetti {
+          to { transform: translateY(340px) rotate(720deg); opacity: .2; }
+        }
+      `}</style>
+      <div
+        className="relative mx-auto w-full max-w-[340px]"
+        style={{ containerType: "inline-size" }}
+      >
+        <div className="relative aspect-square w-full">
+          <div
+            className="absolute rounded-full"
             style={{
-              margin: -5,
-              background: "radial-gradient(circle at 35% 35%, #fffbe6, #fbbf24 70%)",
-              boxShadow: "0 0 8px 2px rgba(251,191,36,.7)",
-              opacity: i % 2 ? 0.45 : 1,
-              transform: `rotate(${i * 22.5}deg) translateY(-130px)`,
+              left: WHEEL_FRAME_CENTER_LEFT,
+              top: WHEEL_FRAME_CENTER_TOP,
+              width: `${wheelCqw}%`,
+              height: `${wheelCqw}%`,
+              transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
+              transition: spinning
+                ? "transform 5.2s cubic-bezier(.12,.8,.08,1)"
+                : undefined,
+              willChange: "transform",
+              boxShadow:
+                "inset 0 0 0 4px rgba(255,255,255,.65), 0 6px 24px rgba(0,0,0,.25)",
+              backgroundImage: backgroundSrc
+                ? `conic-gradient(${prizeNames
+                    .map(
+                      (_, index) =>
+                        `${segmentColor(colors[index % colors.length])} ${index * segment}deg ${(index + 1) * segment}deg`,
+                    )
+                    .join(", ")}), url("${backgroundSrc.replace(/["\\]/g, "")}")`
+                : `conic-gradient(${prizeNames
+                    .map(
+                      (_, index) =>
+                        `${colors[index % colors.length]} ${index * segment}deg ${(index + 1) * segment}deg`,
+                    )
+                    .join(", ")})`,
+              backgroundSize: "cover",
+              backgroundPosition: "center",
             }}
-          />
-        ))}
-        <div
-          className="relative h-full w-full rounded-full"
-          style={{
-            border: "12px solid #8a5a2b",
-            outline: "3px solid #d4af37",
-            outlineOffset: -19,
-            boxShadow: "inset 0 0 0 5px rgba(212,175,55,.85), 0 14px 28px rgba(101,67,33,.35)",
-            backgroundImage: backgroundSrc
-              ? `conic-gradient(${prizeNames
-                  .map(
-                    (_, index) =>
-                      `${segmentColor(colors[index % colors.length])} ${index * segment}deg ${(index + 1) * segment}deg`,
-                  )
-                  .join(", ")}), url("${backgroundSrc.replace(/["\\]/g, "")}")`
-              : `conic-gradient(${prizeNames
-                  .map(
-                    (_, index) =>
-                      `${colors[index % colors.length]} ${index * segment}deg ${(index + 1) * segment}deg`,
-                  )
-                  .join(", ")})`,
-            backgroundSize: "cover",
-            backgroundPosition: "center",
-          }}
-        >
-          {prizeNames.map((name, index) => {
-            // 與會員站同一套 wheelLabelLayout：文字中心落在格中心線上、
-            // 距圓心每格相同（預覽轉盤 256px，比例同會員站），
-            // 長名均衡換行／縮字級，白暈確保背景圖上可讀。
-            const layout = wheelLabelLayout(name, index, prizeNames.length);
-            return (
-              <span
-                key={`${name}-${index}`}
-                className="absolute left-1/2 top-1/2 text-center font-extrabold text-stone-800"
-                style={{
-                  width: 256 * layout.widthRatio,
-                  fontSize: 256 * layout.fontSizeRatio,
-                  letterSpacing: ".02em",
-                  lineHeight: 1.3,
-                  textShadow:
-                    "0 1px 0 rgba(255,255,255,.9), 0 -1px 0 rgba(255,255,255,.9), 1px 0 0 rgba(255,255,255,.9), -1px 0 0 rgba(255,255,255,.9), 0 0 6px rgba(255,255,255,.85)",
-                  transform: `translate(-50%, -50%) rotate(${layout.angleDeg}deg) translateY(${-256 * layout.radiusRatio}px)`,
-                }}
-              >
-                {layout.lines.map((line, lineIndex) => (
-                  <span key={lineIndex} className="block whitespace-nowrap">
-                    {line}
+          >
+            {prizeNames.map((name, index) => {
+              // 文字中心落在格中心線上、距圓心每格相同，長名均衡換行／縮字級，
+              // 白暈確保背景圖上可讀；圖示在文字外側近框緣（格太多就不放圖示）。
+              const layout = wheelLabelLayout(name, index, prizeNames.length);
+              return (
+                <span key={`${name}-${index}`}>
+                  {prizeNames.length <= 12 ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-1/2 top-1/2 text-center"
+                      style={{
+                        fontSize: `${wheelCqw * 0.052}cqw`,
+                        lineHeight: 1,
+                        transform: `translate(-50%, -50%) rotate(${layout.angleDeg}deg) translateY(${-wheelCqw * 0.442}cqw)`,
+                      }}
+                    >
+                      {wheelSegmentIcon(index)}
+                    </span>
+                  ) : null}
+                  <span
+                    className="absolute left-1/2 top-1/2 text-center font-extrabold text-stone-800"
+                    style={{
+                      width: `${wheelCqw * layout.widthRatio}cqw`,
+                      fontSize: `${wheelCqw * layout.fontSizeRatio}cqw`,
+                      letterSpacing: ".02em",
+                      lineHeight: 1.3,
+                      textShadow:
+                        "0 1px 0 rgba(255,255,255,.9), 0 -1px 0 rgba(255,255,255,.9), 1px 0 0 rgba(255,255,255,.9), -1px 0 0 rgba(255,255,255,.9), 0 0 6px rgba(255,255,255,.85)",
+                      transform: `translate(-50%, -50%) rotate(${layout.angleDeg}deg) translateY(${-wheelCqw * layout.radiusRatio}cqw)`,
+                    }}
+                  >
+                    {layout.lines.map((line, lineIndex) => (
+                      <span key={lineIndex} className="block whitespace-nowrap">
+                        {line}
+                      </span>
+                    ))}
                   </span>
-                ))}
-              </span>
-            );
-          })}
-        </div>
-        <div
-          className="absolute left-1/2 top-1/2 z-10 grid h-20 w-20 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-4 border-[#d4af37] text-lg font-black text-[#7c2d12]"
-          style={{
-            background: "radial-gradient(circle at 35% 30%, #fff7ed, #fde68a 58%, #d97706)",
-            boxShadow: "0 8px 20px rgba(101,67,33,.4)",
-          }}
-          aria-hidden="true"
-        >
-          抽獎
+                </span>
+              );
+            })}
+          </div>
+          {/* Jun 的森林木框疊在轉盤上：葉子指針在正上方，框不擋點擊。 */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={WHEEL_FRAME_IMAGE}
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            style={{ filter: "drop-shadow(0 10px 18px rgba(40,25,5,.35))" }}
+          />
+          <button
+            type="button"
+            onClick={spin}
+            disabled={spinning || awaitingConfirm}
+            aria-label="試玩轉盤"
+            className="absolute z-10 grid aspect-square w-[23%] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-4 border-[#e8bd63] font-black tracking-[2px] text-[#7a3d12] disabled:opacity-70"
+            style={{
+              left: WHEEL_FRAME_CENTER_LEFT,
+              top: WHEEL_FRAME_CENTER_TOP,
+              fontSize: "5.2cqw",
+              background:
+                "radial-gradient(circle at 35% 30%, #fff6d8, #f3cf7a 55%, #d99a35)",
+              boxShadow:
+                "0 6px 16px rgba(80,50,5,.4), inset 0 2px 6px #fff",
+            }}
+          >
+            抽獎
+          </button>
+          {confettiSeed && awaitingConfirm ? (
+            <div
+              key={confettiSeed}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[15] overflow-hidden"
+            >
+              {Array.from({ length: 48 }, (_, i) => (
+                <i
+                  key={i}
+                  className="absolute top-[-20px] block h-[14px] w-[9px]"
+                  style={{
+                    left: `${(i * 37) % 100}%`,
+                    background: ["#ff7d9c", "#f3cf7a", "#8fce7a", "#7ab8e8", "#c99ae8"][i % 5],
+                    animation: `wheel-preview-confetti 2.6s ease-in ${(i % 10) * 0.05}s forwards`,
+                  }}
+                />
+              ))}
+            </div>
+          ) : null}
+          {awaitingConfirm ? (
+            <div className="absolute inset-0 z-20 grid place-items-center bg-[rgba(35,45,30,.55)] p-5">
+              <div
+                className="w-full max-w-[300px] rounded-3xl bg-[#fffaf0] px-6 py-6 text-center text-[#5b3a1a] shadow-2xl"
+                style={{ animation: "wheel-preview-pop .35s cubic-bezier(.2,1.6,.4,1)" }}
+                role="dialog"
+                aria-label="試玩結果"
+              >
+                <p className="text-5xl" aria-hidden="true">🎁</p>
+                <p className="mt-2 text-lg font-black">{winTitle || "恭喜中獎！"}</p>
+                <p className="mt-3 rounded-2xl border-2 border-dashed border-[#d9a84e] bg-[#fff3f6] px-3 py-3 text-xl font-black text-[#a33b5e]">
+                  🎟️ {winName}
+                </p>
+                <p className="mt-3 text-sm text-stone-600">
+                  {winText || "票券已放進我的票券"}
+                </p>
+                <p className="mt-1 text-xs text-stone-500">
+                  試玩結果，不會真的發票或扣資格。
+                </p>
+                <button
+                  type="button"
+                  onClick={confirmWin}
+                  className="mt-4 w-full rounded-full px-4 py-3 font-black text-white"
+                  style={{ background: "linear-gradient(#ff7d9c,#e83e6b)" }}
+                >
+                  確認
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
+      <button
+        type="button"
+        onClick={spin}
+        disabled={spinning || awaitingConfirm}
+        className="mt-2 w-full rounded-full px-4 py-3.5 font-black tracking-[4px] text-white disabled:opacity-55"
+        style={{
+          background: "linear-gradient(#ff7d9c,#e83e6b)",
+          boxShadow: "0 8px 20px rgba(160,30,70,.45)",
+        }}
+      >
+        {spinning ? "轉動中…" : awaitingConfirm ? "先確認結果" : buttonText || "開始轉盤"}
+      </button>
+      <p className="mt-2 min-h-6 text-center text-sm font-bold text-stone-700" aria-live="polite">
+        {status}
+      </p>
+      <p className="text-center text-xs text-stone-500">
+        試玩預覽：按了只會演動畫，不會真的抽獎、不會發票、也不扣資格。
+      </p>
     </div>
   );
 }
