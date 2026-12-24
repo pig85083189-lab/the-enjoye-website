@@ -76,6 +76,50 @@ export function TrialPackageManager({
     duration: "",
     price: "",
   });
+  // 加購課程（booking_addons）：A、B 都可選，值用 addon:<id> 與主要課程區分
+  const [addons, setAddons] = useState<Service[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/staff/booking-addons", {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        const data = (await response.json().catch(() => null)) as {
+          addons?: Array<{
+            id?: string;
+            name: string;
+            price_twd: number;
+            duration_minutes: number;
+            is_active: boolean;
+          }>;
+        } | null;
+        if (cancelled || !response.ok || !Array.isArray(data?.addons)) return;
+        setAddons(
+          data.addons
+            .filter((addon) => addon.id && addon.is_active)
+            .map((addon) => ({
+              id: `addon:${addon.id}`,
+              organizationId,
+              name: `加購｜${addon.name}`,
+              durationMinutes: addon.duration_minutes,
+              category: "加購課程",
+              serviceType: "GENERIC" as const,
+              priceMinor: addon.price_twd,
+              isActive: true,
+            }))
+            .sort((a, b) => a.name.localeCompare(b.name, "zh-Hant")),
+        );
+      } catch {
+        // 加購讀不到時下拉只列主要課程，不擋套餐管理
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [organizationId]);
 
   const load = useCallback(async () => {
     try {
@@ -110,9 +154,13 @@ export function TrialPackageManager({
         .sort((a, b) => a.name.localeCompare(b.name, "zh-Hant")),
     [candidates],
   );
+  const allCandidates = useMemo(
+    () => [...activeCandidates, ...addons],
+    [activeCandidates, addons],
+  );
 
   function optionsFor(selectedId: string, editing?: TrialPackageSummary) {
-    const options = [...activeCandidates];
+    const options = [...allCandidates];
     if (selectedId && !options.some((service) => service.id === selectedId)) {
       const current = editing?.components.find(
         (component) => component.serviceId === selectedId,
@@ -147,8 +195,8 @@ export function TrialPackageManager({
     // 新增時：選好 A、B 自動帶總時間與原價合計（還沒手改過才帶），
     // 名稱留空時先帶「A＋B」，都可以再改。
     if (!next.serviceId) {
-      const a = activeCandidates.find((service) => service.id === next.componentA);
-      const b = activeCandidates.find((service) => service.id === next.componentB);
+      const a = allCandidates.find((service) => service.id === next.componentA);
+      const b = allCandidates.find((service) => service.id === next.componentB);
       if (a && b) {
         const duration = String(a.durationMinutes + b.durationMinutes);
         const price =
@@ -161,7 +209,7 @@ export function TrialPackageManager({
         if (price && (!next.priceInput || next.priceInput === autoSum.price)) {
           next.priceInput = price;
         }
-        if (!next.name.trim()) next.name = `${a.name}＋${b.name}`;
+        if (!next.name.trim()) next.name = `${a.name.replace(/^加購｜/, "")}＋${b.name.replace(/^加購｜/, "")}`;
         setAutoSum({ duration, price });
       }
     }
@@ -185,7 +233,7 @@ export function TrialPackageManager({
       : null;
     if (!name) return setError("請輸入套餐名稱");
     if (!draft.componentA || !draft.componentB) {
-      return setError("請選包含課程 A 和 B（兩堂主課程）");
+      return setError("請選包含課程 A 和 B（主要或加購課程）");
     }
     if (draft.componentA === draft.componentB) {
       return setError("包含課程 A 和 B 不能是同一堂，請改選");
@@ -251,7 +299,7 @@ export function TrialPackageManager({
     <div data-trial-package-manager className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="min-w-0 text-[13px] leading-5 text-secondary-text">
-          兩堂主課程一起體驗一次，只扣 1 次全店額度；A、B 單堂同時標已體驗，不能再用體驗價。
+          兩堂課程（主要或加購）一起體驗一次，只扣 1 次全店額度；A、B 同時標已體驗，不能再用體驗價。
         </p>
         <Button
           type="button"
@@ -296,7 +344,7 @@ export function TrialPackageManager({
         <div className="rounded-2xl border border-border bg-surface px-4 py-6 text-center">
           <p className="text-[15px] font-medium text-text">尚未建立體驗套餐</p>
           <p className="mt-1 text-sm text-secondary-text">
-            按「新增體驗套餐」，選兩堂主課程 A、B，填名稱、總時間、原價與體驗價。
+            按「新增體驗套餐」，選兩堂課程 A、B（主要或加購），填名稱、總時間、原價與體驗價。
           </p>
         </div>
       ) : (
@@ -326,7 +374,7 @@ export function TrialPackageManager({
                     </p>
                     {!componentsOk ? (
                       <p className="mt-0.5 text-[12px] font-medium text-[#9c4a2f]">
-                        包含課程設定不完整（需要兩堂啟用中的主課程），請編輯修正；修正前結帳只能原價。
+                        包含課程設定不完整（需要兩堂啟用中的課程），請編輯修正；修正前結帳只能原價。
                       </p>
                     ) : null}
                   </div>
@@ -423,15 +471,31 @@ export function TrialPackageManager({
                   onChange={(event) => pickComponent("componentA", event.target.value)}
                   className={cn(fieldClass, "mt-1.5")}
                 >
-                  <option value="">請選第一堂主課程…</option>
-                  {optionsFor(draft.componentA, editingPackage).map((service) => (
-                    <option key={service.id} value={service.id}>
-                      {service.name} · {service.durationMinutes} 分鐘
-                      {typeof service.priceMinor === "number"
-                        ? ` · ${formatTwd(service.priceMinor)}`
-                        : ""}
-                    </option>
-                  ))}
+                  <option value="">請選第一堂課程…</option>
+                  <optgroup label="主要課程">
+                    {optionsFor(draft.componentA, editingPackage)
+                      .filter((service) => !service.id.startsWith("addon:"))
+                      .map((service) => (
+                        <option key={service.id} value={service.id}>
+                          {service.name} · {service.durationMinutes} 分鐘
+                          {typeof service.priceMinor === "number"
+                            ? ` · ${formatTwd(service.priceMinor)}`
+                            : ""}
+                        </option>
+                      ))}
+                  </optgroup>
+                  <optgroup label="加購課程">
+                    {optionsFor(draft.componentA, editingPackage)
+                      .filter((service) => service.id.startsWith("addon:"))
+                      .map((service) => (
+                        <option key={service.id} value={service.id}>
+                          {service.name} · {service.durationMinutes} 分鐘
+                          {typeof service.priceMinor === "number"
+                            ? ` · ${formatTwd(service.priceMinor)}`
+                            : ""}
+                        </option>
+                      ))}
+                  </optgroup>
                 </select>
               </label>
               <label className={labelClass}>
@@ -442,15 +506,31 @@ export function TrialPackageManager({
                   onChange={(event) => pickComponent("componentB", event.target.value)}
                   className={cn(fieldClass, "mt-1.5")}
                 >
-                  <option value="">請選第二堂主課程…</option>
-                  {optionsFor(draft.componentB, editingPackage).map((service) => (
-                    <option key={service.id} value={service.id}>
-                      {service.name} · {service.durationMinutes} 分鐘
-                      {typeof service.priceMinor === "number"
-                        ? ` · ${formatTwd(service.priceMinor)}`
-                        : ""}
-                    </option>
-                  ))}
+                  <option value="">請選第二堂課程…</option>
+                  <optgroup label="主要課程">
+                    {optionsFor(draft.componentB, editingPackage)
+                      .filter((service) => !service.id.startsWith("addon:"))
+                      .map((service) => (
+                        <option key={service.id} value={service.id}>
+                          {service.name} · {service.durationMinutes} 分鐘
+                          {typeof service.priceMinor === "number"
+                            ? ` · ${formatTwd(service.priceMinor)}`
+                            : ""}
+                        </option>
+                      ))}
+                  </optgroup>
+                  <optgroup label="加購課程">
+                    {optionsFor(draft.componentB, editingPackage)
+                      .filter((service) => service.id.startsWith("addon:"))
+                      .map((service) => (
+                        <option key={service.id} value={service.id}>
+                          {service.name} · {service.durationMinutes} 分鐘
+                          {typeof service.priceMinor === "number"
+                            ? ` · ${formatTwd(service.priceMinor)}`
+                            : ""}
+                        </option>
+                      ))}
+                  </optgroup>
                 </select>
               </label>
               <label className={labelClass}>
