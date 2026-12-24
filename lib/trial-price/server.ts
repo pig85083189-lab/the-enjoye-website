@@ -227,12 +227,12 @@ async function loadTrialContext(draftId: string): Promise<TrialContext> {
       .eq("package_service_id", service.id)
       .order("sort_order");
     if (links.error) {
-      links = await admin
+      links = (await admin
         .from("trial_package_components")
         .select("component_service_id,sort_order")
         .eq("organization_id", draft.organization_id)
         .eq("package_service_id", service.id)
-        .order("sort_order");
+        .order("sort_order")) as typeof links;
     }
     if (links.error) {
       console.error("[trial-price] package_components_failed");
@@ -808,7 +808,7 @@ async function loadPackageSummaries(
     .order("sort_order");
   if (links.error) {
     // 加購元件 SQL 未跑：退回舊欄位，既有套餐照常顯示
-    links = await admin
+    links = (await admin
       .from("trial_package_components")
       .select("package_service_id,component_service_id,sort_order")
       .eq("organization_id", organizationDbId)
@@ -816,7 +816,7 @@ async function loadPackageSummaries(
         "package_service_id",
         packageRows.map((row) => row.id),
       )
-      .order("sort_order");
+      .order("sort_order")) as typeof links;
   }
   if (links.error) {
     console.error("[trial-price] package_list_failed");
@@ -874,7 +874,7 @@ async function loadPackageSummaries(
     isActive: pkg.is_active,
     components: linkRows
       .filter((row) => String(row.package_service_id) === pkg.id)
-      .flatMap((row) => {
+      .flatMap((row): TrialPackageSummary["components"] => {
         if (row.component_addon_id) {
           const addon = addonById.get(String(row.component_addon_id));
           return addon
@@ -887,7 +887,7 @@ async function loadPackageSummaries(
                   priceMinor:
                     typeof addon.price_twd === "number" ? addon.price_twd : null,
                   isActive: addon.is_active === true,
-                  isTrialPackage: false,
+                  isTrialPackage: false as boolean,
                 },
               ]
             : [];
@@ -1149,12 +1149,12 @@ export async function saveTrialPackage(
     .eq("package_service_id", before.id)
     .order("sort_order");
   if (beforeLinks.error) {
-    beforeLinks = await admin
+    beforeLinks = (await admin
       .from("trial_package_components")
       .select("component_service_id,sort_order")
       .eq("organization_id", organizationDbId)
       .eq("package_service_id", before.id)
-      .order("sort_order");
+      .order("sort_order")) as typeof beforeLinks;
   }
   if (beforeLinks.error) {
     console.error("[trial-price] package_read_failed");
