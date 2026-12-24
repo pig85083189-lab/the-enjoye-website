@@ -26,6 +26,13 @@ import {
   validateListCarousel,
 } from "@/lib/tickets/list-carousel";
 import {
+  assignFortuneTiles,
+  fortuneIssuedBy,
+  parseFortuneIssuedBy,
+  planFortuneJourney,
+  type FortuneJourney,
+} from "@/lib/tickets/fortune-board";
+import {
   quoteCourseTicketPurchase,
   quoteTicketRedemption,
   validateRedemptionLines,
@@ -364,6 +371,23 @@ async function insertWalletEntry(db: Db, values: Record<string, unknown>) {
   if (!first.error || !isMissingRedemptionSetup(first.error)) return first;
   const { remaining_balance: _ignored, ...rest } = values;
   return db.from("ticket_wallet_entries").insert(rest).select(select).single();
+}
+
+/**
+ * 一次 insert 多筆 wallet entry（好運環遊獎勵 x2 發兩份）：
+ * 單一 insert 語句原子完成，兩份一起成功或一起失敗，不會只發一份。
+ */
+async function insertWalletEntries(db: Db, values: Record<string, unknown>[]) {
+  const select =
+    "id,member_key,ticket_definition_id,activity_id,status,remaining_uses,payment_reference,issued_by,created_at";
+  const first = await db.from("ticket_wallet_entries").insert(values).select(select);
+  if (!first.error || !isMissingRedemptionSetup(first.error)) return first;
+  const rest = values.map((row) => {
+    const copy = { ...row };
+    delete copy.remaining_balance;
+    return copy;
+  });
+  return db.from("ticket_wallet_entries").insert(rest).select(select);
 }
 
 function ticketFromRow(row: Record<string, unknown>): TicketDefinition {
@@ -957,13 +981,38 @@ export async function POST(req: Request) {
     }
     const duplicate = await db
       .from("ticket_wallet_entries")
-      .select("id")
+      .select("id,ticket_definition_id,issued_by")
       .eq("organization_id", auth.orgId)
       .eq("activity_id", activityId)
       .eq("payment_reference", paymentReference)
-      .limit(1);
+      .limit(10);
     if (duplicate.error) return reply({ error: "抽獎失敗，請稍後再試" }, 503);
     if (duplicate.data?.length) {
+      // 好運環遊特殊格冪等回復：同一筆付款重送（例如網路中斷後重按）
+      // 不重抽、不重發，回傳已發結果與 x2 倍數，畫面可直接顯示。
+      const fortuneTag = duplicate.data
+        .map((row) => parseFortuneIssuedBy(row.issued_by))
+        .find(Boolean);
+      if (activity.gameType === "fortune_board" && fortuneTag) {
+        const existingTicketRow = await db
+          .from("ticket_definitions")
+          .select("*")
+          .eq("organization_id", auth.orgId)
+          .eq("id", duplicate.data[0].ticket_definition_id)
+          .maybeSingle();
+        if (!existingTicketRow.error && existingTicketRow.data) {
+          return reply({
+            alreadyDrawn: true,
+            ticket: ticketFromRow(existingTicketRow.data),
+            walletEntry: duplicate.data[0],
+            walletEntries: duplicate.data,
+            multiplier: fortuneTag.multiplier,
+            journey: null,
+            fortunePosition: fortuneTag.finalTileIndex,
+            gameType: activity.gameType,
+          });
+        }
+      }
       return reply({ error: "這筆付款已經抽過獎了，不能重複抽" }, 409);
     }
     const issued = await db
@@ -993,7 +1042,49 @@ export async function POST(req: Request) {
         409,
       );
     }
-    const inserted = await insertWalletEntry(db, {
+    // 好運環遊特殊格：獎品已依權重／庫存抽好，伺服器再規劃 journey
+    // 決定特殊格連鎖與獎勵 x2。x2 只在特殊格開啟、非儲值活動、且
+    // 該獎品庫存至少剩 2 張時才可能觸發；發兩份同一個資格的票券。
+    let journey: FortuneJourney | null = null;
+    let multiplier: 1 | 2 = 1;
+    const specials = activity.appearance?.gameStyle.fortuneSpecials;
+    if (activity.gameType === "fortune_board" && specials?.enabled) {
+      const definitionRows = await db
+        .from("ticket_definitions")
+        .select("id,name")
+        .eq("organization_id", auth.orgId)
+        .in("id", activity.prizes.map((item) => item.ticketId));
+      if (definitionRows.error) return reply({ error: "抽獎失敗，請稍後再試" }, 503);
+      const nameById = new Map(
+        (definitionRows.data ?? []).map((row) => [String(row.id), String(row.name ?? "")]),
+      );
+      const tiles = assignFortuneTiles(
+        activity.prizes.map((item) => ({
+          name: nameById.get(item.ticketId) ?? "",
+          weight: item.weight,
+        })),
+      );
+      const prizeIndex = activity.prizes.findIndex((item) => item.ticketId === prize.ticketId);
+      const remainingStock = prize.stock - (counts[prize.ticketId] ?? 0);
+      const fromIndex =
+        typeof x.fromIndex === "number" && Number.isInteger(x.fromIndex) &&
+        x.fromIndex >= 0 && x.fromIndex < 20
+          ? x.fromIndex
+          : 0;
+      journey = planFortuneJourney({
+        tiles,
+        prizeIndex,
+        fromIndex,
+        specials,
+        random: Math.random(),
+        allowDouble: !activity.topUpAmount && remainingStock >= 2,
+      });
+      multiplier = journey.multiplier;
+    }
+    const issuedBy = journey
+      ? fortuneIssuedBy(auth.actor, journey)
+      : auth.actor;
+    const walletValues = Array.from({ length: multiplier }, () => ({
       organization_id: auth.orgId,
       member_key: memberKey,
       ticket_definition_id: ticket.id,
@@ -1002,10 +1093,21 @@ export async function POST(req: Request) {
       remaining_uses: ticket.usageLimit,
       remaining_balance: ticket.kind === "stored_value" ? activity.topUpAmount : null,
       payment_reference: paymentReference,
-      issued_by: auth.actor,
+      issued_by: issuedBy,
+    }));
+    const inserted = await insertWalletEntries(db, walletValues);
+    if (inserted.error || !inserted.data?.length)
+      return reply({ error: "發票到會員票券包失敗" }, 503);
+    return reply({
+      alreadyDrawn: false,
+      ticket,
+      walletEntry: inserted.data[0],
+      walletEntries: inserted.data,
+      multiplier,
+      journey,
+      fortunePosition: journey?.finalTileIndex ?? null,
+      gameType: activity.gameType,
     });
-    if (inserted.error) return reply({ error: "發票到會員票券包失敗" }, 503);
-    return reply({ ticket, walletEntry: inserted.data, gameType: activity.gameType });
   }
 
   if (x.action === "directSend") {
