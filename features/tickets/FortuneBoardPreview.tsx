@@ -37,7 +37,6 @@ import {
   assignFortuneTiles,
   DEFAULT_FORTUNE_SPECIALS,
   FORTUNE_BOARD_TILE_COUNT,
-  FORTUNE_SPECIAL_PRESENTATION,
   normalizeFortuneSpecials,
   planFortuneForceJourney,
   planFortuneJourney,
@@ -53,8 +52,18 @@ import {
   FORTUNE_BOARD_ICONS,
   FORTUNE_BOARD_SPIRIT,
   FORTUNE_BOARD_START_ARROW,
+  FORTUNE_SPECIAL_TILE_IMAGES,
   type FortuneBoardIconName,
 } from "./fortune-board-assets";
+
+/** 特殊格圖示：Jun 的圖（前進／飛機／後退／終點大獎）；獎勵x2 沿用既有 gift 圖。 */
+const SPECIAL_TILE_IMAGES: Record<FortuneSpecialType, string> = {
+  forward: FORTUNE_SPECIAL_TILE_IMAGES.forward,
+  plane: FORTUNE_SPECIAL_TILE_IMAGES.plane,
+  double: FORTUNE_BOARD_ICONS.gift,
+  back: FORTUNE_SPECIAL_TILE_IMAGES.back,
+  grand: FORTUNE_SPECIAL_TILE_IMAGES.grand,
+};
 
 export type FortuneBoardPrize = FortunePrizeInput;
 
@@ -667,19 +676,19 @@ export function FortuneBoardPreview({
                     {tile.isGrandPrize ? "★大獎★" : ""}
                   </span>
                   {specialTile || grandTile ? (
-                    <span
+                    <img
+                      src={SPECIAL_TILE_IMAGES[specialTile?.type ?? "grand"]}
+                      alt=""
                       aria-hidden="true"
                       style={{
                         position: "absolute",
-                        left: 0,
-                        right: 0,
-                        top: "20%",
-                        fontSize: "clamp(18px,6.5cqw,28px)",
-                        lineHeight: 1,
+                        left: "14%",
+                        top: "18%",
+                        width: "72%",
+                        height: "48%",
+                        objectFit: "contain",
                       }}
-                    >
-                      {FORTUNE_SPECIAL_PRESENTATION[specialTile?.type ?? "grand"].emoji}
-                    </span>
+                    />
                   ) : (
                   <img
                     src={FORTUNE_BOARD_ICONS[tile.isGrandPrize ? "star" : TILE_ICONS[tile.index % TILE_ICONS.length]]}
@@ -957,9 +966,18 @@ export function FortuneBoardPreview({
                         borderRadius: 999,
                         cursor: animating ? "wait" : "pointer",
                         opacity: animating ? 0.55 : 1,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
                       }}
                     >
-                      {FORTUNE_SPECIAL_PRESENTATION[tile.type].emoji} {tile.label}
+                      <img
+                        src={SPECIAL_TILE_IMAGES[tile.type]}
+                        alt=""
+                        aria-hidden="true"
+                        style={{ width: 20, height: 20, objectFit: "contain" }}
+                      />
+                      {tile.label}
                     </button>
                   ))}
                 {specials.grand.enabled ? (
@@ -977,9 +995,18 @@ export function FortuneBoardPreview({
                       borderRadius: 999,
                       cursor: animating ? "wait" : "pointer",
                       opacity: animating ? 0.55 : 1,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
                     }}
                   >
-                    {FORTUNE_SPECIAL_PRESENTATION.grand.emoji} {specials.grand.label}
+                    <img
+                      src={SPECIAL_TILE_IMAGES.grand}
+                      alt=""
+                      aria-hidden="true"
+                      style={{ width: 20, height: 20, objectFit: "contain" }}
+                    />
+                    {specials.grand.label}
                   </button>
                 ) : null}
               </div>
