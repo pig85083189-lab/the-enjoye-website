@@ -84,7 +84,7 @@ export async function handleLineAiCustomerMessage(
   // the official account are internal), EXCEPT an explicit test message
   // starting with 「測試：」/「測試:」 so the owner can verify the AI from
   // their own bound LINE account. The prefix is stripped before handling.
-  const staffTestMatch = incomingText.match(/^測試\s*[:：]\s*(.+)$/s);
+  const staffTestMatch = incomingText.match(/^測試\s*[:：]\s*([\s\S]+)$/);
   if (await deps.isStaffSender()) {
     if (!staffTestMatch) {
       return { outcome: "SKIPPED_STAFF", category: "unknown", replyText: null, managerNotified: false };
