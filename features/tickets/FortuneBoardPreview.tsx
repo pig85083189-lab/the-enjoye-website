@@ -3,25 +3,42 @@
 /**
  * 療癒森林「好運環遊（大富翁）」棋盤（後台預覽／試玩／店家代抽演出共用）。
  *
- * - trial=true（預設）：中心按鈕是試玩，依獎品池權重模擬擲骰，
- *   明確標示不會真的抽獎、不發票、不扣資格，不打任何 API。
+ * 外觀採 Jun 核准的 v10 棋盤（lucky-tour-interactive-v10.html）：
+ * 木框棋盤、色帶＋圖示的獎品格、四角底圖、森林背景中心、兩顆骰子圖、
+ * 森林精靈棋子逐格跳、粉紅擲骰按鈕、落地中獎卡。美術圖以 data URI
+ * 常數嵌入（fortune-board-assets.ts），不另外上傳圖片檔。
+ *
+ * - trial=true（預設）：按鈕是試玩，依獎品池權重模擬擲骰，格子顯示
+ *   獎品池的真實獎品名稱；明確標示不會真的抽獎、不發票、不扣資格，
+ *   不打任何 API。
  * - trial=false：不顯示試玩按鈕；父層把伺服器已決定的結果
  *   （resultPrizeIndex + resultNonce 遞增）傳進來，這裡只負責把
- *   骰子、棋子走到對應獎品格（或機會／命運翻牌）演給客人看，
+ *   骰子、精靈走到對應獎品格（或機會／命運翻牌）演給客人看，
  *   動畫結束呼叫 onAnimationDone。結果永遠由伺服器決定，動畫不改結果。
  *
- * 版面：正方形 20 格外圈（6×6 格線），字級用 cqw 跟棋盤寬度縮放，
- * 360px 與 320px 手機寬都不溢出。prefers-reduced-motion 時直接顯示結果。
+ * 棋盤邏輯不變：正方形 20 格外圈（四角 17%、邊格 16.5%×17%），
+ * 獎品分配／目標格／骰子點數都走 lib/tickets/fortune-board，
+ * 字級用 cqw 跟棋盤寬度縮放，360px 與 320px 手機寬都不溢出。
+ * prefers-reduced-motion 時直接顯示結果。
  */
+
+/* eslint-disable @next/next/no-img-element -- v10 美術圖是 data URI 常數，不走 next/image 最佳化 */
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
-  FORTUNE_BOARD_COLORS,
   assignFortuneTiles,
   fortuneTargetForPrize,
-  fortuneTileGridPosition,
   type FortunePrizeInput,
 } from "@/lib/tickets/fortune-board";
+import {
+  FORTUNE_BOARD_BACKGROUND,
+  FORTUNE_BOARD_CORNER_IMAGES,
+  FORTUNE_BOARD_DICE_FACES,
+  FORTUNE_BOARD_ICONS,
+  FORTUNE_BOARD_SPIRIT,
+  FORTUNE_BOARD_START_ARROW,
+  type FortuneBoardIconName,
+} from "./fortune-board-assets";
 
 export type FortuneBoardPrize = FortunePrizeInput;
 
@@ -32,53 +49,64 @@ const SAMPLE_PRIZES: FortuneBoardPrize[] = [
   { name: "好禮 6折券", weight: 10 },
 ];
 
-const SPECIAL_SYMBOLS: Record<string, string> = {
-  start: "⚑",
-  chance: "？",
-  fate: "✦",
-  luck: "福",
+/** v10 色帶顏色（依格子順序輪替）。 */
+const BAND_COLORS = ["#f6c453", "#8fce6e", "#f28b82", "#ffd94d", "#f7a8b8", "#a8c8ec", "#b39ddb"];
+
+/** v10 一般格圖示（依格子順序輪替）。 */
+const TILE_ICONS: FortuneBoardIconName[] = ["gift", "clover", "question", "star", "sakura", "rainbow"];
+
+/** 角落特殊格底圖（起點用箭頭，不用底圖）。 */
+const CORNER_IMAGES: Record<string, string> = {
+  chance: FORTUNE_BOARD_CORNER_IMAGES.fountain,
+  fate: FORTUNE_BOARD_CORNER_IMAGES.forest,
+  luck: FORTUNE_BOARD_CORNER_IMAGES.tent,
 };
 
-function DiceFace({ value, rolling }: { value: number; rolling: boolean }) {
-  const dots: Record<number, number[]> = {
-    1: [4],
-    2: [0, 8],
-    3: [0, 4, 8],
-    4: [0, 2, 6, 8],
-    5: [0, 2, 4, 6, 8],
-    6: [0, 2, 3, 5, 6, 8],
-  };
+type TileRect = { left: number; top: number; width: number; height: number };
+
+/**
+ * 20 格在棋盤上的位置（百分比，v10 比例：角落 17%×17%，
+ * 邊格沿邊 16.5%、深度 17%）。0 起點右下 → 沿底邊往左 →
+ * 5 機會左下 → 沿左邊往上 → 10 命運左上 → 沿頂邊往右 →
+ * 15 好運右上 → 沿右邊往下回起點，與 fortune-board 邏輯一致。
+ */
+function tileRect(index: number): TileRect {
+  const corner = 17;
+  const edge = (100 - corner * 2) / 4; // 16.5
+  const far = 100 - corner; // 83
+  if (index === 0) return { left: far, top: far, width: corner, height: corner };
+  if (index < 5) return { left: far - index * edge, top: far, width: edge, height: corner };
+  if (index === 5) return { left: 0, top: far, width: corner, height: corner };
+  if (index < 10) return { left: 0, top: far - (index - 5) * edge, width: corner, height: edge };
+  if (index === 10) return { left: 0, top: 0, width: corner, height: corner };
+  if (index < 15) return { left: corner + (index - 11) * edge, top: 0, width: edge, height: corner };
+  if (index === 15) return { left: far, top: 0, width: corner, height: corner };
+  return { left: far, top: corner + (index - 16) * edge, width: corner, height: edge };
+}
+
+function DiceImage({
+  value,
+  rolling,
+  onClick,
+}: {
+  value: number;
+  rolling: boolean;
+  onClick?: () => void;
+}) {
   return (
-    <span
-      aria-label={`骰子 ${value} 點`}
+    <img
+      src={FORTUNE_BOARD_DICE_FACES[Math.min(6, Math.max(1, value)) - 1]}
+      alt={`骰子 ${value} 點`}
+      onClick={onClick}
       className={rolling ? "fb-dice-tumble" : undefined}
       style={{
-        display: "grid",
-        gridTemplateColumns: "repeat(3, 1fr)",
-        gridTemplateRows: "repeat(3, 1fr)",
-        width: "clamp(30px, 11cqw, 46px)",
-        height: "clamp(30px, 11cqw, 46px)",
-        padding: "18%",
-        boxSizing: "border-box",
-        background: "#fffdf5",
-        border: "2px solid #c9a227",
-        borderRadius: "22%",
-        boxShadow: "0 3px 8px rgba(20,52,42,.35)",
+        width: "14cqw",
+        height: "14cqw",
+        objectFit: "contain",
+        filter: "drop-shadow(0 8px 10px rgba(60,50,20,.35))",
+        cursor: onClick ? "pointer" : undefined,
       }}
-    >
-      {Array.from({ length: 9 }, (_, i) => (
-        <span
-          key={i}
-          style={{
-            placeSelf: "center",
-            width: "72%",
-            height: "72%",
-            borderRadius: "50%",
-            background: (dots[value] ?? []).includes(i) ? "#1e4a3a" : "transparent",
-          }}
-        />
-      ))}
-    </span>
+    />
   );
 }
 
@@ -102,17 +130,18 @@ export function FortuneBoardPreview({
   const usingSample = prizes.length === 0;
   const pool = usingSample ? SAMPLE_PRIZES : prizes;
   const tiles = useMemo(() => assignFortuneTiles(pool), [pool]);
+  const defaultStatus = idleStatus ?? "森林精靈等你擲骰子 🌿";
 
   const [tokenIndex, setTokenIndex] = useState(0);
   const [dice, setDice] = useState<[number, number]>([6, 6]);
   const [phase, setPhase] = useState<"idle" | "rolling" | "hopping" | "landed">("idle");
   const [trail, setTrail] = useState<number[]>([]);
   const [landedIndex, setLandedIndex] = useState<number | null>(null);
-  const [flipText, setFlipText] = useState<string | null>(null);
-  const [confettiSeed, setConfettiSeed] = useState(0);
-  const [status, setStatus] = useState(
-    idleStatus ?? "擲兩顆骰子，停在哪一格就抽中那格的好禮。",
+  const [win, setWin] = useState<{ title: string; prizeName: string; icon: FortuneBoardIconName } | null>(
+    null,
   );
+  const [confettiSeed, setConfettiSeed] = useState(0);
+  const [status, setStatus] = useState(defaultStatus);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const doneRef = useRef(onAnimationDone);
   doneRef.current = onAnimationDone;
@@ -128,6 +157,23 @@ export function FortuneBoardPreview({
     timers.current.push(setTimeout(fn, ms));
   };
 
+  // 獎品池被編輯（名稱／權重改變）時回到起點，避免舊的中獎卡／落地格殘留。
+  const poolSignature = pool.map((prize) => `${prize.name}|${prize.weight ?? ""}`).join("\n");
+  const lastPoolSignature = useRef(poolSignature);
+  useEffect(() => {
+    if (lastPoolSignature.current === poolSignature) return;
+    lastPoolSignature.current = poolSignature;
+    clearTimers();
+    setPhase("idle");
+    setTokenIndex(0);
+    setTrail([]);
+    setLandedIndex(null);
+    setWin(null);
+    setStatus(defaultStatus);
+    // defaultStatus 只在重置當下讀取，不因它改變而重置。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [poolSignature]);
+
   function runAnimation(prizeIndex: number, statusPrefix: string) {
     clearTimers();
     const target = fortuneTargetForPrize(tiles, prizeIndex, Math.random());
@@ -136,13 +182,20 @@ export function FortuneBoardPreview({
     const finishStatus = target.viaSpecial
       ? `${statusPrefix}停在${specialLabel}格，翻牌抽中「${prizeName}」！`
       : `${statusPrefix}停在「${tiles[target.tileIndex]?.label}」格，抽中「${prizeName}」！`;
+    const winCard = {
+      title: target.viaSpecial
+        ? `停在「${specialLabel}」格，翻牌抽中！`
+        : `停在「${tiles[target.tileIndex]?.label}」格！`,
+      prizeName,
+      icon: TILE_ICONS[target.tileIndex % TILE_ICONS.length],
+    };
     const reduced =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
     setTrail([]);
     setLandedIndex(null);
-    setFlipText(null);
+    setWin(null);
     setTokenIndex(0);
 
     if (reduced) {
@@ -150,7 +203,7 @@ export function FortuneBoardPreview({
       setTokenIndex(target.tileIndex);
       setLandedIndex(target.tileIndex);
       setPhase("landed");
-      if (target.viaSpecial) setFlipText(`${specialLabel}翻牌\n${prizeName}`);
+      setWin(winCard);
       setStatus(finishStatus);
       later(() => doneRef.current?.(), 350);
       return;
@@ -160,7 +213,7 @@ export function FortuneBoardPreview({
     setStatus(`${statusPrefix}骰子滾動中…`);
     const tumble = setInterval(() => {
       setDice([1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)]);
-    }, 90);
+    }, 85);
     timers.current.push(tumble as unknown as ReturnType<typeof setTimeout>);
 
     later(() => {
@@ -168,26 +221,24 @@ export function FortuneBoardPreview({
       setDice(target.dice);
       setPhase("hopping");
       setStatus(
-        `${statusPrefix}擲出 ${target.dice[0]} + ${target.dice[1]} = ${target.steps} 步，棋子出發！`,
+        `${statusPrefix}擲出 ${target.dice[0]} + ${target.dice[1]} = ${target.steps} 步，精靈出發！`,
       );
       for (let step = 1; step <= target.steps; step += 1) {
         later(() => {
           setTokenIndex(step);
           setTrail((prev) => [...prev.slice(-7), step]);
-        }, step * 240);
+        }, step * 300);
       }
       later(
         () => {
           setPhase("landed");
           setLandedIndex(target.tileIndex);
           setConfettiSeed((seed) => seed + 1);
-          if (target.viaSpecial) {
-            later(() => setFlipText(`${specialLabel}翻牌\n${prizeName}`), 350);
-          }
           setStatus(finishStatus);
+          later(() => setWin(winCard), 650);
           later(() => doneRef.current?.(), target.viaSpecial ? 1100 : 700);
         },
-        target.steps * 240 + 260,
+        target.steps * 300 + 320,
       );
     }, 1000);
   }
@@ -223,28 +274,25 @@ export function FortuneBoardPreview({
     runAnimation(prizeIndex, "試玩：");
   }
 
-  const tokenPos = fortuneTileGridPosition(tokenIndex);
-  const tileBackgrounds = [
-    FORTUNE_BOARD_COLORS.tile,
-    FORTUNE_BOARD_COLORS.tileAlt,
-    FORTUNE_BOARD_COLORS.tileWarm,
-  ];
+  const tokenRect = tileRect(tokenIndex);
 
   return (
     <div style={{ width: "100%", maxWidth: 420, margin: "0 auto", containerType: "inline-size" } as CSSProperties}>
       <style>{`
-        @keyframes fb-dice-tumble { 0%{transform:rotate(0) translateY(0)} 25%{transform:rotate(14deg) translateY(-4px)} 50%{transform:rotate(-12deg) translateY(2px)} 75%{transform:rotate(10deg) translateY(-3px)} 100%{transform:rotate(0) translateY(0)} }
-        .fb-dice-tumble { animation: fb-dice-tumble .28s ease-in-out infinite; }
-        @keyframes fb-token-hop { 0%{transform:translateY(0) scale(1)} 45%{transform:translateY(-38%) scale(1.08)} 100%{transform:translateY(0) scale(1)} }
-        .fb-token-hop { animation: fb-token-hop .24s ease-out; }
-        @keyframes fb-land-pulse { 0%{transform:scale(1)} 40%{transform:scale(1.1)} 100%{transform:scale(1.04)} }
-        .fb-land-pulse { animation: fb-land-pulse .55s ease-out forwards; }
-        @keyframes fb-flip-in { 0%{transform:rotateY(90deg) scale(.9);opacity:0} 60%{transform:rotateY(-8deg) scale(1.03);opacity:1} 100%{transform:rotateY(0) scale(1);opacity:1} }
-        .fb-flip-in { animation: fb-flip-in .65s ease-out; }
+        @keyframes fb-dice-tumble { 0%{transform:rotate(0) scale(1)} 50%{transform:translateY(-12%) rotate(14deg) scale(1.08)} 100%{transform:rotate(-10deg) scale(1)} }
+        .fb-dice-tumble { animation: fb-dice-tumble .16s linear infinite; }
+        @keyframes fb-spirit-hop { 0%{transform:translateY(0)} 50%{transform:translateY(-42%)} 100%{transform:translateY(0)} }
+        .fb-spirit-hop { animation: fb-spirit-hop .3s ease-in-out; }
+        @keyframes fb-spirit-bob { from{transform:translateY(0)} to{transform:translateY(-6%)} }
+        .fb-spirit-bob { animation: fb-spirit-bob 1.1s ease-in-out infinite alternate; }
+        @keyframes fb-arrow-nudge { from{transform:scaleX(-1) translateX(-3px)} to{transform:scaleX(-1) translateX(4px)} }
+        .fb-arrow-nudge { animation: fb-arrow-nudge 1s ease-in-out infinite alternate; }
+        @keyframes fb-win-in { 0%{transform:translateY(14px) scale(.94);opacity:0} 100%{transform:translateY(0) scale(1);opacity:1} }
+        .fb-win-in { animation: fb-win-in .35s ease-out; }
         @keyframes fb-confetti-fall { 0%{transform:translate(0,-6%) rotate(0);opacity:1} 100%{transform:translate(var(--fb-x), 340%) rotate(var(--fb-r));opacity:0} }
         .fb-confetti { animation: fb-confetti-fall var(--fb-d) ease-in forwards; }
         @media (prefers-reduced-motion: reduce) {
-          .fb-dice-tumble,.fb-token-hop,.fb-land-pulse,.fb-flip-in,.fb-confetti { animation: none !important; }
+          .fb-dice-tumble,.fb-spirit-hop,.fb-spirit-bob,.fb-arrow-nudge,.fb-win-in,.fb-confetti { animation: none !important; }
         }
       `}</style>
 
@@ -256,250 +304,273 @@ export function FortuneBoardPreview({
           width: "100%",
           aspectRatio: "1 / 1",
           boxSizing: "border-box",
-          background: `radial-gradient(circle at 50% 42%, #1d4a3a 0%, ${FORTUNE_BOARD_COLORS.board} 72%)`,
-          borderRadius: "6cqw",
-          padding: "2.6cqw",
-          boxShadow: "0 14px 30px rgba(20,52,42,.35), inset 0 0 0 2px rgba(212,175,55,.55)",
+          background: "#8a6a48",
+          border: "4px solid #8a6a48",
+          borderRadius: 14,
+          boxShadow: "0 10px 30px rgba(60,80,40,.35)",
           overflow: "hidden",
         }}
       >
-        {/* 療癒森林裝飾：角落葉影（純裝飾，不擋格子） */}
-        <span aria-hidden="true" style={{ position: "absolute", top: "-3%", left: "-2%", fontSize: "13cqw", opacity: 0.16, transform: "rotate(-24deg)", pointerEvents: "none" }}>🌿</span>
-        <span aria-hidden="true" style={{ position: "absolute", bottom: "-4%", right: "-2%", fontSize: "13cqw", opacity: 0.16, transform: "rotate(140deg)", pointerEvents: "none" }}>🌿</span>
-
+        {/* 中心：森林背景、標題、兩顆骰子、狀態 */}
         <div
           style={{
-            position: "relative",
-            display: "grid",
-            gridTemplateColumns: "repeat(6, 1fr)",
-            gridTemplateRows: "repeat(6, 1fr)",
-            gap: "1.4cqw",
-            width: "100%",
-            height: "100%",
+            position: "absolute",
+            left: "17%",
+            top: "17%",
+            width: "66%",
+            height: "66%",
+            borderRadius: 10,
+            overflow: "hidden",
+            border: "1.5px solid #a8845c",
+            background: `#cfe3bd url(${FORTUNE_BOARD_BACKGROUND}) center 30% / cover no-repeat`,
+            boxSizing: "border-box",
           }}
         >
-          {tiles.map((tile) => {
-            const pos = fortuneTileGridPosition(tile.index);
-            const isSpecial = tile.kind !== "prize";
-            const trailStep = trail.indexOf(tile.index);
-            const landed = landedIndex === tile.index;
-            return (
-              <div
-                key={tile.index}
-                className={landed ? "fb-land-pulse" : undefined}
-                style={{
-                  gridRow: pos.row + 1,
-                  gridColumn: pos.col + 1,
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 0,
-                  minWidth: 0,
-                  overflow: "hidden",
-                  borderRadius: "2.2cqw",
-                  padding: "0.6cqw",
-                  boxSizing: "border-box",
-                  textAlign: "center",
-                  color: FORTUNE_BOARD_COLORS.ink,
-                  background: tile.isGrandPrize
-                    ? `linear-gradient(150deg,#ffe9a8,${FORTUNE_BOARD_COLORS.grandTile} 60%,#e0a83c)`
-                    : isSpecial
-                      ? tile.kind === "luck"
-                        ? "#fde9b8"
-                        : tile.kind === "chance"
-                          ? FORTUNE_BOARD_COLORS.tileWarm
-                          : FORTUNE_BOARD_COLORS.tileAlt
-                      : tileBackgrounds[tile.index % tileBackgrounds.length],
-                  border: tile.isGrandPrize
-                    ? "2px solid #b8860b"
-                    : isSpecial
-                      ? "2px solid rgba(201,162,39,.75)"
-                      : "1px solid rgba(30,74,58,.18)",
-                  boxShadow: landed
-                    ? "0 0 0 3px #f6c453, 0 6px 14px rgba(0,0,0,.35)"
-                    : trailStep >= 0
-                      ? `inset 0 0 0 2px rgba(212,175,55,${0.35 + (trailStep / Math.max(trail.length, 1)) * 0.55})`
-                      : "0 2px 5px rgba(0,0,0,.18)",
-                  zIndex: landed ? 3 : 1,
-                }}
-              >
-                {isSpecial ? (
-                  <>
-                    <span aria-hidden="true" style={{ fontSize: "clamp(10px,3.4cqw,15px)", lineHeight: 1.1, color: "#8a6d1f", fontWeight: 900 }}>
-                      {SPECIAL_SYMBOLS[tile.kind]}
-                    </span>
-                    <span style={{ fontSize: "clamp(10px,3.6cqw,15px)", lineHeight: 1.15, fontWeight: 900, whiteSpace: "nowrap" }}>
-                      {tile.label}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    {tile.isGrandPrize ? (
-                      <span style={{ fontSize: "clamp(8px,2.7cqw,11px)", lineHeight: 1.1, fontWeight: 900, color: "#7c4a03", letterSpacing: ".12em" }}>
-                        ★大獎★
-                      </span>
-                    ) : (
-                      <span aria-hidden="true" style={{ fontSize: "clamp(8px,2.7cqw,11px)", lineHeight: 1.1, opacity: 0.55 }}>🌱</span>
-                    )}
-                    <span
-                      style={{
-                        fontSize: "clamp(10px,3.8cqw,16px)",
-                        lineHeight: 1.15,
-                        fontWeight: 900,
-                        wordBreak: "break-all",
-                      }}
-                    >
-                      {tile.label}
-                    </span>
-                  </>
-                )}
-              </div>
-            );
-          })}
-
-          {/* 中心：標題、骰子、狀態、試玩按鈕 */}
-          <div
+          <p
             style={{
-              gridRow: "2 / 6",
-              gridColumn: "2 / 6",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: "2cqw",
-              minWidth: 0,
-              borderRadius: "4cqw",
-              padding: "3cqw",
-              boxSizing: "border-box",
+              position: "absolute",
+              top: "6%",
+              left: 0,
+              right: 0,
+              margin: 0,
               textAlign: "center",
-              background: `linear-gradient(165deg,#f7fbf0,${FORTUNE_BOARD_COLORS.centre} 55%,#e2f0d8)`,
-              border: "2px solid rgba(201,162,39,.6)",
-              boxShadow: "inset 0 0 24px rgba(30,74,58,.12)",
-              position: "relative",
-              overflow: "hidden",
+              color: "#2e5d33",
+              fontSize: "clamp(20px,8.5cqw,36px)",
+              lineHeight: 1.15,
+              fontWeight: 900,
+              letterSpacing: ".18em",
+              textShadow: "0 2px 0 rgba(255,255,255,.8), 0 0 18px #fff",
             }}
           >
-            <span aria-hidden="true" style={{ position: "absolute", top: "2%", left: "4%", fontSize: "7cqw", opacity: 0.35 }}>🌿</span>
-            <span aria-hidden="true" style={{ position: "absolute", bottom: "2%", right: "4%", fontSize: "7cqw", opacity: 0.35, transform: "scaleX(-1)" }}>🌿</span>
-            <p style={{ margin: 0, fontSize: "clamp(19px,7.2cqw,32px)", lineHeight: 1.15, fontWeight: 900, color: FORTUNE_BOARD_COLORS.button, letterSpacing: ".06em" }}>
-              好運環遊
-            </p>
-            <div style={{ display: "flex", gap: "3cqw", alignItems: "center" }}>
-              <DiceFace value={dice[0]} rolling={phase === "rolling"} />
-              <DiceFace value={dice[1]} rolling={phase === "rolling"} />
-            </div>
-            <p
-              aria-live="polite"
-              style={{
-                margin: 0,
-                minHeight: "2.6em",
-                fontSize: "clamp(11px,3.5cqw,14px)",
-                lineHeight: 1.35,
-                fontWeight: 700,
-                color: "#33523f",
-                wordBreak: "break-word",
-              }}
-            >
-              {status}
-            </p>
-            {trial ? (
-              <button
-                type="button"
-                onClick={trialRoll}
-                disabled={animating}
-                style={{
-                  border: "2px solid #d4af37",
-                  borderRadius: 999,
-                  padding: "2.4cqw 8cqw",
-                  fontSize: "clamp(14px,4.4cqw,18px)",
-                  fontWeight: 900,
-                  color: "#fffbe6",
-                  background: `linear-gradient(180deg,#2a6350,${FORTUNE_BOARD_COLORS.button})`,
-                  boxShadow: "0 6px 14px rgba(20,52,42,.4)",
-                  cursor: animating ? "wait" : "pointer",
-                  opacity: animating ? 0.65 : 1,
-                  maxWidth: "100%",
-                  whiteSpace: "normal",
-                }}
-              >
-                {animating ? "走棋中…" : buttonText}
-              </button>
-            ) : null}
-
-            {flipText ? (
-              <div
-                className="fb-flip-in"
-                role="status"
-                style={{
-                  position: "absolute",
-                  inset: "12% 10%",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderRadius: "3.5cqw",
-                  padding: "3cqw",
-                  boxSizing: "border-box",
-                  background: "linear-gradient(160deg,#fff7dd,#f6c453)",
-                  border: "3px solid #b8860b",
-                  boxShadow: "0 14px 28px rgba(20,52,42,.45)",
-                  color: "#5c3a02",
-                  fontSize: "clamp(14px,4.6cqw,20px)",
-                  fontWeight: 900,
-                  lineHeight: 1.45,
-                  whiteSpace: "pre-line",
-                  wordBreak: "break-word",
-                }}
-              >
-                🎴 {flipText}
-              </div>
-            ) : null}
+            好運環遊
+          </p>
+          <div
+            style={{
+              position: "absolute",
+              left: 0,
+              right: 0,
+              top: "52%",
+              transform: "translateY(-50%)",
+              display: "flex",
+              justifyContent: "center",
+              gap: "3cqw",
+            }}
+          >
+            <DiceImage value={dice[0]} rolling={phase === "rolling"} onClick={trial ? trialRoll : undefined} />
+            <DiceImage value={dice[1]} rolling={phase === "rolling"} onClick={trial ? trialRoll : undefined} />
           </div>
+          <p
+            aria-live="polite"
+            style={{
+              position: "absolute",
+              left: "4%",
+              right: "4%",
+              bottom: "4%",
+              margin: 0,
+              textAlign: "center",
+              color: "#33512f",
+              fontSize: "clamp(11px,3.8cqw,16px)",
+              lineHeight: 1.35,
+              fontWeight: 800,
+              textShadow: "0 1px 0 #fff, 0 0 12px #fff",
+              wordBreak: "break-word",
+            }}
+          >
+            {status}
+          </p>
         </div>
 
-        {/* 金色福棋子（覆蓋在格子上，逐格跳） */}
+        {/* 20 格外圈 */}
+        {tiles.map((tile) => {
+          const rect = tileRect(tile.index);
+          const isSpecial = tile.kind !== "prize";
+          const prizeName =
+            tile.prizeIndex != null ? (pool[tile.prizeIndex]?.name ?? tile.label) : tile.label;
+          const trailStep = trail.indexOf(tile.index);
+          const landed = landedIndex === tile.index;
+          const glowing = phase === "hopping" && tokenIndex === tile.index;
+          return (
+            <div
+              key={tile.index}
+              title={prizeName}
+              style={{
+                position: "absolute",
+                left: `${rect.left}%`,
+                top: `${rect.top}%`,
+                width: `${rect.width}%`,
+                height: `${rect.height}%`,
+                background: landed ? "#ffe98a" : glowing ? "#fff3b0" : "#fdf6e3",
+                border: "1.5px solid #a8845c",
+                borderRadius: 6,
+                overflow: "hidden",
+                textAlign: "center",
+                boxSizing: "border-box",
+                boxShadow: landed
+                  ? "inset 0 0 0 3px #e08a00, 0 0 22px #ffcf3d"
+                  : glowing
+                    ? "inset 0 0 0 3px #f2b705, 0 0 14px #ffd94d"
+                    : trailStep >= 0
+                      ? `inset 0 0 0 2px rgba(242,183,5,${0.3 + (trailStep / Math.max(trail.length, 1)) * 0.5})`
+                      : undefined,
+                zIndex: landed || glowing ? 3 : 1,
+              }}
+            >
+              {tile.kind === "start" ? (
+                <>
+                  <span
+                    style={{
+                      position: "absolute",
+                      top: "6%",
+                      left: 0,
+                      right: 0,
+                      fontSize: "clamp(13px,4.6cqw,19px)",
+                      fontWeight: 900,
+                      color: "#2e5d33",
+                      letterSpacing: ".12em",
+                      lineHeight: 1.2,
+                    }}
+                  >
+                    起點
+                  </span>
+                  {/* 起點在右下、往左走，箭頭翻面指向行進方向 */}
+                  <img
+                    src={FORTUNE_BOARD_START_ARROW}
+                    alt=""
+                    aria-hidden="true"
+                    className="fb-arrow-nudge"
+                    style={{ position: "absolute", left: "14%", top: "38%", width: "72%" }}
+                  />
+                </>
+              ) : isSpecial ? (
+                <>
+                  <img
+                    src={CORNER_IMAGES[tile.kind]}
+                    alt=""
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      left: 0,
+                      top: 0,
+                      width: "100%",
+                      height: "100%",
+                      objectFit: "cover",
+                    }}
+                  />
+                  <span
+                    style={{
+                      position: "absolute",
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      padding: "2px 0",
+                      background: "rgba(253,246,227,.88)",
+                      fontSize: "clamp(11px,3.8cqw,15px)",
+                      fontWeight: 900,
+                      color: "#5b4632",
+                      lineHeight: 1.2,
+                    }}
+                  >
+                    {tile.label}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      left: 0,
+                      top: 0,
+                      width: "100%",
+                      height: "16%",
+                      background: tile.isGrandPrize
+                        ? "linear-gradient(90deg,#f6c453,#ffd94d,#f6c453)"
+                        : BAND_COLORS[tile.index % BAND_COLORS.length],
+                      borderBottom: "1.5px solid #a8845c",
+                      boxSizing: "border-box",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: "clamp(8px,2.6cqw,11px)",
+                      fontWeight: 900,
+                      color: "#7c4a03",
+                      letterSpacing: ".08em",
+                      lineHeight: 1,
+                    }}
+                  >
+                    {tile.isGrandPrize ? "★大獎★" : ""}
+                  </span>
+                  <img
+                    src={FORTUNE_BOARD_ICONS[tile.isGrandPrize ? "star" : TILE_ICONS[tile.index % TILE_ICONS.length]]}
+                    alt=""
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      left: "16%",
+                      top: "17%",
+                      width: "68%",
+                      height: "46%",
+                      objectFit: "contain",
+                    }}
+                  />
+                  <span
+                    style={{
+                      position: "absolute",
+                      left: "2%",
+                      right: "2%",
+                      bottom: 1,
+                      fontSize: "clamp(10px,3.3cqw,13px)",
+                      fontWeight: 900,
+                      color: "#5b4632",
+                      lineHeight: 1.15,
+                      wordBreak: "break-all",
+                      display: "-webkit-box",
+                      WebkitLineClamp: 2,
+                      WebkitBoxOrient: "vertical",
+                      overflow: "hidden",
+                    }}
+                  >
+                    {prizeName}
+                  </span>
+                </>
+              )}
+            </div>
+          );
+        })}
+
+        {/* 森林精靈棋子（逐格跳） */}
         <div
           aria-hidden="true"
           style={{
             position: "absolute",
-            left: `calc(2.6cqw + (100% - 5.2cqw) * ${(tokenPos.col + 0.5) / 6})`,
-            top: `calc(2.6cqw + (100% - 5.2cqw) * ${(tokenPos.row + 0.5) / 6})`,
-            transform: "translate(-50%,-58%)",
-            transition: "left .24s ease-in-out, top .24s ease-in-out",
-            zIndex: 5,
+            left: `${tokenRect.left + tokenRect.width / 2}%`,
+            top: `${tokenRect.top + tokenRect.height / 2}%`,
+            width: "11%",
+            transform: "translate(-50%,-88%)",
+            transition: phase === "hopping" ? "left .3s ease-in-out, top .3s ease-in-out" : undefined,
+            zIndex: 6,
             pointerEvents: "none",
+            filter: "drop-shadow(0 4px 5px rgba(50,70,30,.45))",
           }}
         >
-          <span
+          <img
             key={tokenIndex}
-            className={phase === "hopping" ? "fb-token-hop" : undefined}
-            style={{
-              display: "grid",
-              placeItems: "center",
-              width: "clamp(24px,8.6cqw,38px)",
-              height: "clamp(24px,8.6cqw,38px)",
-              borderRadius: "50%",
-              background: `radial-gradient(circle at 35% 30%,#fff3c4,${FORTUNE_BOARD_COLORS.token} 62%,#a87f14)`,
-              border: "2px solid #fffbe6",
-              boxShadow: "0 5px 12px rgba(0,0,0,.45)",
-              color: "#5c3a02",
-              fontSize: "clamp(12px,4.4cqw,19px)",
-              fontWeight: 900,
-            }}
-          >
-            福
-          </span>
+            src={FORTUNE_BOARD_SPIRIT}
+            alt=""
+            className={phase === "hopping" ? "fb-spirit-hop" : "fb-spirit-bob"}
+            style={{ width: "100%", display: "block" }}
+          />
         </div>
 
         {/* 落地彩帶 */}
         {confettiSeed > 0 && phase === "landed" ? (
-          <div key={confettiSeed} aria-hidden="true" style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: 6 }}>
+          <div key={confettiSeed} aria-hidden="true" style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: 7 }}>
             {Array.from({ length: 36 }, (_, i) => {
               const rand = (n: number) => {
                 const x = Math.sin(confettiSeed * 127.1 + i * 311.7 + n * 74.7) * 43758.5453;
                 return x - Math.floor(x);
               };
-              const colors = ["#f6c453", "#7fb069", "#f4f8ec", "#e8a2b4", "#2a6350"];
+              const colors = ["#f25c7e", "#ffd94d", "#7ec850", "#5aa9e6", "#f7a8b8", "#ffffff"];
               return (
                 <span
                   key={i}
@@ -524,13 +595,122 @@ export function FortuneBoardPreview({
             })}
           </div>
         ) : null}
+
+        {/* 落地中獎卡（只蓋棋盤，不蓋整個編輯頁） */}
+        {win ? (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              background: "rgba(50,70,40,.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "5cqw",
+              boxSizing: "border-box",
+              zIndex: 8,
+            }}
+          >
+            <div
+              className="fb-win-in"
+              role="status"
+              style={{
+                background: "#fdf6e3",
+                border: "3px solid #d9b878",
+                borderRadius: 22,
+                width: "100%",
+                maxWidth: 320,
+                textAlign: "center",
+                padding: "5cqw 5cqw 6cqw",
+                boxSizing: "border-box",
+                boxShadow: "0 18px 44px rgba(0,0,0,.35)",
+              }}
+            >
+              <img
+                src={FORTUNE_BOARD_ICONS[win.icon]}
+                alt=""
+                aria-hidden="true"
+                style={{ width: "22cqw", height: "22cqw", maxWidth: 96, maxHeight: 96, objectFit: "contain", margin: "0 auto", display: "block" }}
+              />
+              <p style={{ margin: "6px 0", color: "#8a5a1e", fontSize: "clamp(16px,5.2cqw,22px)", fontWeight: 900, lineHeight: 1.3 }}>
+                {win.title}
+              </p>
+              <div
+                style={{
+                  border: "2px dashed #d9a441",
+                  borderRadius: 12,
+                  padding: "10px 8px",
+                  fontWeight: 900,
+                  color: "#b07a1e",
+                  fontSize: "clamp(14px,4.6cqw,19px)",
+                  lineHeight: 1.35,
+                  marginBottom: 16,
+                  background: "#fff8e6",
+                  wordBreak: "break-word",
+                }}
+              >
+                🎟️ {win.prizeName}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (trial) {
+                    trialRoll();
+                  } else {
+                    setWin(null);
+                  }
+                }}
+                style={{
+                  border: "none",
+                  cursor: "pointer",
+                  background: "linear-gradient(#ff8fab,#f25c7e)",
+                  color: "#fff",
+                  fontSize: "clamp(14px,4.4cqw,18px)",
+                  fontWeight: 900,
+                  padding: "12px 36px",
+                  borderRadius: 999,
+                  boxShadow: "0 5px 0 #c93a5c",
+                  maxWidth: "100%",
+                }}
+              >
+                {trial ? "🎲 再玩一次" : "知道了"}
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {trial ? (
-        <p style={{ margin: "8px 0 0", textAlign: "center", fontSize: 12, lineHeight: 1.5, color: "#5b6b5e" }}>
-          {usingSample ? "示意獎品（選好獎品池後格子會換成你的獎品）。" : ""}
-          試玩預覽：按了只會演動畫，不會真的抽獎、不會發票、也不扣資格。
-        </p>
+        <>
+          <button
+            type="button"
+            onClick={trialRoll}
+            disabled={animating}
+            style={{
+              display: "block",
+              margin: "14px auto 0",
+              border: "none",
+              cursor: animating ? "wait" : "pointer",
+              background: "linear-gradient(#ff8fab,#f25c7e)",
+              color: "#fff",
+              fontSize: "clamp(17px,5.4cqw,23px)",
+              fontWeight: 900,
+              letterSpacing: ".12em",
+              padding: "14px 52px",
+              borderRadius: 999,
+              boxShadow: "0 7px 0 #c93a5c, 0 12px 24px rgba(200,60,90,.4)",
+              opacity: animating ? 0.55 : 1,
+              maxWidth: "100%",
+              whiteSpace: "normal",
+            }}
+          >
+            {animating ? "走棋中…" : `🎲 ${buttonText}`}
+          </button>
+          <p style={{ margin: "10px 0 0", textAlign: "center", fontSize: 12, lineHeight: 1.5, color: "#5b6b5e" }}>
+            {usingSample ? "示意獎品（選好獎品池後格子會換成你的獎品）。" : ""}
+            試玩預覽：按了只會演動畫，不會真的抽獎、不會發票、也不扣資格。
+          </p>
+        </>
       ) : null}
     </div>
   );
