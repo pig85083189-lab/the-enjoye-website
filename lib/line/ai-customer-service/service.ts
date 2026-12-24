@@ -75,17 +75,24 @@ export async function handleLineAiCustomerMessage(
   input: { text: string | null; messageType: string | null },
 ): Promise<LineAiHandleResult> {
   const now = deps.now?.() ?? new Date();
-  const rawText = (input.text ?? "").trim().slice(0, LINE_AI_CUSTOMER_TEXT_MAX_CHARS);
-  const isText = input.messageType === "text" && rawText.length > 0;
-  const customerText = isText ? rawText : `（非文字訊息：${input.messageType ?? "unknown"}）`;
-
+  const incomingText = (input.text ?? "").trim().slice(0, LINE_AI_CUSTOMER_TEXT_MAX_CHARS);
   const settings = await deps.loadSettings();
   if (!settings || !settings.enabled) {
     return { outcome: "SKIPPED_DISABLED", category: "unknown", replyText: null, managerNotified: false };
   }
+  // Bound staff/managers are never answered as customers (their messages to
+  // the official account are internal), EXCEPT an explicit test message
+  // starting with 「測試：」/「測試:」 so the owner can verify the AI from
+  // their own bound LINE account. The prefix is stripped before handling.
+  const staffTestMatch = incomingText.match(/^測試\s*[:：]\s*(.+)$/s);
   if (await deps.isStaffSender()) {
-    return { outcome: "SKIPPED_STAFF", category: "unknown", replyText: null, managerNotified: false };
+    if (!staffTestMatch) {
+      return { outcome: "SKIPPED_STAFF", category: "unknown", replyText: null, managerNotified: false };
+    }
   }
+  const rawText = staffTestMatch ? staffTestMatch[1].trim() : incomingText;
+  const isText = input.messageType === "text" && rawText.length > 0;
+  const customerText = isText ? rawText : `（非文字訊息：${input.messageType ?? "unknown"}）`;
 
   const finish = async (entry: LineAiLogEntry): Promise<LineAiHandleResult> => {
     await deps.log(entry).catch(() => undefined);

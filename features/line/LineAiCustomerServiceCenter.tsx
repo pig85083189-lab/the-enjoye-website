@@ -181,7 +181,7 @@ export function LineAiCustomerServiceCenter() {
           checked={settings.enabled}
           onChange={(enabled) => patch({ enabled })}
           title="開啟 AI 客服"
-          description="關閉時 AI 完全不回覆，客人訊息維持真人處理。開啟後記得按下方儲存。"
+          description="關閉時 AI 完全不回覆，客人訊息維持真人處理。開啟後記得按下方儲存。主管自己的 LINE 已綁定、AI 不會回覆；要自己測試請傳「測試：課程多少錢」。"
         />
         <div className="mt-2 grid grid-cols-2 gap-3">
           <div>

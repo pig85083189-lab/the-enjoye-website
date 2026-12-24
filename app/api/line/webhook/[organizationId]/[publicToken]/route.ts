@@ -150,13 +150,16 @@ export async function POST(
         } else if (event.isRedelivery) {
           continue;
         }
-        await handleLineAiWebhookMessage({
+        const aiResult = await handleLineAiWebhookMessage({
           organizationId,
           lineUserId: event.userId!,
           replyToken: event.replyToken,
           text: event.text,
           messageType: event.messageType,
         });
+        // De-identified outcome only (no message text / user id) so a
+        // silent no-reply can be diagnosed from runtime logs.
+        console.info("line-ai outcome", aiResult.outcome);
       }
       if (!hasBindCandidate) return json(200, { ok: true, bound: false });
     } else if (!hasBindCandidate) {
