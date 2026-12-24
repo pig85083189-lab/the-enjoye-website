@@ -12,7 +12,9 @@
  *   獎品池的真實獎品名稱；明確標示不會真的抽獎、不發票、不扣資格，
  *   不打任何 API。連續試玩從上次停留的格子繼續往前走（不回起點），
  *   位置只存在元件 state，重新整理／切換活動（父層以 activityId 當
- *   key 重新掛載）／獎品池被編輯時才回起點。
+ *   key 重新掛載）／獎品池被編輯時才回起點。按擲骰子立刻開始骰子
+ *   動畫（規劃 journey 延後到動畫畫面出現後才算，不讓按鈕先卡住）；
+ *   落地結果卡不會自動消失，按「確認」關掉後才能再擲下一次。
  * - trial=false：不顯示試玩按鈕；父層把伺服器已決定的結果
  *   （resultPrizeIndex + resultNonce 遞增）傳進來，這裡只負責把
  *   骰子、精靈走到對應獎品格（或機會／命運翻牌）演給客人看，
@@ -199,6 +201,11 @@ export function FortuneBoardPreview({
   const doneRef = useRef(onAnimationDone);
   doneRef.current = onAnimationDone;
   const animating = phase === "rolling" || phase === "hopping";
+  // 落地後（含結果卡還沒跳出來、以及結果卡顯示中）都要先按確認，
+  // 才能再擲下一次；棋盤下方的擲骰／特殊格按鈕在這段期間一併鎖住，
+  // 不能繞過結果卡直接重擲。結果卡本身沒有自動消失的計時器。
+  const awaitingConfirm = phase === "landed";
+  const busy = animating || awaitingConfirm;
 
   const clearTimers = () => {
     timers.current.forEach(clearTimeout);
@@ -403,20 +410,45 @@ export function FortuneBoardPreview({
   }, [resultNonce, resultPrizeIndex, resultJourney]);
 
   function trialRoll() {
-    if (animating) return;
-    const prizeIndex = weightedTrialPrizeIndex();
-    const journey = planFortuneJourney({
-      tiles,
-      prizeIndex,
-      fromIndex: tokenIndexRef.current,
-      specials,
-      allowDouble: true,
-    });
-    runJourney(journey, pool[prizeIndex]?.name ?? "獎品", "試玩：");
+    if (busy) return;
+    // 按下去立刻開始骰子動畫：先進 rolling 讓骰子滾起來，抽獎品與
+    // 規劃 journey 的計算延後一小段，等動畫畫面先出現再算，避免
+    // 手機上按了擲骰子卻先卡一下才看到骰子動。runJourney 會接手
+    // 計時器（clearTimers 清掉這裡的滾動 interval，改排正式演出）。
+    setPhase("rolling");
+    setStatus("試玩：骰子滾動中…");
+    const tumble = setInterval(() => {
+      setDice([1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)]);
+    }, 85);
+    timers.current.push(tumble as unknown as ReturnType<typeof setTimeout>);
+    later(() => {
+      try {
+        const prizeIndex = weightedTrialPrizeIndex();
+        const journey = planFortuneJourney({
+          tiles,
+          prizeIndex,
+          fromIndex: tokenIndexRef.current,
+          specials,
+          allowDouble: true,
+        });
+        runJourney(journey, pool[prizeIndex]?.name ?? "獎品", "試玩：");
+      } catch {
+        clearInterval(tumble);
+        setPhase("idle");
+        setStatus("試玩：剛剛沒擲成功，再按一次擲骰子。");
+      }
+    }, 40);
+  }
+
+  // 結果卡確認：只關卡回到待擲狀態，不直接重擲；下一次試玩要再按
+  // 棋盤下方的擲骰子（或特殊格試玩按鈕）。
+  function confirmWin() {
+    setWin(null);
+    setPhase("idle");
   }
 
   function forceTrial(type: FortuneSpecialType) {
-    if (animating) return;
+    if (busy) return;
     const journey = planFortuneForceJourney({ tiles, specials, type });
     if (!journey) return;
     const prizeIndex = journey.prizeIndex ?? weightedTrialPrizeIndex();
@@ -872,13 +904,7 @@ export function FortuneBoardPreview({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  if (trial) {
-                    trialRoll();
-                  } else {
-                    setWin(null);
-                  }
-                }}
+                onClick={confirmWin}
                 style={{
                   border: "none",
                   cursor: "pointer",
@@ -892,7 +918,7 @@ export function FortuneBoardPreview({
                   maxWidth: "100%",
                 }}
               >
-                {trial ? "🎲 再玩一次" : "知道了"}
+                {trial ? "確認" : "知道了"}
               </button>
             </div>
           </div>
@@ -904,12 +930,12 @@ export function FortuneBoardPreview({
           <button
             type="button"
             onClick={trialRoll}
-            disabled={animating}
+            disabled={busy}
             style={{
               display: "block",
               margin: "14px auto 0",
               border: "none",
-              cursor: animating ? "wait" : "pointer",
+              cursor: animating ? "wait" : awaitingConfirm ? "not-allowed" : "pointer",
               background: "linear-gradient(#ff8fab,#f25c7e)",
               color: "#fff",
               fontSize: "clamp(17px,5.4cqw,23px)",
@@ -918,12 +944,12 @@ export function FortuneBoardPreview({
               padding: "14px 52px",
               borderRadius: 999,
               boxShadow: "0 7px 0 #c93a5c, 0 12px 24px rgba(200,60,90,.4)",
-              opacity: animating ? 0.55 : 1,
+              opacity: busy ? 0.55 : 1,
               maxWidth: "100%",
               whiteSpace: "normal",
             }}
           >
-            {animating ? "走棋中…" : `🎲 ${buttonText}`}
+            {animating ? "走棋中…" : awaitingConfirm ? "先確認結果" : `🎲 ${buttonText}`}
           </button>
           <p style={{ margin: "10px 0 0", textAlign: "center", fontSize: 12, lineHeight: 1.5, color: "#5b6b5e" }}>
             {usingSample ? "示意獎品（選好獎品池後格子會換成你的獎品）。" : ""}
@@ -950,7 +976,7 @@ export function FortuneBoardPreview({
                     <button
                       key={tile.type}
                       type="button"
-                      disabled={animating}
+                      disabled={busy}
                       onClick={() => forceTrial(tile.type)}
                       style={{
                         border: "1.5px solid #d9a441",
@@ -960,8 +986,8 @@ export function FortuneBoardPreview({
                         fontSize: 13,
                         padding: "7px 12px",
                         borderRadius: 999,
-                        cursor: animating ? "wait" : "pointer",
-                        opacity: animating ? 0.55 : 1,
+                        cursor: animating ? "wait" : awaitingConfirm ? "not-allowed" : "pointer",
+                        opacity: busy ? 0.55 : 1,
                         display: "inline-flex",
                         alignItems: "center",
                         gap: 6,
@@ -979,7 +1005,7 @@ export function FortuneBoardPreview({
                 {specials.grand.enabled ? (
                   <button
                     type="button"
-                    disabled={animating}
+                    disabled={busy}
                     onClick={() => forceTrial("grand")}
                     style={{
                       border: "1.5px solid #d9a441",
@@ -989,8 +1015,8 @@ export function FortuneBoardPreview({
                       fontSize: 13,
                       padding: "7px 12px",
                       borderRadius: 999,
-                      cursor: animating ? "wait" : "pointer",
-                      opacity: animating ? 0.55 : 1,
+                      cursor: animating ? "wait" : awaitingConfirm ? "not-allowed" : "pointer",
+                      opacity: busy ? 0.55 : 1,
                       display: "inline-flex",
                       alignItems: "center",
                       gap: 6,
