@@ -335,7 +335,7 @@ describe("fortune special tiles (v11)", () => {
               let diceSteps = 0;
               let specialSteps = 0;
               for (const segment of journey.segments) {
-                expect(segment.kind).not.toBe("continue");
+                expect<string>(segment.kind).not.toBe("continue");
                 expect(segment.fromIndex).toBe(current);
                 expect(segment.toIndex).toBe(
                   ((segment.fromIndex + segment.direction * segment.steps) % 20 + 20) % 20,
@@ -390,7 +390,7 @@ describe("fortune special tiles (v11)", () => {
       });
       expect(journey.segments[0].steps === 7 && journey.events.some((e) => e.type === "plane"))
         .toBe(false);
-      expect(journey.segments.some((segment) => segment.kind === "continue")).toBe(false);
+      expect(journey.segments.some((segment) => (segment.kind as string) === "continue")).toBe(false);
       if (!journey.viaFlip) {
         expect(tiles16[journey.finalTileIndex].prizeIndex).toBe(prizeIndex);
       }
