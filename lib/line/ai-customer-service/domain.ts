@@ -238,11 +238,34 @@ export type LineAiCallResultLike =
 
 export type LineAiHistoryTurn = { customerText: string; replyText: string };
 
+/** Staff-taught reply example: customer question + how staff would reply. */
+export type LineAiReplyExample = { customerText: string; staffReply: string };
+export const LINE_AI_MAX_PROMPT_EXAMPLES = 10;
+export const LINE_AI_EXAMPLE_TEXT_MAX_CHARS = 500;
+
+export function normalizeLineAiReplyExamples(
+  raw: Array<Partial<LineAiReplyExample>> | null | undefined,
+): LineAiReplyExample[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LineAiReplyExample[] = [];
+  for (const row of raw) {
+    const customerText = typeof row?.customerText === "string"
+      ? row.customerText.trim().slice(0, LINE_AI_EXAMPLE_TEXT_MAX_CHARS) : "";
+    const staffReply = typeof row?.staffReply === "string"
+      ? row.staffReply.trim().slice(0, LINE_AI_EXAMPLE_TEXT_MAX_CHARS) : "";
+    if (customerText && staffReply) out.push({ customerText, staffReply });
+    if (out.length >= LINE_AI_MAX_PROMPT_EXAMPLES) break;
+  }
+  return out;
+}
+
 export function buildLineAiSystemPrompt(input: {
   settings: LineAiSettings;
   catalog: LineAiCatalogItem[];
+  examples?: LineAiReplyExample[];
 }): string {
   const { settings, catalog } = input;
+  const examples = normalizeLineAiReplyExamples(input.examples);
   const lines: string[] = [
     "你是美容 SPA 店家的 LINE 客服助理，用繁體中文、親切簡短地回覆客人。",
     "你只能根據下方「店家資料」回答。資料裡沒有的，一律不要猜測、不要編造。",
@@ -254,6 +277,14 @@ export function buildLineAiSystemPrompt(input: {
   ];
   if (settings.toneExamples) {
     lines.push(`語氣範例（模仿語氣即可，不要複製裡面的價格或承諾）：\n${settings.toneExamples}`);
+  }
+  if (examples.length) {
+    lines.push(
+      "店家教的回覆範例（客人問類似問題時，參考這種語氣與寫法；範例裡的價格、活動、承諾都不可複製，價格一律以下方店家資料為準）：",
+    );
+    for (const ex of examples) {
+      lines.push(`客人問：${ex.customerText}\n我們會這樣回：${ex.staffReply}`);
+    }
   }
   lines.push("--- 店家資料（唯一可信來源）---");
   if (settings.answerCourses && catalog.length) {

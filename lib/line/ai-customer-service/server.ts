@@ -16,9 +16,13 @@ import {
 } from "@/lib/line/line-push-adapter";
 import { callAnthropicLineAi, isLineAiKeyConfigured } from "./anthropic";
 import {
+  LINE_AI_EXAMPLE_TEXT_MAX_CHARS,
+  LINE_AI_MAX_PROMPT_EXAMPLES,
+  normalizeLineAiReplyExamples,
   normalizeLineAiSettings,
   type LineAiCatalogItem,
   type LineAiCategory,
+  type LineAiReplyExample,
   type LineAiSettings,
 } from "./domain";
 import { handleLineAiCustomerMessage, type LineAiLogEntry } from "./service";
@@ -30,6 +34,9 @@ type Db = NonNullable<ReturnType<typeof createServiceRoleClient>>;
 
 const SETTINGS_TABLE = "line_ai_customer_service_settings";
 const LOG_TABLE = "line_ai_conversations";
+const EXAMPLES_TABLE = "line_ai_reply_examples";
+export const LINE_AI_EXAMPLES_SQL_HINT =
+  "學習功能尚未啟用：請先在 Booking Supabase（the-enjoye-beauty-os-production）執行 LINE AI 學習範例 SQL，再重新整理。";
 const SETTINGS_COLUMNS =
   "organization_id,enabled,service_start_time,service_end_time,answer_courses,answer_store_info,answer_availability,handoff_on_booking,store_address,store_hours_text,store_phone,tone_examples,extra_handoff_keywords,updated_at";
 
@@ -123,6 +130,7 @@ export async function loadLineAiDashboard(organizationId: string) {
     anthropicKeyConfigured: isLineAiKeyConfigured(),
     today: { conversations: 0, aiReplied: 0, handoffs: 0 },
     recent: [] as Array<Record<string, unknown>>,
+    learningReady: false,
   };
   if (!client || !ready) return empty;
   const { startIso, endIso } = taipeiDayBounds();
@@ -142,15 +150,106 @@ export async function loadLineAiDashboard(organizationId: string) {
     .order("created_at", { ascending: false })
     .limit(30);
   const rows = (todayRows.data ?? []) as Array<{ outcome?: string }>;
+  const recentRows = (recent.data ?? []) as Array<Record<string, unknown>>;
+  // Mark conversations already taught. If the examples table does not exist
+  // yet (SQL not run), learningReady=false and the UI shows the SQL hint;
+  // the rest of the dashboard keeps working.
+  let learningReady = true;
+  const learnedIds = new Set<string>();
+  if (recentRows.length) {
+    const taught = await client
+      .from(EXAMPLES_TABLE)
+      .select("conversation_id")
+      .eq("organization_id", organizationId)
+      .in("conversation_id", recentRows.map((r) => String(r.id)));
+    if (taught.error) learningReady = false;
+    else for (const row of (taught.data ?? []) as Array<{ conversation_id?: string }>) {
+      if (row.conversation_id) learnedIds.add(String(row.conversation_id));
+    }
+  }
   return {
     ...empty,
+    learningReady,
     today: {
       conversations: rows.length,
       aiReplied: rows.filter((r) => r.outcome === "AI_REPLIED").length,
       handoffs: rows.filter((r) => r.outcome === "HANDOFF").length,
     },
-    recent: (recent.data ?? []) as Array<Record<string, unknown>>,
+    recent: recentRows.map((r) => ({ ...r, learned: learnedIds.has(String(r.id)) })),
   };
+}
+
+/** Latest staff-taught examples for the prompt. Missing table = no examples. */
+export async function loadLineAiReplyExamples(
+  organizationId: string,
+): Promise<LineAiReplyExample[]> {
+  const client = db();
+  if (!client) return [];
+  const { data, error } = await client
+    .from(EXAMPLES_TABLE)
+    .select("customer_text,staff_reply")
+    .eq("organization_id", organizationId)
+    .order("created_at", { ascending: false })
+    .limit(LINE_AI_MAX_PROMPT_EXAMPLES);
+  if (error || !data) return [];
+  return normalizeLineAiReplyExamples(
+    (data as Array<Record<string, unknown>>).map((row) => ({
+      customerText: String(row.customer_text ?? ""),
+      staffReply: String(row.staff_reply ?? ""),
+    })),
+  );
+}
+
+/**
+ * Save a taught example from a recent conversation. source "rewrite" uses
+ * the staff-written reply; "good" saves the AI reply as a good example.
+ * Only customer question + reply are stored (no LINE user id).
+ */
+export async function saveLineAiReplyExample(input: {
+  organizationId: string;
+  staffId: string;
+  conversationId: string;
+  source: "rewrite" | "good";
+  staffReply?: string;
+}): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
+  const client = db();
+  if (!client) return { ok: false, status: 503, message: "伺服器尚未設定 SUPABASE_SERVICE_ROLE_KEY" };
+  const conv = await client
+    .from(LOG_TABLE)
+    .select("id,customer_text,reply_text")
+    .eq("organization_id", input.organizationId)
+    .eq("id", input.conversationId)
+    .maybeSingle();
+  if (conv.error || !conv.data) {
+    return { ok: false, status: 404, message: "找不到這則對話，請重新整理後再試" };
+  }
+  const row = conv.data as { customer_text?: string; reply_text?: string | null };
+  const customerText = String(row.customer_text ?? "").trim()
+    .slice(0, LINE_AI_EXAMPLE_TEXT_MAX_CHARS);
+  const staffReply = (input.source === "good"
+    ? String(row.reply_text ?? "")
+    : String(input.staffReply ?? "")).trim().slice(0, LINE_AI_EXAMPLE_TEXT_MAX_CHARS);
+  if (!customerText) return { ok: false, status: 400, message: "這則對話沒有客人訊息，無法學習" };
+  if (!staffReply) {
+    return {
+      ok: false, status: 400,
+      message: input.source === "good" ? "這則還沒有 AI 回覆，不能標記回得很好" : "請先寫下如果是我們會怎麼回復",
+    };
+  }
+  const { error } = await client.from(EXAMPLES_TABLE).upsert(
+    {
+      organization_id: input.organizationId,
+      conversation_id: input.conversationId,
+      customer_text: customerText,
+      staff_reply: staffReply,
+      source: input.source,
+      created_by_staff_id: input.staffId,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "organization_id,conversation_id" },
+  );
+  if (error) return { ok: false, status: 503, message: LINE_AI_EXAMPLES_SQL_HINT };
+  return { ok: true };
 }
 
 async function loadCatalog(
@@ -353,6 +452,7 @@ export async function handleLineAiWebhookMessage(input: {
       },
       isStaffSender: () => isStaffSender(client, organizationId, lineUserId),
       loadCatalog: () => loadCatalog(client, organizationId),
+      loadExamples: () => loadLineAiReplyExamples(organizationId),
       loadHistory: async () => {
         const { data, error } = await client
           .from(LOG_TABLE)
