@@ -1063,6 +1063,9 @@ export function ActivityAppearanceClient() {
                 ) : null}
                 {gameType === "fortune_board" ? (
                   <FortuneBoardPreview
+                    // 切換活動就重新掛載：試玩精靈回到起點，不帶著上一個
+                    // 活動停留的格子；同一活動內連續試玩則從上次停留格繼續。
+                    key={activityId || "fortune-board-preview"}
                     prizes={(activity?.prizes ?? []).map((prize) => ({
                       name: ticketNames[prize.ticketId] || "獎品票券",
                       weight: prize.weight,
