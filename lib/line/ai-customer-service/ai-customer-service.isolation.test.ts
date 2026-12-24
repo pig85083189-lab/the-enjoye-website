@@ -253,10 +253,21 @@ describe("LINE AI 客服 handling (mock AI)", () => {
   it("does not answer bound staff/manager senders", async () => {
     const { deps: d, sent } = deps({ isStaffSender: async () => true });
     const result = await handleLineAiCustomerMessage(d, {
-      text: "測試訊息",
+      text: "孕媽咪 SPA 多少錢",
       messageType: "text",
     });
     expect(result.outcome).toBe("SKIPPED_STAFF");
     expect(sent).toHaveLength(0);
+  });
+
+  it("answers bound staff test messages with the 測試： prefix", async () => {
+    const { deps: d, sent, logged } = deps({ isStaffSender: async () => true });
+    const result = await handleLineAiCustomerMessage(d, {
+      text: "測試：臉部保濕課程多少錢",
+      messageType: "text",
+    });
+    expect(result.outcome).toBe("AI_REPLIED");
+    expect(sent).toHaveLength(1);
+    expect(logged[0]?.customerText).toBe("臉部保濕課程多少錢");
   });
 });
