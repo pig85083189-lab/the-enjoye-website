@@ -228,6 +228,8 @@ export type LineAiCatalogItem = {
   name: string;
   /** NT$ integer (price_minor in Booking services). Null = price not set. */
   priceTwd: number | null;
+  /** First-trial price (trial_price_minor) when trial enabled; else null. */
+  trialPriceTwd: number | null;
   durationMinutes: number | null;
   category: string | null;
 };
@@ -270,6 +272,7 @@ export function buildLineAiSystemPrompt(input: {
     "你是美容 SPA 店家的 LINE 客服助理，用繁體中文、親切簡短地回覆客人。",
     "你只能根據下方「店家資料」回答。資料裡沒有的，一律不要猜測、不要編造。",
     "價格只能引用店家資料裡的金額；資料沒有價格就說需要真人確認。",
+    "課程有首次體驗價時，報價要同時講原價與首次體驗價；沒有體驗價的課程不要編造體驗價。客人能不能用體驗價、剩餘次數以會員系統顯示為準，不要保證一定可用。",
     "不提供折扣、不承諾退款、不保證療效、不做醫療判斷。",
     "預約：只能詢問客人想做的課程與希望的日期時段，並說明時段需由主管確認；絕對不能說已經預約成功或保證有空位。",
     "客訴、退款、身體狀況、折扣要求：一律轉真人（confident=false）。",
@@ -290,10 +293,11 @@ export function buildLineAiSystemPrompt(input: {
   if (settings.answerCourses && catalog.length) {
     lines.push("課程與價格（後台資料）：");
     for (const item of catalog) {
-      const price = item.priceTwd === null ? "價格需真人確認" : `NT$${item.priceTwd.toLocaleString("en-US")}`;
+      const price = item.priceTwd === null ? "價格需真人確認" : `原價 NT$${item.priceTwd.toLocaleString("en-US")}`;
+      const trial = item.trialPriceTwd === null || item.trialPriceTwd === undefined ? "" : `，首次體驗價 NT$${item.trialPriceTwd.toLocaleString("en-US")}（能否使用與剩餘次數以會員系統顯示為準）`;
       const duration = item.durationMinutes ? `，約 ${item.durationMinutes} 分鐘` : "";
       const category = item.category ? `（${item.category}）` : "";
-      lines.push(`- ${item.name}${category}：${price}${duration}`);
+      lines.push(`- ${item.name}${category}：${price}${trial}${duration}`);
     }
   } else {
     lines.push("課程與價格：目前沒有可提供的資料，相關問題請轉真人。");
@@ -371,7 +375,9 @@ export function findUngroundedPrice(
   catalog: LineAiCatalogItem[],
 ): number | null {
   const allowed = new Set(
-    catalog.map((i) => i.priceTwd).filter((v): v is number => v !== null),
+    catalog
+      .flatMap((i) => [i.priceTwd, i.trialPriceTwd])
+      .filter((v): v is number => v !== null && v !== undefined),
   );
   const pattern = /(?:NT\$|\$)\s*([\d,]+)|([\d,]+)\s*元/g;
   let match: RegExpExecArray | null;

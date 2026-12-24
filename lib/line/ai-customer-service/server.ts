@@ -265,7 +265,7 @@ async function loadCatalog(
   const orgDbId = String((org.data[0] as { id: string }).id);
   const { data, error } = await client
     .from("services")
-    .select("name,price_minor,duration_minutes,category,is_active")
+    .select("name,price_minor,trial_price_enabled,trial_price_minor,duration_minutes,category,is_active")
     .eq("organization_id", orgDbId)
     .eq("is_active", true)
     .order("name")
@@ -278,6 +278,12 @@ async function loadCatalog(
       priceTwd:
         typeof row.price_minor === "number" && row.price_minor >= 0
           ? Math.round(row.price_minor)
+          : null,
+      trialPriceTwd:
+        row.trial_price_enabled === true &&
+        typeof row.trial_price_minor === "number" &&
+        row.trial_price_minor >= 0
+          ? Math.round(row.trial_price_minor)
           : null,
       durationMinutes:
         typeof row.duration_minutes === "number" && row.duration_minutes > 0

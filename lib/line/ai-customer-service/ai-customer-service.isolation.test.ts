@@ -8,8 +8,8 @@ import {
 import { handleLineAiCustomerMessage, type LineAiDeps } from "./service";
 
 const CATALOG = [
-  { name: "臉部保濕課程", priceTwd: 1800, durationMinutes: 60, category: "臉部" },
-  { name: "身體放鬆課程", priceTwd: 2200, durationMinutes: 90, category: "身體" },
+  { name: "臉部保濕課程", priceTwd: 1800, trialPriceTwd: 999, durationMinutes: 60, category: "臉部" },
+  { name: "身體放鬆課程", priceTwd: 2200, trialPriceTwd: null, durationMinutes: 90, category: "身體" },
 ];
 
 function settings(partial: Partial<LineAiSettings> = {}): LineAiSettings {
@@ -343,5 +343,20 @@ describe("LINE AI 學習範例 (mock AI)", () => {
     expect(result.category).toBe("refund");
     expect(callAi).not.toHaveBeenCalled();
     expect(notified).toHaveLength(1);
+  });
+});
+
+describe("trial price", () => {
+  it("prompt includes trial price only when enabled", async () => {
+    const { buildLineAiSystemPrompt, normalizeLineAiSettings } = await import("./domain");
+    const prompt = buildLineAiSystemPrompt({ settings: normalizeLineAiSettings({ enabled: true }), catalog: CATALOG });
+    expect(prompt).toContain("首次體驗價 NT$999");
+    expect(prompt).toContain("以會員系統顯示為準");
+    expect(prompt).not.toContain("身體放鬆課程（身體）：原價 NT$2,200，首次體驗價");
+  });
+  it("trial amount is grounded, invented amount blocked", async () => {
+    const { findUngroundedPrice } = await import("./domain");
+    expect(findUngroundedPrice("原價 NT$1,800，首次體驗價 NT$999", CATALOG)).toBeNull();
+    expect(findUngroundedPrice("體驗價 NT$888", CATALOG)).toBe(888);
   });
 });
