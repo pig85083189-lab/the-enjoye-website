@@ -62,13 +62,26 @@ export async function callAnthropicLineAi(input: {
       },
       body: JSON.stringify({
         model,
-        max_tokens: 600,
-        temperature: 0.2,
+        // Haiku 5.5 adaptive thinking counts toward max_tokens; leave headroom.
+        max_tokens: 1200,
+        // No temperature/top_p/top_k: Haiku 5.5 rejects non-default
+        // sampling parameters with HTTP 400. Steer tone via the prompt.
         system: input.systemPrompt,
         messages,
       }),
     });
-    if (!response.ok) return { ok: false, reason: "api_error", model };
+    if (!response.ok) {
+      const detail = (await response.json().catch(() => null)) as {
+        error?: { type?: string; message?: string };
+      } | null;
+      console.error(
+        "line-ai anthropic error",
+        response.status,
+        detail?.error?.type ?? "",
+        (detail?.error?.message ?? "").slice(0, 200),
+      );
+      return { ok: false, reason: "api_error", model };
+    }
     const body = (await response.json().catch(() => null)) as {
       content?: Array<{ type?: string; text?: string }>;
     } | null;
