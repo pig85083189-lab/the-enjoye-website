@@ -310,6 +310,101 @@ describe("fortune special tiles (v11)", () => {
     }
   });
 
+  it("movement is exact: total hops = dice + special effects, no extra continue hops", () => {
+    // Jun 實測 bug：飛機 +6 後精靈又多跳很多格（沒有停到其他特殊格），
+    // 原因是 planner 用 continue 段硬湊到獎品格。現在只選精確停在
+    // 抽中獎品格／翻牌角落的骰子路線，總步數一步不多。
+    const pools = [
+      oil,
+      Array.from({ length: 16 }, (_, i) => ({
+        name: `課程單堂 $${(1000 + i * 100).toLocaleString("en-US")}券`,
+        weight: 16 - i,
+      })),
+      Array.from({ length: 20 }, (_, i) => ({ name: `獎品${i}`, weight: 20 - i })),
+    ];
+    for (const pool of pools) {
+      const poolTiles = assignFortuneTiles(pool);
+      for (let prizeIndex = 0; prizeIndex < pool.length; prizeIndex += 1) {
+        for (let fromIndex = 0; fromIndex < 20; fromIndex += 1) {
+          for (const allowDouble of [true, false]) {
+            for (const random of [0, 0.17, 0.42, 0.71, 0.99]) {
+              const journey = planFortuneJourney({
+                tiles: poolTiles, prizeIndex, fromIndex, specials, random, allowDouble,
+              });
+              let current = journey.fromIndex;
+              let diceSteps = 0;
+              let specialSteps = 0;
+              for (const segment of journey.segments) {
+                expect(segment.kind).not.toBe("continue");
+                expect(segment.fromIndex).toBe(current);
+                expect(segment.toIndex).toBe(
+                  ((segment.fromIndex + segment.direction * segment.steps) % 20 + 20) % 20,
+                );
+                if (segment.kind === "dice") {
+                  diceSteps += segment.steps;
+                  expect(segment.dice![0] + segment.dice![1]).toBe(segment.steps);
+                }
+                if (segment.kind === "move") {
+                  specialSteps += segment.steps;
+                  const config = specials.tiles.find((tile) => tile.type === segment.specialType);
+                  expect(config?.index).toBe(segment.fromIndex);
+                  expect(config?.steps).toBe(segment.steps);
+                }
+                if (segment.kind === "banner") expect(segment.steps).toBe(0);
+                current = segment.toIndex;
+              }
+              expect(current).toBe(journey.finalTileIndex);
+              const totalHops = journey.segments.reduce((sum, segment) => sum + segment.steps, 0);
+              expect(totalHops).toBe(diceSteps + specialSteps);
+              if (journey.viaFlip) {
+                expect([5, 10, 15]).toContain(journey.finalTileIndex);
+              } else {
+                expect(poolTiles[journey.finalTileIndex].prizeIndex).toBe(prizeIndex);
+              }
+              if (journey.multiplier === 2) {
+                // x2 只在精確停在 x2 格、且格子底下就是抽中獎品時觸發。
+                expect(journey.finalTileIndex).toBe(9);
+                expect(poolTiles[9].prizeIndex).toBe(prizeIndex);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("video regression: plane +6 never continues extra hops to reach the prize tile", () => {
+    // 影片情境（16 種獎品、每種 1 格）：從第 16 格擲 7 步停前進格（3）
+    // → 前進 3 格到搭飛機（6）→ 飛機 +6 到第 12 格，舊版再多跳 15 格
+    // 到第 7 格的獎品。現在這條路線整條不選，改選其他骰子點數。
+    const pool16 = Array.from({ length: 16 }, (_, i) => ({
+      name: `課程單堂 $${(1000 + i * 100).toLocaleString("en-US")}券`,
+      weight: 16 - i,
+    }));
+    const tiles16 = assignFortuneTiles(pool16);
+    const prizeIndex = tiles16[7].prizeIndex!;
+    for (let step = 0; step < 100; step += 1) {
+      const journey = planFortuneJourney({
+        tiles: tiles16, prizeIndex, fromIndex: 16, specials,
+        random: step / 100, allowDouble: true,
+      });
+      expect(journey.segments[0].steps === 7 && journey.events.some((e) => e.type === "plane"))
+        .toBe(false);
+      expect(journey.segments.some((segment) => segment.kind === "continue")).toBe(false);
+      if (!journey.viaFlip) {
+        expect(tiles16[journey.finalTileIndex].prizeIndex).toBe(prizeIndex);
+      }
+    }
+    // 強制踩飛機：1 步踩上飛機格 + 飛機 6 格 = 共 7 步，精確停大獎格。
+    const plane = planFortuneForceJourney({ tiles, specials, type: "plane" })!;
+    expect(plane.segments.map((segment) => [segment.kind, segment.fromIndex, segment.toIndex, segment.steps]))
+      .toEqual([
+        ["force", 5, 6, 1],
+        ["move", 6, 12, 6],
+        ["banner", 12, 12, 0],
+      ]);
+  });
+
   it("allowDouble=false never plans a double journey (stock / stored-value guard)", () => {
     for (let prizeIndex = 0; prizeIndex < oil.length; prizeIndex += 1) {
       for (let fromIndex = 0; fromIndex < 20; fromIndex += 1) {

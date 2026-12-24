@@ -335,6 +335,11 @@ export function fortuneTargetForPrize(
  * - 終點大獎：不是固定格號，就是棋盤上最稀有獎品的金色大獎格；
  *   只有抽中大獎獎品、最後停在金格時才觸發橫幅，獎品仍是獎品池
  *   的大獎，不另外發明一張「終點大獎券」。
+ * - 移動步數精確：總移動 = 骰子步數 + 特殊格效果步數，一步不多、
+ *   一步不少。特殊格移動後停在非抽中獎品格時，這條骰子路線整條
+ *   不選（改選其他骰子點數），不會再「好運繼續走」多跳幾格硬湊
+ *   到獎品格——Jun 實測飛機 +6 後又多跳 15 格就是這個 bug。沒有
+ *   任何精確路線停在抽中獎品格時，改停機會／命運／好運角落翻牌。
  * - 位置跨抽保留：journey.fromIndex 是這次出發格、finalTileIndex
  *   是下次出發格。會員站由伺服器從該會員在該活動最新一筆帶
  *   fortune tag 的 wallet entry 讀 finalTileIndex（見下方 tag
@@ -519,7 +524,7 @@ export function validateFortuneSpecials(value: unknown): string | null {
 }
 
 export type FortuneJourneySegment = {
-  kind: "dice" | "move" | "banner" | "continue" | "force";
+  kind: "dice" | "move" | "banner" | "force";
   fromIndex: number;
   toIndex: number;
   /** 絕對步數；banner 段為 0。 */
@@ -573,7 +578,6 @@ function resolveFortuneJourney(input: {
   let prizeIndex = input.prizeIndex;
   let multiplier: 1 | 2 = 1;
   let chainCount = 0;
-  let firstLanding = true;
 
   const finish = (finalTileIndex: number, viaFlip: boolean, isGrand: boolean): FortuneJourney => ({
     fromIndex: input.fromIndex,
@@ -586,41 +590,6 @@ function resolveFortuneJourney(input: {
     segments,
     events,
   });
-
-  // 特殊格移動後停在非抽中獎品格：精靈繼續往前走到抽中獎品格
-  // （獎品不在棋盤上時走到最近的翻牌角落），經過的格子不觸發。
-  const continueToFinal = (): FortuneJourney => {
-    for (let distance = 1; distance < FORTUNE_BOARD_TILE_COUNT; distance += 1) {
-      const index = wrapTile(current + distance);
-      if (prizeIndex != null && tiles[index]?.prizeIndex === prizeIndex) {
-        segments.push({
-          kind: "continue", fromIndex: current, toIndex: index, steps: distance,
-          direction: 1, dice: null, specialType: null, label: null, banner: null,
-        });
-        const isGrand = tiles[index].isGrandPrize && specials.grand.enabled && specials.enabled;
-        if (isGrand && chainCount < specials.chainLimit) {
-          chainCount += 1;
-          events.push({ type: "grand", tileIndex: index, label: specials.grand.label, banner: specials.grand.banner });
-          segments.push({
-            kind: "banner", fromIndex: index, toIndex: index, steps: 0, direction: 1,
-            dice: null, specialType: "grand", label: specials.grand.label, banner: specials.grand.banner,
-          });
-        }
-        return finish(index, false, isGrand);
-      }
-    }
-    for (let distance = 1; distance < FORTUNE_BOARD_TILE_COUNT; distance += 1) {
-      const index = wrapTile(current + distance);
-      if (tiles[index]?.kind === "chance" || tiles[index]?.kind === "fate" || tiles[index]?.kind === "luck") {
-        segments.push({
-          kind: "continue", fromIndex: current, toIndex: index, steps: distance,
-          direction: 1, dice: null, specialType: null, label: null, banner: null,
-        });
-        return finish(index, true, false);
-      }
-    }
-    return finish(current, true, false);
-  };
 
   for (let guard = 0; guard < 30; guard += 1) {
     const tile = tiles[current];
@@ -660,8 +629,10 @@ function resolveFortuneJourney(input: {
           prizeIndex = tile.prizeIndex;
           return finish(current, false, false);
         }
+        // x2 格底下的獎品不是抽中獎品：不選這條路線（不演 x2 後
+        // 再多走幾格去湊獎品格），改選其他骰子點數。
         if (tile.prizeIndex === prizeIndex) return finish(current, false, false);
-        return continueToFinal();
+        return null;
       }
       const direction: 1 | -1 = special.type === "back" ? -1 : 1;
       const toIndex = wrapTile(current + direction * special.steps);
@@ -672,12 +643,17 @@ function resolveFortuneJourney(input: {
         dice: null, specialType: special.type, label: special.label, banner: special.banner,
       });
       current = toIndex;
-      firstLanding = false;
       continue;
     }
 
     if (tile.kind === "chance" || tile.kind === "fate" || tile.kind === "luck") {
       return finish(current, true, false);
+    }
+    if (tile.kind === "start") {
+      // 起點不是獎品格也不是翻牌角落：正式／試玩擲骰不選這條路線，
+      // 改選其他骰子點數。只有試玩強制踩格連鎖剛好停回起點時，
+      // 才停在起點翻牌揭曉（步數仍精確，不多走）。
+      return prizeIndex == null ? finish(current, true, false) : null;
     }
     if (prizeIndex == null) {
       // 試玩強制踩格：停在哪格就是哪格的獎品（v11 demo 語意）。
@@ -685,10 +661,9 @@ function resolveFortuneJourney(input: {
       return finish(current, false, false);
     }
     if (tile.prizeIndex === prizeIndex) return finish(current, false, false);
-    // 骰子第一落點必須是抽中獎品格／特殊格／翻牌角落；普通非抽中
-    // 格不選這條路徑。特殊格移動後的落點才用 continue 走到獎品格。
-    if (firstLanding) return null;
-    return continueToFinal();
+    // 停在非抽中獎品格（骰子直接停、或特殊格移動後停）：整條路線
+    // 不選，改選其他骰子點數。絕不多走幾格硬湊到獎品格。
+    return null;
   }
   return null;
 }
@@ -696,18 +671,19 @@ function resolveFortuneJourney(input: {
 /**
  * 已抽中獎品時規劃整段 journey：從 fromIndex 擲兩顆骰子走 2–12 步，
  * 第一落點候選依兩顆骰子點數機率加權（點數越接近 7 越常出現），
- * 落點觸發特殊格就連鎖，最後一定停在抽中獎品格或翻牌角落。
+ * 落點觸發特殊格就連鎖。只選「骰子＋特殊格效果精確停在抽中獎品格
+ * 或翻牌角落」的路線，總移動步數與畫面演出完全一致，不多跳。
  * 有直接停獎品格的候選時不選翻牌候選（與既有 fortuneTargetForPrize
  * 相同原則）。random 注入方便測試（0 到 1，不含 1）。
  * allowDouble=false 時不會選觸發獎勵 x2 的路徑（庫存只剩 1 張、
  * 儲值活動、或特殊格未開啟時伺服器必須傳 false）。
  */
 /**
- * 獎勵 x2 路徑的候選權重校準：journey 候選只挑「停獎品格／特殊格／
- * 翻牌」的落點，若照骰子機率原樣加權，x2 會被放大到約兩成抽獎
- * 多發一份票（demo 約 5%）。x2 是真的多發票，所以觸發 x2 的候選
- * 權重乘 0.3，預設設定下約 6–8% 抽獎發兩份；其他特殊格不花成本，
- * 維持原權重常出現。店家可在編輯器看到估算觸發率，也可停用 x2 格。
+ * 獎勵 x2 路徑的候選權重校準：x2 只在精確停在 x2 格、且格子底下
+ * 正好是抽中獎品時觸發。x2 是真的多發票，所以觸發 x2 的候選權重
+ * 乘 0.3 壓低比例（預設設定＋精油獎品池約 3.6% 抽獎發兩份）；
+ * 其他特殊格不花成本，維持原權重。店家可在編輯器看到估算觸發率，
+ * 也可停用 x2 格或把 x2 格移到常見獎品格上提高觸發率。
  */
 export const FORTUNE_DOUBLE_JOURNEY_WEIGHT = 0.3;
 
@@ -807,19 +783,29 @@ export function planFortuneJourney(input: {
     return pool[pool.length - 1].journey;
   }
   // 理論上翻牌角落每 5 格一個、2–12 步一定有候選；走到這裡代表
-  // 設定異常，退回停機會格翻牌，不擋發票。
-  const steps = (5 - fromIndex + FORTUNE_BOARD_TILE_COUNT) % FORTUNE_BOARD_TILE_COUNT || 20;
-  const diceSteps = Math.min(FORTUNE_REACHABLE_MAX, Math.max(FORTUNE_REACHABLE_MIN, steps));
+  // 設定異常（例如特殊格被塞在角落），退回精確停在最近的翻牌角落
+  // 翻牌：骰子步數＝到角落的實際距離，不擋發票、也不多跳。
+  let diceSteps = FORTUNE_REACHABLE_MIN;
+  let flipIndex = wrapTile(fromIndex + diceSteps);
+  for (let steps = FORTUNE_REACHABLE_MIN; steps <= FORTUNE_REACHABLE_MAX; steps += 1) {
+    const index = wrapTile(fromIndex + steps);
+    const kind = input.tiles[index]?.kind;
+    if (kind === "chance" || kind === "fate" || kind === "luck") {
+      diceSteps = steps;
+      flipIndex = index;
+      break;
+    }
+  }
   return {
     fromIndex,
-    finalTileIndex: 5,
+    finalTileIndex: flipIndex,
     prizeIndex: input.prizeIndex,
     multiplier: 1,
     isGrand: false,
     viaFlip: true,
     chainCount: 0,
     segments: [{
-      kind: "dice", fromIndex, toIndex: 5, steps: diceSteps, direction: 1,
+      kind: "dice", fromIndex, toIndex: flipIndex, steps: diceSteps, direction: 1,
       dice: fortuneDiceForSteps(diceSteps) ?? [1, 1],
       specialType: null, label: null, banner: null,
     }],

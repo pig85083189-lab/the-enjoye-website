@@ -25,9 +25,11 @@
  *
  * 特殊格（v11）：specials.enabled 時棋盤顯示前進／搭飛機／獎勵x2／
  * 後退／終點大獎格，試玩多一排「直接踩到」按鈕；journey 由
- * lib/tickets/fortune-board 的 planner 規劃（連鎖上限、橫幅、最後
- * 停抽中獎品格、位置跨抽保留）。店家代抽由伺服器回傳 resultJourney，
- * 這裡照 segments 演出，不自己決定 multiplier。
+ * lib/tickets/fortune-board 的 planner 規劃（連鎖上限、橫幅、位置
+ * 跨抽保留）。總移動＝骰子＋特殊格效果，精確停在抽中獎品格或
+ * 機會／命運／好運角落翻牌，不會多跳幾格硬湊獎品格。店家代抽由
+ * 伺服器回傳 resultJourney，這裡照 segments 演出，不自己決定
+ * multiplier。
  */
 
 /* eslint-disable @next/next/no-img-element -- v10 美術圖是 data URI 常數，不走 next/image 最佳化 */
@@ -359,12 +361,6 @@ export function FortuneBoardPreview({
         );
       } else if (segment.kind === "banner") {
         if (segment.banner) scheduleBanner(segment.banner);
-      } else if (segment.kind === "continue") {
-        later(() => {
-          setPhase("hopping");
-          setStatus(`${statusPrefix}好運繼續走，停在獎品格！`);
-        }, at);
-        scheduleHops(segment.fromIndex, segment.steps, segment.direction, false);
       }
     }
 
@@ -1011,7 +1007,7 @@ export function FortuneBoardPreview({
                 ) : null}
               </div>
               <p style={{ margin: "8px 0 0", fontSize: 12, color: "#6b5638" }}>
-                特殊格會連鎖（最多 {specials.chainLimit} 次），最後停的格子就是抽中的獎品；位置會跨抽保留，不回起點。
+                特殊格會連鎖（最多 {specials.chainLimit} 次）；骰子加特殊格效果精確停在獎品格，或停機會／命運／好運格翻牌，不會多跳。位置會跨抽保留，不回起點。
               </p>
             </div>
           ) : null}
