@@ -9,8 +9,11 @@ import {
 import {
   appearanceExamples,
   defaultAppearance,
+  GAME_BACKGROUND_ACCEPT,
+  gameBackgroundMediaKind,
   isKnownDefaultButton,
   normalizeAppearance,
+  resolveAppearanceUpload,
   wheelLabelLayout,
   type ActivityAppearance,
 } from "@/lib/tickets/ticket-appearance";
@@ -69,6 +72,8 @@ export function ActivityAppearanceClient() {
   const [carouselMessage, setCarouselMessage] = useState("");
   const [carouselSaving, setCarouselSaving] = useState(false);
   const [carouselUploadingId, setCarouselUploadingId] = useState("");
+  // 遊戲區背景媒體讀不到（網址失效／影片格式不支援）時退回預設卡片底色，不留破圖。
+  const [failedGameBackgroundSrc, setFailedGameBackgroundSrc] = useState("");
 
   const activity = useMemo(
     () => activities.find((item) => item.id === activityId) ?? null,
@@ -189,12 +194,74 @@ export function ActivityAppearanceClient() {
   ) {
     const label =
       kind === "cover" ? "封面圖" : kind === "gameBackground" ? "遊戲區背景圖" : "輪盤背景圖";
+    if (kind === "gameBackground") {
+      // 遊戲區背景支援動態媒體：影片 mp4/webm 10 MB、gif/webp 5 MB、png/jpg 3 MB。
+      const resolved = resolveAppearanceUpload({ type: file.type, name: file.name }, true);
+      if (!resolved) {
+        setMessage("遊戲區背景圖限 png／jpg／webp／gif／mp4／webm。");
+        return;
+      }
+      if (file.size > resolved.maxBytes) {
+        setMessage(
+          "遊戲區背景圖太大：影片限 10 MB、gif／webp 限 5 MB、png／jpg 限 3 MB 以內。",
+        );
+        return;
+      }
+      setUploadingGameBackground(true);
+      try {
+        // 先跟後台拿 signed upload URL，再直傳 Supabase Storage：
+        // 10 MB 影片經 Vercel 函式轉傳會被平台 body 上限（約 4.5 MB）擋下。
+        const signResponse = await fetch("/api/staff/tickets/appearance-media", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "gameBackground",
+            fileName: file.name,
+            mimeType: file.type,
+            size: file.size,
+          }),
+        });
+        const signData = await signResponse.json();
+        if (!signResponse.ok) throw new Error(signData.error ?? "上傳失敗");
+        const uploadForm = new FormData();
+        uploadForm.append("cacheControl", "3600");
+        // 部分手機選影片時 file.type 是空的，補上後台解析的 mime，storage 才存對種類。
+        uploadForm.append(
+          "",
+          file.type === signData.mimeType
+            ? file
+            : new File([file], file.name, { type: signData.mimeType }),
+        );
+        const uploadResponse = await fetch(signData.signedUrl, {
+          method: "PUT",
+          headers: { "x-upsert": "false" },
+          body: uploadForm,
+        });
+        if (!uploadResponse.ok) {
+          const detail = await uploadResponse
+            .json()
+            .then((data) => data?.message ?? data?.error ?? "")
+            .catch(() => "");
+          throw new Error(
+            detail
+              ? `上傳失敗（${detail}）。先用圖片／影片網址，儲存外觀不受影響。`
+              : "上傳失敗。先用圖片／影片網址，儲存外觀不受影響。",
+          );
+        }
+        patch({ gameBackgroundPath: signData.path, gameBackgroundUrl: "" });
+        setMessage(`${label}已上傳，右邊預覽已更新。按儲存活動頁才會存進活動。`);
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "上傳失敗");
+      } finally {
+        setUploadingGameBackground(false);
+      }
+      return;
+    }
     if (file.size > 3 * 1024 * 1024) {
       setMessage(`${label}限 3 MB 以內。`);
       return;
     }
     if (kind === "cover") setUploading(true);
-    else if (kind === "gameBackground") setUploadingGameBackground(true);
     else setUploadingWheelBackground(true);
     try {
       const form = new FormData();
@@ -206,15 +273,12 @@ export function ActivityAppearanceClient() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "上傳失敗");
       if (kind === "cover") patch({ coverPath: data.path, coverUrl: "" });
-      else if (kind === "gameBackground")
-        patch({ gameBackgroundPath: data.path, gameBackgroundUrl: "" });
       else patch({ wheelBackgroundPath: data.path, wheelBackgroundUrl: "" });
       setMessage(`${label}已上傳，右邊預覽已更新。按儲存活動頁才會存進活動。`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "上傳失敗");
     } finally {
       if (kind === "cover") setUploading(false);
-      else if (kind === "gameBackground") setUploadingGameBackground(false);
       else setUploadingWheelBackground(false);
     }
   }
@@ -347,6 +411,9 @@ export function ActivityAppearanceClient() {
     : appearance.gameBackgroundPath
       ? `/api/staff/tickets/appearance-media?path=${encodeURIComponent(appearance.gameBackgroundPath)}`
       : "";
+  const gameBackgroundKind = gameBackgroundMediaKind(gameBackgroundSrc);
+  const showGameBackground =
+    Boolean(gameBackgroundSrc) && failedGameBackgroundSrc !== gameBackgroundSrc;
   const wheelBackgroundSrc = appearance.wheelBackgroundUrl
     ? appearance.wheelBackgroundUrl
     : appearance.wheelBackgroundPath
@@ -656,13 +723,15 @@ export function ActivityAppearanceClient() {
                 鋪滿轉盤／福袋／刮刮樂／好運環遊棋盤所在那一整塊的底圖，跟下面輪盤背景圖不同，
                 兩張分開設定、互不影響。建議尺寸 1080 × 1080（正方形），會裁切填滿遊戲區，
                 上面加半透明遮罩確保文字清楚。沒設定就用預設卡片底色。
+                可上傳動態背景：gif／動態 webp（5 MB 以內）、mp4／webm 影片（10 MB 以內，
+                建議短片循環、無聲）；靜態 png／jpg 限 3 MB。
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <label className="cursor-pointer rounded-xl border border-stone-300 px-4 py-2 text-sm font-bold text-stone-700">
                   {uploadingGameBackground ? "上傳中…" : "上傳遊戲區背景圖"}
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    accept={GAME_BACKGROUND_ACCEPT}
                     className="sr-only"
                     disabled={uploadingGameBackground || !activity}
                     onChange={(e) => {
@@ -674,12 +743,24 @@ export function ActivityAppearanceClient() {
                 </label>
                 {gameBackgroundSrc ? (
                   <>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={gameBackgroundSrc}
-                      alt="遊戲區背景圖預覽"
-                      className="h-12 w-12 rounded-lg object-cover"
-                    />
+                    {gameBackgroundKind === "video" ? (
+                      <video
+                        src={gameBackgroundSrc}
+                        muted
+                        loop
+                        autoPlay
+                        playsInline
+                        aria-label="遊戲區背景影片預覽"
+                        className="h-12 w-12 rounded-lg object-cover"
+                      />
+                    ) : (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={gameBackgroundSrc}
+                        alt="遊戲區背景圖預覽"
+                        className="h-12 w-12 rounded-lg object-cover"
+                      />
+                    )}
                     <button
                       type="button"
                       className="text-sm text-stone-600 underline"
@@ -693,7 +774,7 @@ export function ActivityAppearanceClient() {
               <input
                 className={`${inputClass} mt-2`}
                 value={appearance.gameBackgroundUrl}
-                placeholder="或貼 https 圖片網址（建議 1080 × 1080）"
+                placeholder="或貼 https 網址：圖片／gif／webp／mp4／webm（建議 1080 × 1080）"
                 onChange={(e) =>
                   patch({ gameBackgroundUrl: e.target.value, gameBackgroundPath: "" })
                 }
@@ -1280,15 +1361,50 @@ export function ActivityAppearanceClient() {
                 </div>
 
                 <div
-                  className="mx-3 space-y-3 rounded-3xl bg-cover bg-center px-3 py-4"
+                  className="relative mx-3 overflow-hidden rounded-3xl px-3 py-4"
                   style={{
-                    backgroundImage: gameBackgroundSrc
-                      ? `linear-gradient(180deg, rgba(255,251,243,.55), rgba(250,245,237,.68)), url("${gameBackgroundSrc.replace(/["\\]/g, "")}")`
-                      : undefined,
-                    backgroundColor: gameBackgroundSrc ? undefined : "rgba(255,255,255,.55)",
+                    backgroundColor: showGameBackground
+                      ? undefined
+                      : "rgba(255,255,255,.55)",
                   }}
                   aria-label="遊戲區預覽"
                 >
+                {/* 遊戲區背景：mp4/webm 用影片（靜音循環自動播）、gif/webp/靜態圖用 img；
+                    讀不到就退回預設卡片底色。半透明遮罩確保文字清楚。 */}
+                {showGameBackground && gameBackgroundKind === "video" ? (
+                  <video
+                    key={gameBackgroundSrc}
+                    src={gameBackgroundSrc}
+                    muted
+                    loop
+                    autoPlay
+                    playsInline
+                    aria-hidden="true"
+                    onError={() => setFailedGameBackgroundSrc(gameBackgroundSrc)}
+                    className="absolute inset-0 h-full w-full object-cover"
+                  />
+                ) : showGameBackground ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    key={gameBackgroundSrc}
+                    src={gameBackgroundSrc}
+                    alt=""
+                    aria-hidden="true"
+                    onError={() => setFailedGameBackgroundSrc(gameBackgroundSrc)}
+                    className="absolute inset-0 h-full w-full object-cover"
+                  />
+                ) : null}
+                {showGameBackground ? (
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0"
+                    style={{
+                      background:
+                        "linear-gradient(180deg, rgba(255,251,243,.55), rgba(250,245,237,.68))",
+                    }}
+                  />
+                ) : null}
+                <div className="relative space-y-3">
                 <p
                   className="mx-auto w-fit rounded-full px-5 py-1.5 text-sm font-bold text-white"
                   style={{
@@ -1376,6 +1492,7 @@ export function ActivityAppearanceClient() {
                   {appearance.buttonText}
                 </button>
                 )}
+                </div>
                 </div>
 
                 <div className="mx-3 rounded-2xl bg-white/90 p-4 text-left">
