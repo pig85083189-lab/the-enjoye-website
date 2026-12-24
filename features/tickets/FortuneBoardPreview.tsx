@@ -10,7 +10,9 @@
  *
  * - trial=true（預設）：按鈕是試玩，依獎品池權重模擬擲骰，格子顯示
  *   獎品池的真實獎品名稱；明確標示不會真的抽獎、不發票、不扣資格，
- *   不打任何 API。
+ *   不打任何 API。連續試玩從上次停留的格子繼續往前走（不回起點），
+ *   位置只存在元件 state，重新整理／切換活動（父層以 activityId 當
+ *   key 重新掛載）／獎品池被編輯時才回起點。
  * - trial=false：不顯示試玩按鈕；父層把伺服器已決定的結果
  *   （resultPrizeIndex + resultNonce 遞增）傳進來，這裡只負責把
  *   骰子、精靈走到對應獎品格（或機會／命運翻牌）演給客人看，
@@ -27,8 +29,14 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   assignFortuneTiles,
+  fortuneDiceForSteps,
   fortuneTargetForPrize,
+  FORTUNE_BOARD_TILE_COUNT,
+  FORTUNE_REACHABLE_MAX,
+  FORTUNE_REACHABLE_MIN,
   type FortunePrizeInput,
+  type FortuneTarget,
+  type FortuneTile,
 } from "@/lib/tickets/fortune-board";
 import {
   FORTUNE_BOARD_BACKGROUND,
@@ -82,6 +90,53 @@ function tileRect(index: number): TileRect {
   if (index < 15) return { left: corner + (index - 11) * edge, top: 0, width: edge, height: corner };
   if (index === 15) return { left: far, top: 0, width: corner, height: corner };
   return { left: far, top: corner + (index - 16) * edge, width: corner, height: edge };
+}
+
+/**
+ * 試玩連續擲骰的目標格：獎品先依權重抽好（機率不變），棋子從上次
+ * 停留的格子沿行進方向（底邊往左→左邊往上→頂邊往右→右邊往下）
+ * 走兩顆骰子的 2–12 步，停在該獎品在這個範圍內的一格；範圍內沒有
+ * 該獎品的格子時，改停機會／命運／好運角落格翻牌揭曉（與正式版
+ * fortuneTargetForPrize 停機會／命運翻牌同一套道理，只是出發點不
+ * 再固定是起點，所以好運格也可能在可達範圍）。骰子點數永遠等於
+ * 實際走的步數。第一次試玩出發點是起點，結果與 fortuneTargetForPrize
+ * 相同。
+ */
+function trialTargetForPrize(
+  tiles: FortuneTile[],
+  prizeIndex: number,
+  fromIndex: number,
+): FortuneTarget {
+  const forwardSteps = (toIndex: number) =>
+    (toIndex - fromIndex + FORTUNE_BOARD_TILE_COUNT) % FORTUNE_BOARD_TILE_COUNT;
+  const reachable = (steps: number) =>
+    steps >= FORTUNE_REACHABLE_MIN && steps <= FORTUNE_REACHABLE_MAX;
+  const pick = <T,>(items: T[]): T => items[Math.floor(Math.random() * items.length)];
+
+  const direct = tiles
+    .filter((tile) => tile.prizeIndex === prizeIndex)
+    .map((tile) => ({ tileIndex: tile.index, steps: forwardSteps(tile.index) }))
+    .filter((candidate) => reachable(candidate.steps));
+  if (direct.length) {
+    const chosen = pick(direct);
+    return {
+      tileIndex: chosen.tileIndex,
+      steps: chosen.steps,
+      dice: fortuneDiceForSteps(chosen.steps) ?? [1, 1],
+      viaSpecial: false,
+    };
+  }
+  // 三個翻牌角落每 5 格一個，2–12 步範圍內一定至少有一個可達。
+  const specials = [5, 10, 15]
+    .map((tileIndex) => ({ tileIndex, steps: forwardSteps(tileIndex) }))
+    .filter((candidate) => reachable(candidate.steps));
+  const chosen = pick(specials.length ? specials : [{ tileIndex: 5, steps: forwardSteps(5) || 20 }]);
+  return {
+    tileIndex: chosen.tileIndex,
+    steps: chosen.steps,
+    dice: fortuneDiceForSteps(chosen.steps) ?? [1, 1],
+    viaSpecial: true,
+  };
 }
 
 function DiceImage({
@@ -143,6 +198,12 @@ export function FortuneBoardPreview({
   const [confettiSeed, setConfettiSeed] = useState(0);
   const [status, setStatus] = useState(defaultStatus);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  // 試玩連續擲骰的出發點：上次停留的格子。tokenIndex state 本來就
+  // 會停在落地格，這個 ref 讓下一次試玩同步讀到它，不回起點。
+  const tokenIndexRef = useRef(0);
+  useEffect(() => {
+    tokenIndexRef.current = tokenIndex;
+  }, [tokenIndex]);
   const doneRef = useRef(onAnimationDone);
   doneRef.current = onAnimationDone;
   const animating = phase === "rolling" || phase === "hopping";
@@ -165,6 +226,7 @@ export function FortuneBoardPreview({
     lastPoolSignature.current = poolSignature;
     clearTimers();
     setPhase("idle");
+    tokenIndexRef.current = 0;
     setTokenIndex(0);
     setTrail([]);
     setLandedIndex(null);
@@ -174,9 +236,17 @@ export function FortuneBoardPreview({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [poolSignature]);
 
-  function runAnimation(prizeIndex: number, statusPrefix: string) {
+  function runAnimation(
+    prizeIndex: number,
+    statusPrefix: string,
+    continueFromCurrent = false,
+  ) {
     clearTimers();
-    const target = fortuneTargetForPrize(tiles, prizeIndex, Math.random());
+    // 試玩從上次停留格繼續；店家代抽演出（伺服器結果）維持從起點出發。
+    const fromIndex = continueFromCurrent ? tokenIndexRef.current : 0;
+    const target = continueFromCurrent
+      ? trialTargetForPrize(tiles, prizeIndex, fromIndex)
+      : fortuneTargetForPrize(tiles, prizeIndex, Math.random());
     const prizeName = pool[prizeIndex]?.name ?? "獎品";
     const specialLabel = tiles[target.tileIndex]?.label ?? "";
     const finishStatus = target.viaSpecial
@@ -196,10 +266,12 @@ export function FortuneBoardPreview({
     setTrail([]);
     setLandedIndex(null);
     setWin(null);
-    setTokenIndex(0);
+    tokenIndexRef.current = fromIndex;
+    setTokenIndex(fromIndex);
 
     if (reduced) {
       setDice(target.dice);
+      tokenIndexRef.current = target.tileIndex;
       setTokenIndex(target.tileIndex);
       setLandedIndex(target.tileIndex);
       setPhase("landed");
@@ -225,12 +297,16 @@ export function FortuneBoardPreview({
       );
       for (let step = 1; step <= target.steps; step += 1) {
         later(() => {
-          setTokenIndex(step);
-          setTrail((prev) => [...prev.slice(-7), step]);
+          // 沿行進方向逐格前進，繞過起點時回到 0 再繼續（20 格一圈）。
+          const index = (fromIndex + step) % FORTUNE_BOARD_TILE_COUNT;
+          tokenIndexRef.current = index;
+          setTokenIndex(index);
+          setTrail((prev) => [...prev.slice(-7), index]);
         }, step * 300);
       }
       later(
         () => {
+          tokenIndexRef.current = target.tileIndex;
           setPhase("landed");
           setLandedIndex(target.tileIndex);
           setConfettiSeed((seed) => seed + 1);
@@ -271,7 +347,7 @@ export function FortuneBoardPreview({
     } else {
       prizeIndex = Math.floor(Math.random() * pool.length);
     }
-    runAnimation(prizeIndex, "試玩：");
+    runAnimation(prizeIndex, "試玩：", true);
   }
 
   const tokenRect = tileRect(tokenIndex);
@@ -432,13 +508,24 @@ export function FortuneBoardPreview({
                   >
                     起點
                   </span>
-                  {/* 起點在右下、往左走，箭頭翻面指向行進方向 */}
+                  {/*
+                    起點在右下、精靈沿底邊往左走。原圖箭頭朝右，必須翻面
+                    朝左才跟行進方向一致；翻面寫在基本 transform（不只靠
+                    fb-arrow-nudge 動畫的 keyframes），這樣
+                    prefers-reduced-motion 停用動畫時箭頭還是朝左。
+                  */}
                   <img
                     src={FORTUNE_BOARD_START_ARROW}
                     alt=""
                     aria-hidden="true"
                     className="fb-arrow-nudge"
-                    style={{ position: "absolute", left: "14%", top: "38%", width: "72%" }}
+                    style={{
+                      position: "absolute",
+                      left: "14%",
+                      top: "38%",
+                      width: "72%",
+                      transform: "scaleX(-1)",
+                    }}
                   />
                 </>
               ) : isSpecial ? (
