@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireApprovalActor } from "@/lib/booking-approval/server";
 import {
   loadLineAiDashboard,
+  saveLineAiReplyExample,
   saveLineAiSettings,
 } from "@/lib/line/ai-customer-service/server";
 import { normalizeLineAiSettings } from "@/lib/line/ai-customer-service/domain";
@@ -32,11 +33,24 @@ export async function POST(request: NextRequest) {
     return reply(400, { ok: false, message: "格式錯誤" });
   }
   const body = raw as Record<string, unknown>;
+  const auth = await requireApprovalActor(["OWNER", "MANAGER"]);
+  if (!auth.ok) return reply(auth.status, { ok: false, message: auth.message });
+
+  if (body.action === "save_example" || body.action === "mark_good") {
+    const result = await saveLineAiReplyExample({
+      organizationId: auth.actor.organizationId,
+      staffId: auth.actor.staffId,
+      conversationId: String(body.conversationId ?? ""),
+      source: body.action === "mark_good" ? "good" : "rewrite",
+      staffReply: String(body.staffReply ?? ""),
+    });
+    return result.ok
+      ? reply(200, { ok: true, message: "存好了，AI 會照這樣學" })
+      : reply(result.status, { ok: false, message: result.message });
+  }
   if (body.action !== "save_settings") {
     return reply(400, { ok: false, message: "未知操作" });
   }
-  const auth = await requireApprovalActor(["OWNER", "MANAGER"]);
-  if (!auth.ok) return reply(auth.status, { ok: false, message: auth.message });
 
   const settingsRaw =
     body.settings && typeof body.settings === "object" && !Array.isArray(body.settings)

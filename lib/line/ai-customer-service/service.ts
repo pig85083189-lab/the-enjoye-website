@@ -27,6 +27,7 @@ import {
   type LineAiCategory,
   type LineAiHistoryTurn,
   type LineAiOutcome,
+  type LineAiReplyExample,
   type LineAiSettings,
 } from "./domain";
 
@@ -47,6 +48,8 @@ export type LineAiDeps = {
   isStaffSender: () => Promise<boolean>;
   loadCatalog: () => Promise<LineAiCatalogItem[] | null>;
   loadHistory: () => Promise<LineAiHistoryTurn[]>;
+  /** Staff-taught examples (latest first). Optional; failure = no examples. */
+  loadExamples?: () => Promise<LineAiReplyExample[]>;
   countAiRepliesTodayForCustomer: () => Promise<number>;
   callAi: (input: {
     systemPrompt: string;
@@ -84,7 +87,7 @@ export async function handleLineAiCustomerMessage(
   // the official account are internal), EXCEPT an explicit test message
   // starting with 「測試：」/「測試:」 so the owner can verify the AI from
   // their own bound LINE account. The prefix is stripped before handling.
-  const staffTestMatch = incomingText.match(/^測試\s*[:：]\s*([\s\S]+)$/);
+  const staffTestMatch = incomingText.match(/^測試\s*[:：]\s*(.+)$/s);
   if (await deps.isStaffSender()) {
     if (!staffTestMatch) {
       return { outcome: "SKIPPED_STAFF", category: "unknown", replyText: null, managerNotified: false };
@@ -180,8 +183,11 @@ export async function handleLineAiCustomerMessage(
   }
 
   const history = await deps.loadHistory().catch(() => []);
+  const examples = deps.loadExamples
+    ? await deps.loadExamples().catch(() => [])
+    : [];
   const ai = await deps.callAi({
-    systemPrompt: buildLineAiSystemPrompt({ settings, catalog: catalog ?? [] }),
+    systemPrompt: buildLineAiSystemPrompt({ settings, catalog: catalog ?? [], examples }),
     customerText: rawText,
     history,
   });

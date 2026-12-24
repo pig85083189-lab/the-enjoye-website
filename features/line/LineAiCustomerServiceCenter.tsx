@@ -24,6 +24,7 @@ type Recent = {
   handoff_reason: string | null;
   manager_notified: boolean;
   created_at: string;
+  learned?: boolean;
 };
 type Data = {
   ready: boolean;
@@ -31,6 +32,7 @@ type Data = {
   anthropicKeyConfigured: boolean;
   today: { conversations: number; aiReplied: number; handoffs: number };
   recent: Recent[];
+  learningReady?: boolean;
 };
 
 const CATEGORY_LABEL: Record<string, string> = {
@@ -86,6 +88,9 @@ export function LineAiCustomerServiceCenter() {
   const [message, setMessage] = useState("");
   const [saveMessage, setSaveMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [learnMessages, setLearnMessages] = useState<Record<string, string>>({});
+  const [learningId, setLearningId] = useState("");
 
   const load = useCallback(async () => {
     const res = await fetch("/api/staff/line-ai-customer-service", { cache: "no-store" });
@@ -119,6 +124,32 @@ export function LineAiCustomerServiceCenter() {
       setSaveMessage("儲存失敗，請檢查網路後再試");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function teach(row: Recent, action: "save_example" | "mark_good") {
+    setLearningId(row.id);
+    setLearnMessages((m) => ({ ...m, [row.id]: "" }));
+    try {
+      const res = await fetch("/api/staff/line-ai-customer-service", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          conversationId: row.id,
+          staffReply: drafts[row.id] ?? "",
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      setLearnMessages((m) => ({
+        ...m,
+        [row.id]: body.message ?? (res.ok ? "存好了，AI 會照這樣學" : "儲存失敗"),
+      }));
+      if (res.ok) await load();
+    } catch {
+      setLearnMessages((m) => ({ ...m, [row.id]: "儲存失敗，請檢查網路後再試" }));
+    } finally {
+      setLearningId("");
     }
   }
 
@@ -319,6 +350,15 @@ export function LineAiCustomerServiceCenter() {
 
       <section className={card}>
         <h2 className={label}>最近對話</h2>
+        <p className={hint}>
+          在每則下面寫「如果是我們會怎麼回復」存起來，AI 之後遇到類似問題會參考你們的語氣寫法；價格還是以後台為準。
+        </p>
+        {data.learningReady === false && data.recent.length > 0 && (
+          <p role="status" className="mt-2 rounded-xl bg-amber-100 p-3 text-sm text-amber-900">
+            學習功能尚未啟用：請先在 Booking Supabase（the-enjoye-beauty-os-production）執行 LINE AI
+            學習範例 SQL，再重新整理。
+          </p>
+        )}
         {data.recent.length === 0 && (
           <p className="mt-2 text-sm text-[#8A7364]">目前還沒有 AI 客服對話紀錄。</p>
         )}
@@ -352,6 +392,50 @@ export function LineAiCustomerServiceCenter() {
               {row.reply_text && (
                 <p className="mt-1 text-sm text-[#8A7364]">回覆：{row.reply_text}</p>
               )}
+              <div className="mt-3">
+                <label className={label} htmlFor={`learn-${row.id}`}>
+                  如果是我們會怎麼回復
+                  {row.learned && (
+                    <span className="ml-2 rounded-full bg-[#E4EFE2] px-2 py-0.5 text-xs font-semibold text-[#4F7A4A]">
+                      已學
+                    </span>
+                  )}
+                </label>
+                <textarea
+                  id={`learn-${row.id}`}
+                  value={drafts[row.id] ?? ""}
+                  onChange={(e) => setDrafts((d) => ({ ...d, [row.id]: e.target.value }))}
+                  placeholder="用你們平常回客人的方式寫一句，AI 會照這樣學語氣"
+                  rows={2}
+                  maxLength={500}
+                  className={input}
+                />
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={learningId === row.id}
+                    onClick={() => void teach(row, "save_example")}
+                    className="min-h-11 rounded-full bg-[#C47A7A] px-4 text-sm font-semibold text-white disabled:opacity-50"
+                  >
+                    {learningId === row.id ? "儲存中…" : "存起來，AI 照這樣學"}
+                  </button>
+                  {row.reply_text && (
+                    <button
+                      type="button"
+                      disabled={learningId === row.id}
+                      onClick={() => void teach(row, "mark_good")}
+                      className="min-h-11 rounded-full border border-[#E0D2C4] bg-white px-4 text-sm font-semibold text-[#4A3428] disabled:opacity-50"
+                    >
+                      這則回得很好
+                    </button>
+                  )}
+                  {learnMessages[row.id] && (
+                    <p role="status" className="text-sm font-semibold text-[#4A3428]">
+                      {learnMessages[row.id]}
+                    </p>
+                  )}
+                </div>
+              </div>
             </article>
           ))}
         </div>

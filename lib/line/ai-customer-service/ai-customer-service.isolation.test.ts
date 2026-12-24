@@ -271,3 +271,77 @@ describe("LINE AI 客服 handling (mock AI)", () => {
     expect(logged[0]?.customerText).toBe("臉部保濕課程多少錢");
   });
 });
+
+describe("LINE AI 學習範例 (mock AI)", () => {
+  it("feeds staff-taught examples into the prompt, capped at 10", async () => {
+    let seenPrompt = "";
+    const examples = Array.from({ length: 15 }, (_, i) => ({
+      customerText: `問題${i}`,
+      staffReply: `親愛的，我們會這樣回${i}💕`,
+    }));
+    const { deps: d } = deps({
+      loadExamples: async () => examples,
+      callAi: async (input) => {
+        seenPrompt = input.systemPrompt;
+        return {
+          ok: true as const,
+          model: "mock",
+          text: JSON.stringify({
+            reply: "親愛的，臉部保濕課程 NT$1,800💕",
+            confident: true,
+            intent: "course_price",
+          }),
+        };
+      },
+    });
+    const result = await handleLineAiCustomerMessage(d, {
+      text: "臉部保濕課程多少錢",
+      messageType: "text",
+    });
+    expect(result.outcome).toBe("AI_REPLIED");
+    expect(seenPrompt).toContain("店家教的回覆範例");
+    expect(seenPrompt).toContain("我們會這樣回：親愛的，我們會這樣回0💕");
+    expect(seenPrompt).toContain("價格一律以下方店家資料為準");
+    expect(seenPrompt).not.toContain("問題10");
+  });
+
+  it("still blocks invented prices even when an example mentions one", async () => {
+    const { deps: d, sent, notified } = deps({
+      loadExamples: async () => [
+        { customerText: "多少錢", staffReply: "親愛的只要 NT$999💕" },
+      ],
+      callAi: async () => ({
+        ok: true as const,
+        model: "mock",
+        text: JSON.stringify({
+          reply: "親愛的只要 NT$999💕",
+          confident: true,
+          intent: "course_price",
+        }),
+      }),
+    });
+    const result = await handleLineAiCustomerMessage(d, {
+      text: "臉部保濕課程多少錢",
+      messageType: "text",
+    });
+    expect(result.outcome).toBe("HANDOFF");
+    expect(sent[0]).not.toContain("999");
+    expect(notified[0].reason).toContain("ungrounded_price");
+  });
+
+  it("handoff guardrails unchanged with examples loaded", async () => {
+    const callAi = vi.fn(async () => ({ ok: true as const, model: "mock", text: "{}" }));
+    const { deps: d, notified } = deps({
+      loadExamples: async () => [{ customerText: "退款", staffReply: "好喔退給您" }],
+      callAi,
+    });
+    const result = await handleLineAiCustomerMessage(d, {
+      text: "我要退款",
+      messageType: "text",
+    });
+    expect(result.outcome).toBe("HANDOFF");
+    expect(result.category).toBe("refund");
+    expect(callAi).not.toHaveBeenCalled();
+    expect(notified).toHaveLength(1);
+  });
+});
