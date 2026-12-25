@@ -1505,13 +1505,7 @@ export function ActivityAppearanceClient() {
                 <button
                   type="button"
                   className="w-full rounded-full px-4 py-3.5 font-bold text-white"
-                  style={{
-                    background:
-                      gameType === "wheel"
-                        ? "linear-gradient(180deg,#ef4444,#b91c1c)"
-                        : appearance.primaryColor,
-                    border: gameType === "wheel" ? "2px solid #fbbf24" : undefined,
-                  }}
+                  style={{ background: appearance.primaryColor }}
                 >
                   {appearance.buttonText}
                 </button>
