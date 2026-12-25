@@ -67,6 +67,16 @@ describe("shippingFeeMinor", () => {
       }),
     ).toEqual({ feeMinor: 0, amountToFreeShippingMinor: 0 });
   });
+  it("none (pure virtual) is always free with no threshold progress", () => {
+    expect(
+      shippingFeeMinor({
+        ...base,
+        deliveryMethod: "none",
+        subtotalMinor: 500,
+        discountMinor: 0,
+      }),
+    ).toEqual({ feeMinor: 0, amountToFreeShippingMinor: null });
+  });
   it("null threshold never free", () => {
     expect(
       shippingFeeMinor({
@@ -116,6 +126,17 @@ describe("shopOrderActionBlockReason", () => {
     expect(
       shopOrderActionBlockReason(order({ status: "cancelled" }), "settle"),
     ).toContain("已取消");
+  });
+  it("pure virtual (none) cannot ship; completes after confirm + paid", () => {
+    const virtual = { deliveryMethod: "none" as const, paymentMethod: "transfer" as const };
+    expect(shopOrderActionBlockReason(order(virtual), "ship")).toContain("不用出貨");
+    expect(
+      shopOrderActionBlockReason(order({ ...virtual, status: "pending_confirmation", paymentStatus: "paid", transactionId: "tx" }), "complete"),
+    ).toContain("先確認訂單");
+    expect(shopOrderActionBlockReason(order(virtual), "complete")).toContain("先確認收款");
+    expect(
+      shopOrderActionBlockReason(order({ ...virtual, paymentStatus: "paid", transactionId: "tx" }), "complete"),
+    ).toBeNull();
   });
   it("pending must confirm before ship; complete only after shipped", () => {
     expect(

@@ -10,7 +10,6 @@ import { isAuthUuid } from "@/lib/staff-auth/staff-id";
 import { newId } from "@/lib/repositories/storage";
 import {
   TreatmentAppointmentImmutableError,
-  TreatmentCompletedImmutableError,
   TreatmentCustomerImmutableError,
   TreatmentDuplicateError,
   TreatmentLocationImmutableError,
@@ -208,7 +207,6 @@ export class TreatmentRemoteAdapter {
         type: photo.type,
         createdAt: photo.createdAt,
         hadPreview: Boolean(photo.hadPreview),
-        ...(photo.privateObject === true ? { privateObject: true } : {}),
       })) : [],
       created_at: stamp,
       updated_at: stamp,
@@ -246,9 +244,8 @@ export class TreatmentRemoteAdapter {
         "Client DB UUID does not match the treatment resolved by organization + app_id",
       );
     }
-    if (current.status === "COMPLETED") {
-      throw new TreatmentCompletedImmutableError();
-    }
+    // 紀錄完成後仍可編輯（不鎖死）；編輯保留完成狀態與完成時間。
+    const wasCompleted = current.status === "COMPLETED";
 
     this.assertLocationAuthorized(organizationId, current.location_id);
     const mapped = assertMappedTreatmentDependencies(this.mapper, organizationId, {
@@ -284,8 +281,8 @@ export class TreatmentRemoteAdapter {
       service_id: mapped.serviceDbId,
       staff_id: staffId,
       updated_by: updatedBy,
-      status: "DRAFT",
-      completed_at: null,
+      status: wasCompleted ? "COMPLETED" : "DRAFT",
+      completed_at: wasCompleted ? current.completed_at : null,
     });
 
     const updatedRows = await this.store.updateTreatment({
@@ -319,9 +316,7 @@ export class TreatmentRemoteAdapter {
     if (!current || current.organization_id !== orgDbId) {
       throw new TreatmentWriteNotFoundError();
     }
-    if (current.status === "COMPLETED") {
-      throw new TreatmentCompletedImmutableError();
-    }
+    // 已完成的紀錄可再次儲存編輯內容，不鎖死。
 
     this.assertLocationAuthorized(organizationId, current.location_id);
     const mapped = assertMappedTreatmentDependencies(this.mapper, organizationId, {
@@ -351,7 +346,7 @@ export class TreatmentRemoteAdapter {
       staff_id: staffId,
       updated_by: updatedBy,
       status: toRemoteTreatmentStatus("completed"),
-      completed_at: stamp,
+      completed_at: current.completed_at ?? stamp,
       current_step: "complete",
       furthest_step: "complete",
     });

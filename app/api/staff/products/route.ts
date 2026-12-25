@@ -2,6 +2,12 @@ import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { idPattern } from "@/lib/special-activities/qualification";
 import { isShopNotEnabledError, SHOP_NOT_ENABLED_MESSAGE } from "@/lib/shop/domain";
+import {
+  FULFILLMENT_TYPE_NOT_ENABLED_MESSAGE,
+  isFulfillmentTypeMissingError,
+  normalizeFulfillmentType,
+  type FulfillmentType,
+} from "@/lib/products/domain";
 import { normalizeShopProductImageUrl } from "@/lib/shop/product-image-url";
 import {
   SHOP_VARIANTS_NOT_ENABLED_MESSAGE,
@@ -39,6 +45,7 @@ export async function GET(request: Request) {
     image_url?: string | null; is_shop_visible?: boolean;
     shop_sort?: number; shop_badge?: string | null;
     shop_variants?: ShopVariantGroup[] | null;
+    fulfillment_type?: string | null;
     created_at: string; updated_at: string;
   };
   const catalogQuery = async (columns: string) => {
@@ -50,7 +57,7 @@ export async function GET(request: Request) {
     };
   };
   let [catalog, branches] = await Promise.all([
-    catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,image_url,is_shop_visible,shop_sort,shop_badge,shop_variants,created_at,updated_at"),
+    catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,image_url,is_shop_visible,shop_sort,shop_badge,shop_variants,fulfillment_type,created_at,updated_at"),
     db.from("locations").select("id,app_id").eq("organization_id", org).limit(500),
   ]);
   // Before the shop SQL runs the new columns do not exist; keep the existing
@@ -58,6 +65,11 @@ export async function GET(request: Request) {
   let shopFieldsAvailable = true;
   // Before the variants SQL runs shop_variants does not exist; keep the
   // catalog (and shop fields) readable with variants reported as none.
+  // Before the fulfillment SQL runs fulfillment_type does not exist; keep
+  // the catalog readable and report every product as physical.
+  if (catalog.error && isFulfillmentTypeMissingError(catalog.error)) {
+    catalog = await catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,image_url,is_shop_visible,shop_sort,shop_badge,shop_variants,created_at,updated_at");
+  }
   if (catalog.error && isShopVariantsMissingError(catalog.error)) {
     catalog = await catalogQuery("id,name,description,sku,barcode,category,price_minor,currency,is_active,tracks_inventory,image_url,is_shop_visible,shop_sort,shop_badge,created_at,updated_at");
   }
@@ -94,6 +106,7 @@ export async function GET(request: Request) {
     imageUrl: row.image_url ?? undefined, isShopVisible: row.is_shop_visible === true,
     shopSort: Number(row.shop_sort ?? 0), shopBadge: row.shop_badge ?? undefined,
     shopVariants: Array.isArray(row.shop_variants) ? row.shop_variants : [],
+    fulfillmentType: normalizeFulfillmentType(row.fulfillment_type),
   })), movements });
 }
 
@@ -143,6 +156,15 @@ export async function POST(request: Request) {
     if (!check.ok) return reject(check.error, 400);
     shopVariants = check.value;
   }
+  // 商品類型： absent = keep each product's own type untouched (bulk apply
+  // unticked relies on this); present must be physical/virtual exactly.
+  let fulfillmentType: FulfillmentType | undefined;
+  if (product.fulfillmentType !== undefined) {
+    if (product.fulfillmentType !== "physical" && product.fulfillmentType !== "virtual") {
+      return reject("商品類型請選實體商品或虛擬商品", 400);
+    }
+    fulfillmentType = product.fulfillmentType;
+  }
   const shop = {
     // Deployment/preview-domain product image URLs are SSO-protected
     // and break in the member shop; store the public alias instead.
@@ -172,11 +194,14 @@ export async function POST(request: Request) {
     shop.shopBadge !== "" || shop.shopSort !== 0;
   const variantsTouched = shopVariants !== undefined && shopVariants.length > 0;
   if (typeof body.productId !== "string" || !idPattern.test(body.productId)) return reject("無效商品編號", 400);
-  const save = (withShop: boolean, withVariants = true) => {
+  const save = (withShop: boolean, withVariants = true, withFulfillment = true) => {
     const payload = {
       ...(withShop ? { ...columns, ...shopColumns } : columns),
       ...(withVariants && shopVariants !== undefined
         ? { shop_variants: shopVariants }
+        : {}),
+      ...(withFulfillment && fulfillmentType !== undefined
+        ? { fulfillment_type: fulfillmentType }
         : {}),
     };
     const query = body.action === "create"
@@ -185,17 +210,37 @@ export async function POST(request: Request) {
     return query.select("id").maybeSingle();
   };
   let result = await save(true);
+  if (result.error && isFulfillmentTypeMissingError(result.error)) {
+    // Fulfillment SQL not applied yet: never pretend virtual saved. Plain
+    // physical edits still work (physical is the pre-SQL default).
+    if (fulfillmentType === "virtual") {
+      return reject(FULFILLMENT_TYPE_NOT_ENABLED_MESSAGE, 409);
+    }
+    result = await save(true, true, false);
+  }
   if (result.error && isShopVariantsMissingError(result.error)) {
     // Variants SQL not applied yet: never pretend variants saved. Plain
     // edits (no variants, or variants untouched) still work without them.
     if (variantsTouched) return reject(SHOP_VARIANTS_NOT_ENABLED_MESSAGE, 409);
     result = await save(true, false);
+    if (result.error && isFulfillmentTypeMissingError(result.error)) {
+      if (fulfillmentType === "virtual") {
+        return reject(FULFILLMENT_TYPE_NOT_ENABLED_MESSAGE, 409);
+      }
+      result = await save(true, false, false);
+    }
   }
   if (result.error && isShopNotEnabledError(result.error)) {
     // SQL not applied yet: never pretend shop fields saved. Plain product
     // edits still work when no shop field was touched.
     if (shopTouched) return reject(SHOP_NOT_ENABLED_MESSAGE, 409);
     result = await save(false, false);
+    if (result.error && isFulfillmentTypeMissingError(result.error)) {
+      if (fulfillmentType === "virtual") {
+        return reject(FULFILLMENT_TYPE_NOT_ENABLED_MESSAGE, 409);
+      }
+      result = await save(false, false, false);
+    }
   }
   if (result.error?.code === "23505" && body.action === "create") {
     return reject("商品可能已儲存，請關閉表單後重新整理清單", 409);

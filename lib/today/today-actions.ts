@@ -9,7 +9,6 @@ import {
 } from "@/lib/commerce/appointment-checkout-nav";
 import {
   buildCommerceCheckoutHref,
-  buildCommerceTransactionHref,
   isAppointmentSettledByTransaction,
   resolveCommerceCheckoutEligibility,
 } from "@/lib/commerce/commerce-remote-identity";
@@ -23,8 +22,9 @@ import type { Appointment } from "@/types";
 import type { TreatmentDraft } from "@/types/treatment";
 
 export type TodayPrimaryAction =
-  | { kind: "start_treatment"; href: string; label: string }
-  | { kind: "continue_treatment"; href: string; label: string }
+  | { kind: "start_service"; label: string }
+  | { kind: "fill_record"; href: string; label: string }
+  | { kind: "edit_record"; href: string; label: string }
   | { kind: "checkout"; href: string; label: string }
   | { kind: "view_record"; href: string; label: string }
   | { kind: "none" };
@@ -38,14 +38,8 @@ export function shouldShowTodayPrimaryAction(
   kind: TodayPrimaryAction["kind"],
   readOnly: boolean,
 ): boolean {
-  if (kind === "none") return false;
-  if (!readOnly) return true;
-  return (
-    kind === "start_treatment" ||
-    kind === "continue_treatment" ||
-    kind === "view_record" ||
-    kind === "checkout"
-  );
+  void readOnly;
+  return kind !== "none";
 }
 
 export function hasOpenTreatmentDraft(
@@ -65,7 +59,7 @@ function completedTreatmentHref(
     appointment.customerId,
   );
   const match = list.find((t) => t.appointmentId === appointment.id);
-  return match ? `/staff/treatments/${match.id}` : undefined;
+  return match ? treatmentWorkspaceHref(appointment) : undefined;
 }
 
 export type TodayPrimaryActionOptions = {
@@ -79,7 +73,7 @@ export type TodayPrimaryActionOptions = {
 
 /**
  * Primary CTA for Today cards / briefing panel.
- * Priority when completed: checkout → paid record (treatment if known, else TX).
+ * Flow: 開始服務 → 前往結帳 → 填寫療程紀錄 → 編輯紀錄（不鎖死）。
  */
 export function resolveTodayPrimaryAction(
   appointment: Appointment,
@@ -126,56 +120,41 @@ export function resolveTodayPrimaryAction(
         remoteTreatment?.status === "completed"
           ? `/staff/treatments/${remoteTreatment.id}`
           : completedTreatmentHref(appointment.organizationId, appointment);
-      return {
-        kind: "view_record",
-        href: treatmentHref ?? checkoutNav.href,
-        label: "查看紀錄",
-      };
+      return treatmentHref
+        ? { kind: "edit_record", href: treatmentHref, label: "編輯紀錄" }
+        : { kind: "view_record", href: checkoutNav.href, label: "查看紀錄" };
     }
     if (remoteTreatment?.status === "completed") {
-      return {
-        kind: "view_record",
-        href: `/staff/treatments/${remoteTreatment.id}`,
-        label: "查看紀錄",
-      };
+      return { kind: "edit_record", href: workspace, label: "編輯紀錄" };
+    }
+    if (remoteTreatment?.status === "draft" || openDraft) {
+      return { kind: "fill_record", href: workspace, label: "填寫療程紀錄" };
     }
     return { kind: "none" };
   }
 
   if (isInService || openDraft) {
-    return {
-      kind: "continue_treatment",
-      href: workspace,
-      label: "繼續療程",
-    };
+    if (checkoutNav.kind === "checkout") {
+      return { kind: "checkout", href: checkoutNav.href, label: "前往結帳" };
+    }
+    return { kind: "fill_record", href: workspace, label: "填寫療程紀錄" };
   }
 
-  return {
-    kind: "start_treatment",
-    href: workspace,
-    label: "開始服務",
-  };
+  return { kind: "start_service", label: "開始服務" };
 }
 
 function settledRecordAction(
-  appointmentId: string,
+  appointment: Appointment,
   treatment: TreatmentDraft | null,
   paidAppointmentIds?: ReadonlyMap<string, string>,
 ): TodayPrimaryAction {
-  const transactionId = paidAppointmentIds?.get(appointmentId);
-  if (transactionId) {
-    return {
-      kind: "view_record",
-      href: buildCommerceTransactionHref(transactionId),
-      label: "已結帳",
-    };
-  }
+  const workspace = treatmentWorkspaceHref(appointment);
   if (treatment?.status === "completed") {
-    return {
-      kind: "view_record",
-      href: `/staff/treatments/${treatment.id}`,
-      label: "查看紀錄",
-    };
+    return { kind: "edit_record", href: workspace, label: "編輯紀錄" };
+  }
+  // 已結帳但紀錄未完成（或尚未建立）：待填紀錄，隨時可回來補。
+  if (treatment?.status === "draft" || paidAppointmentIds?.has(appointment.id)) {
+    return { kind: "fill_record", href: workspace, label: "填寫療程紀錄" };
   }
   return { kind: "none" };
 }
@@ -188,11 +167,7 @@ function resolveRemoteCommerceTodayPrimaryAction(
   const workspace = treatmentWorkspaceHref(appointment);
   const treatment = options.remoteTreatment ?? null;
   if (isAppointmentSettledByTransaction(options.paidAppointmentIds, appointment.id)) {
-    return settledRecordAction(
-      appointment.id,
-      treatment,
-      options.paidAppointmentIds,
-    );
+    return settledRecordAction(appointment, treatment, options.paidAppointmentIds);
   }
   const eligibility = resolveCommerceCheckoutEligibility({
     appointmentStatus: status,
@@ -204,11 +179,9 @@ function resolveRemoteCommerceTodayPrimaryAction(
   });
   if (eligibility.eligible && treatment) {
     if (options.allowCheckout === false) {
-      return {
-        kind: "view_record",
-        href: `/staff/treatments/${treatment.id}`,
-        label: "查看紀錄",
-      };
+      return treatment.status === "completed"
+        ? { kind: "edit_record", href: workspace, label: "編輯紀錄" }
+        : { kind: "fill_record", href: workspace, label: "填寫療程紀錄" };
     }
     return {
       kind: "checkout",
@@ -220,28 +193,16 @@ function resolveRemoteCommerceTodayPrimaryAction(
     };
   }
 
+  if (treatment?.status === "completed") {
+    return { kind: "edit_record", href: workspace, label: "編輯紀錄" };
+  }
   const openDraft = treatment?.status === "draft";
   const isInService =
     appointment.status === "in_progress" ||
     status === "IN_SERVICE" ||
     openDraft;
   if (isInService || openDraft) {
-    return {
-      kind: "continue_treatment",
-      href: workspace,
-      label: "繼續療程",
-    };
+    return { kind: "fill_record", href: workspace, label: "填寫療程紀錄" };
   }
-  if (treatment?.status === "completed") {
-    return {
-      kind: "view_record",
-      href: `/staff/treatments/${treatment.id}`,
-      label: "查看紀錄",
-    };
-  }
-  return {
-    kind: "start_treatment",
-    href: workspace,
-    label: "開始服務",
-  };
+  return { kind: "start_service", label: "開始服務" };
 }

@@ -10,9 +10,11 @@
  *   backgroundUrl: string, // 活動頁背景圖 https 網址，"" 表示用預設柔和背景
  *   backgroundPath: string,// 全頁背景圖 storage 路徑（同封面 bucket），"" 表示不用；
  *                          // 建議手機直式 1080×1920，會員站伺服器端換 signed URL
- *   gameBackgroundUrl: string, // 遊戲區背景圖 https 網址（遊戲大區塊底圖），"" 表示用預設卡片底色
+ *   gameBackgroundUrl: string, // 遊戲區背景圖 https 網址（遊戲大區塊底圖），"" 表示用預設卡片底色；
+ *                          // 可為靜態圖／gif／動態 webp／mp4／webm（以副檔名判斷影片）
  *   gameBackgroundPath: string,// 遊戲區背景圖 storage 路徑（同封面 bucket），"" 表示不用；
- *                          // 建議正方形 1080×1080，會員站伺服器端換 signed URL
+ *                          // 建議正方形 1080×1080，會員站伺服器端換 signed URL；
+ *                          // 上傳上限：影片 mp4/webm 10 MB、gif/webp 5 MB、png/jpg 3 MB
  *   wheelBackgroundUrl: string, // 輪盤背景圖 https 網址（轉盤圓形內底圖），"" 表示用粉彩格
  *   wheelBackgroundPath: string,// 輪盤背景圖 storage 路徑（同封面 bucket），"" 表示不用；
  *                          // 建議正方形 1024×1024，會員站伺服器端換 signed URL
@@ -31,10 +33,29 @@
  *     scratchCoverColor: string, // 刮刮樂：刮開前底色 #RRGGBB
  *     scratchImageUrl: string,   // 刮刮樂：刮開前底圖 https 網址，"" 表示不用
  *     scratchText: string,       // 刮刮樂：刮開前文字
- *     directEmoji: string        // 直接發送：票券圖案
+ *     directEmoji: string,       // 直接發送：票券圖案
+ *     fortuneSpecials: {         // 好運環遊特殊格（逐活動開關，預設關閉）
+ *       enabled: boolean,
+ *       chainLimit: number,      // 連鎖上限 1-6，預設 6
+ *       tiles: [{ type: "forward"|"plane"|"double"|"back", enabled: boolean,
+ *                 index: number, // 格號 1-19，不可放角落 0/5/10/15
+ *                 steps: number, // 移動步數 1-12，double 固定 0
+ *                 label: string, banner: string }],
+ *       grand: { enabled: boolean, label: string, banner: string }
+ *              // 終點大獎＝最稀有獎品金格，無固定格號
+ *     }
  *   }
  * }
  */
+
+import {
+  DEFAULT_FORTUNE_SPECIALS,
+  normalizeFortuneSpecials,
+  validateFortuneSpecials,
+  type FortuneSpecialsConfig,
+} from "./fortune-board";
+
+export type { FortuneSpecialsConfig };
 
 export type AppearanceGameType = "buy_bag_draw" | "wheel" | "scratch" | "fortune_board" | "direct";
 export type PrizeDisplay = "tag" | "card";
@@ -65,10 +86,94 @@ export type ActivityAppearance = {
     scratchImageUrl: string;
     scratchText: string;
     directEmoji: string;
+    fortuneSpecials: FortuneSpecialsConfig;
   };
 };
 
 const hexPattern = /^#[0-9a-fA-F]{6}$/;
+
+/**
+ * 遊戲區背景圖動態媒體：gif／動態 webp 用 <img>、mp4／webm 用 <video>，
+ * 其他背景（封面／全頁／輪盤）維持靜態圖不變。
+ * 上限分開算：影片 10 MB、gif/webp 5 MB、png/jpg 沿用原本 3 MB。
+ * 遊戲區背景上傳走 Supabase signed upload URL 直傳，不經 Vercel 函式
+ * （函式 request body 上限約 4.5 MB，10 MB 影片經 route 會被平台擋下）。
+ */
+export const APPEARANCE_IMAGE_MAX_BYTES = 3 * 1024 * 1024;
+export const GAME_BACKGROUND_ANIMATED_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const GAME_BACKGROUND_VIDEO_MAX_BYTES = 10 * 1024 * 1024;
+export const GAME_BACKGROUND_ACCEPT =
+  "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,.mp4,.webm";
+
+export type GameBackgroundMediaKind = "video" | "image" | "none";
+
+/**
+ * 由網址／storage 路徑／後台預覽代理網址（?path=...mp4）判斷遊戲區背景媒體種類。
+ * 無副檔名的 https 網址（CDN 靜態圖）退回 image 當靜態圖顯示，讀不到時呼叫端再退預設底色。
+ */
+export function gameBackgroundMediaKind(source: string): GameBackgroundMediaKind {
+  const trimmed = source.trim();
+  if (!trimmed) return "none";
+  let candidate = trimmed;
+  const pathParam = candidate.match(/[?&]path=([^&#]+)/);
+  if (pathParam) {
+    try {
+      candidate = decodeURIComponent(pathParam[1]);
+    } catch {
+      candidate = pathParam[1];
+    }
+  } else {
+    candidate = candidate.split(/[?#]/)[0];
+  }
+  if (/\.(mp4|webm)$/i.test(candidate)) return "video";
+  return "image";
+}
+
+const appearanceUploadTypes: Record<string, { mimeType: string; extension: string }> = {
+  "image/png": { mimeType: "image/png", extension: "png" },
+  "image/jpeg": { mimeType: "image/jpeg", extension: "jpg" },
+  "image/webp": { mimeType: "image/webp", extension: "webp" },
+  "image/gif": { mimeType: "image/gif", extension: "gif" },
+  "video/mp4": { mimeType: "video/mp4", extension: "mp4" },
+  "video/webm": { mimeType: "video/webm", extension: "webm" },
+};
+const appearanceUploadExtensions: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  mp4: "video/mp4",
+  webm: "video/webm",
+};
+
+/**
+ * 解析上傳檔案種類與大小上限。allowVideo 只給遊戲區背景圖；
+ * 其他背景傳 false，影片一律拒絕、維持原本 png/jpg/webp/gif 3 MB。
+ * 瀏覽器沒給 mime 時用副檔名補（部分手機選 mp4/webm 時 type 是空的）。
+ */
+export function resolveAppearanceUpload(
+  file: { type: string; name: string },
+  allowVideo: boolean,
+): { mimeType: string; extension: string; maxBytes: number } | null {
+  let mimeType = file.type.trim().toLowerCase();
+  if (!appearanceUploadTypes[mimeType]) {
+    const extension = file.name.trim().toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "";
+    mimeType = appearanceUploadExtensions[extension] ?? "";
+  }
+  const found = appearanceUploadTypes[mimeType];
+  if (!found) return null;
+  const isVideo = mimeType.startsWith("video/");
+  if (isVideo && !allowVideo) return null;
+  const maxBytes = !allowVideo
+    ? APPEARANCE_IMAGE_MAX_BYTES
+    : isVideo
+      ? GAME_BACKGROUND_VIDEO_MAX_BYTES
+      : mimeType === "image/gif" || mimeType === "image/webp"
+        ? GAME_BACKGROUND_ANIMATED_IMAGE_MAX_BYTES
+        : APPEARANCE_IMAGE_MAX_BYTES;
+  return { ...found, maxBytes };
+}
 
 export function defaultAppearance(gameType: AppearanceGameType): ActivityAppearance {
   const buttonText: Record<AppearanceGameType, string> = {
@@ -118,6 +223,7 @@ export function defaultAppearance(gameType: AppearanceGameType): ActivityAppeara
       scratchImageUrl: "",
       scratchText: "刮開看看",
       directEmoji: "🎟️",
+      fortuneSpecials: normalizeFortuneSpecials(DEFAULT_FORTUNE_SPECIALS),
     },
   };
 }
@@ -236,6 +342,7 @@ export function normalizeAppearance(
       scratchText: text(style.scratchText, fallback.gameStyle.scratchText),
       directEmoji:
         text(style.directEmoji, fallback.gameStyle.directEmoji) || fallback.gameStyle.directEmoji,
+      fortuneSpecials: normalizeFortuneSpecials(style.fortuneSpecials),
     },
   };
 }
@@ -284,13 +391,19 @@ export function validateAppearance(value: unknown): string | null {
     }
     if (parsed.protocol !== "https:") return `${label}網址要用 https 開頭`;
   }
-  for (const [path, label] of [
-    [text(row.coverPath, ""), "封面圖片"],
-    [text(row.backgroundPath, ""), "全頁背景圖"],
-    [text(row.gameBackgroundPath, ""), "遊戲區背景圖"],
-    [text(row.wheelBackgroundPath, ""), "輪盤背景圖"],
+  for (const [path, label, allowVideo] of [
+    [text(row.coverPath, ""), "封面圖片", false],
+    [text(row.backgroundPath, ""), "全頁背景圖", false],
+    [text(row.gameBackgroundPath, ""), "遊戲區背景圖", true],
+    [text(row.wheelBackgroundPath, ""), "輪盤背景圖", false],
   ] as const) {
     if (path && (path.length > 300 || path.includes("..") || path.startsWith("/")))
+      return `${label}路徑錯誤，請重新上傳`;
+    // 影片只准放遊戲區背景；封面／全頁／輪盤背景維持靜態圖，
+    // 避免把遊戲區背景上傳的 mp4/webm 路徑誤存到其他背景欄位。
+    if (path && !allowVideo && /\.(mp4|webm)$/i.test(path))
+      return `${label}不能用影片，請重新上傳圖片`;
+    if (path && allowVideo && !/\.(png|jpe?g|webp|gif|mp4|webm)$/i.test(path))
       return `${label}路徑錯誤，請重新上傳`;
   }
   for (const [input, label, max] of [
@@ -340,6 +453,8 @@ export function validateAppearance(value: unknown): string | null {
     style.wheelColors.some((item) => typeof item !== "string" || !hexPattern.test(item))
   )
     return "轉盤顏色請選 2 到 8 種";
+  const fortuneSpecialsError = validateFortuneSpecials(style.fortuneSpecials);
+  if (fortuneSpecialsError) return fortuneSpecialsError;
   return null;
 }
 
@@ -358,10 +473,35 @@ export function mergeAppearance(
   const merged: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(row)) {
     if (key === "gameStyle" && value && typeof value === "object" && !Array.isArray(value)) {
-      merged.gameStyle = {
-        ...(base.gameStyle as Record<string, unknown>),
-        ...(value as Record<string, unknown>),
-      };
+      const stylePatch = value as Record<string, unknown>;
+      const baseStyle = base.gameStyle as Record<string, unknown>;
+      merged.gameStyle = { ...baseStyle, ...stylePatch };
+      // fortuneSpecials 部分更新時逐欄合併（tiles 依 type、grand 逐欄），
+      // patch 沒帶的特殊格保留既有設定，不被預設值蓋掉。
+      const specialsPatch = stylePatch.fortuneSpecials;
+      if (specialsPatch && typeof specialsPatch === "object" && !Array.isArray(specialsPatch)) {
+        const baseSpecials = normalizeFortuneSpecials(baseStyle.fortuneSpecials);
+        const patchRow = specialsPatch as Record<string, unknown>;
+        const patchTiles = Array.isArray(patchRow.tiles) ? patchRow.tiles : [];
+        (merged.gameStyle as Record<string, unknown>).fortuneSpecials = {
+          ...baseSpecials,
+          ...patchRow,
+          tiles: baseSpecials.tiles.map((tile) => {
+            const found = patchTiles.find(
+              (item): item is Record<string, unknown> =>
+                Boolean(item) && typeof item === "object" && !Array.isArray(item) &&
+                (item as Record<string, unknown>).type === tile.type,
+            );
+            return found ? { ...tile, ...found } : tile;
+          }),
+          grand: {
+            ...baseSpecials.grand,
+            ...(patchRow.grand && typeof patchRow.grand === "object" && !Array.isArray(patchRow.grand)
+              ? (patchRow.grand as Record<string, unknown>)
+              : {}),
+          },
+        };
+      }
     } else {
       merged[key] = value;
     }

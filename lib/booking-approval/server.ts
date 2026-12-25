@@ -16,6 +16,7 @@ import {
 import {
   BOOKING_APPROVAL_APP_URL_ENV, approvalRemindMinutes, bookingLineRequestId,
   buildCustomerRejectedMessage, buildManagerApprovalTemplateMessage,
+  buildManagerApprovalTextFallbackMessage, shouldAutoRetryManagerNew,
   buildManagerNewMessage, buildManagerOverdueMessage, buildStaffApprovedMessage,
   canRetryNotification, parseBookingApprovalPostback,
   BOOKING_APPROVAL_LIST_OR_FILTER, isApprovalOverdue,
@@ -240,6 +241,7 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
   // Manager kinds carry approve/reject postback buttons, built fresh from
   // the appointment so a stale button message is never sent after a decision.
   let messages: Record<string, unknown>[] | null = null;
+  let managerTextFallback: string | null = null;
   if (kind === "MANAGER_NEW" || kind === "MANAGER_OVERDUE") {
     const appt = await client.from("appointments").select(APPT_COLUMNS)
       .eq("id", String(n.appointment_id)).maybeSingle();
@@ -257,6 +259,12 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
       serviceName: a.serviceName, startsAt: a.startsAt, endsAt: a.endsAt,
       overdue: kind === "MANAGER_OVERDUE",
     })];
+    managerTextFallback = buildManagerApprovalTextFallbackMessage({
+      customerName: a.customerName, staffName: a.staffName,
+      serviceName: a.serviceName, startsAt: a.startsAt, endsAt: a.endsAt,
+      overdue: kind === "MANAGER_OVERDUE",
+      appUrl: process.env[BOOKING_APPROVAL_APP_URL_ENV],
+    });
   }
   if (isCustomerReminderKind(kind)) {
     // Built fresh from the appointment + the store's current template so a
@@ -334,9 +342,35 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
       line_request_id: result.lineRequestId, http_status: result.httpStatus,
     });
   }
+  // Buttons template rejected (HTTP 400): the bound manager must still be
+  // notified, so fall back once to a plain-text message pointing at the
+  // backstage approval list. A distinct request id gives the fallback its
+  // own LINE retry key (same key + different body would conflict).
+  if (managerTextFallback && result.httpStatus === 400) {
+    const fallback = await executeLinePushMessagesHttp({
+      accessToken: token.plaintext, lineUserId: userId.plaintext,
+      messages: [{ type: "text", text: managerTextFallback }],
+      requestId: `${String(n.request_id)}:text-fallback-v1`, pushOpen: true,
+    });
+    if (fallback.httpOk) {
+      return finish("ACCEPTED",
+        "按鈕訊息被 LINE 拒絕"
+        + `${result.errorDetail ? `（HTTP 400：${result.errorDetail}）` : "（HTTP 400）"}`
+        + "，已改用文字備援通知主管（到後台審核）", {
+          line_request_id: fallback.lineRequestId, http_status: fallback.httpStatus,
+        });
+    }
+    return finish("FAILED",
+      `LINE 按鈕訊息失敗（HTTP 400${result.errorDetail ? `：${result.errorDetail}` : ""}），`
+      + `文字備援也失敗（HTTP ${fallback.httpStatus ?? "—"}`
+      + `${fallback.errorDetail ? `：${fallback.errorDetail}` : ""}），可重試`,
+      { line_request_id: fallback.lineRequestId ?? result.lineRequestId,
+        http_status: fallback.httpStatus ?? result.httpStatus });
+  }
   return finish("FAILED",
     result.timedOut ? "LINE 推播逾時，結果未確認；可用同一紀錄重試（Retry-Key 相同）"
-      : `LINE 推播失敗（HTTP ${result.httpStatus ?? "—"}），可重試`,
+      : `LINE 推播失敗（HTTP ${result.httpStatus ?? "—"}`
+        + `${result.errorDetail ? `：${result.errorDetail}` : ""}），可重試`,
     { line_request_id: result.lineRequestId, http_status: result.httpStatus });
 }
 
@@ -452,7 +486,8 @@ async function enqueue(client: Db, input: {
 async function enqueueTracked(client: Db, input: {
   organizationId: string; appointmentId: string; kind: BookingLineNotificationKind;
   recipientStaffId: string; message: string;
-}): Promise<{ id: string | null; created: boolean; status: string | null }> {
+}): Promise<{ id: string | null; created: boolean; status: string | null;
+  attempts: number; lastError: string | null; updatedAt: string | null }> {
   const requestId = bookingLineRequestId(input.appointmentId, input.kind, input.recipientStaffId);
   const inserted = await client.from("booking_line_notifications").insert({
     organization_id: input.organizationId, appointment_id: input.appointmentId,
@@ -460,14 +495,22 @@ async function enqueueTracked(client: Db, input: {
     request_id: requestId, message_text: input.message, status: "QUEUED",
   }).select("id,status").maybeSingle();
   if (!inserted.error && inserted.data) {
-    return { id: String((inserted.data as { id: string }).id), created: true, status: "QUEUED" };
+    return { id: String((inserted.data as { id: string }).id), created: true,
+      status: "QUEUED", attempts: 0, lastError: null, updatedAt: null };
   }
-  const existing = await client.from("booking_line_notifications").select("id,status")
+  const existing = await client.from("booking_line_notifications")
+    .select("id,status,attempts,last_error,updated_at")
     .eq("request_id", requestId).maybeSingle();
-  return existing.data
-    ? { id: String((existing.data as { id: string }).id), created: false,
-        status: String((existing.data as { status?: string }).status ?? "") || null }
-    : { id: null, created: false, status: null };
+  if (!existing.data) {
+    return { id: null, created: false, status: null,
+      attempts: 0, lastError: null, updatedAt: null };
+  }
+  const row = existing.data as Record<string, unknown>;
+  return { id: String(row.id), created: false,
+    status: String(row.status ?? "") || null,
+    attempts: Number(row.attempts ?? 0),
+    lastError: (row.last_error as string | null) ?? null,
+    updatedAt: (row.updated_at as string | null) ?? null };
 }
 
 async function managerStaffIds(client: Db, organizationId: string): Promise<string[]> {
@@ -510,9 +553,13 @@ export async function notifyManagersNewPending(organizationId: string) {
         message: buildManagerNewMessage({ ...a, appUrl: process.env[BOOKING_APPROVAL_APP_URL_ENV] }),
       });
       if (!tracked.id) continue;
-      // Attempt on first sight (records SEND_CLOSED/UNBOUND honestly), then
-      // only retry while the gate is open so attempts do not spin every minute.
-      if (tracked.created || (gateOpen && canRetryNotification(tracked.status))) {
+      // Attempt on first sight (records SEND_CLOSED/UNBOUND honestly).
+      // Each manager row is independent: unbound managers record UNBOUND
+      // without blocking bound ones. Auto-retry is bounded (see
+      // shouldAutoRetryManagerNew) so permanent failures do not spin
+      // every minute; legacy HTTP-400 rows get one re-attempt that now
+      // includes the plain-text fallback.
+      if (tracked.created || (gateOpen && shouldAutoRetryManagerNew(tracked))) {
         await attemptPush(client, organizationId, tracked.id);
         notified += 1;
       }
@@ -676,9 +723,11 @@ export async function notifyManagersRescheduleRequest(input: {
 export async function enqueueBookingLineNotification(input: {
   organizationId: string; appointmentId: string;
   kind: BookingLineNotificationKind; recipientStaffId: string; message: string;
-}): Promise<{ id: string | null; created: boolean; status: string | null }> {
+}): Promise<{ id: string | null; created: boolean; status: string | null;
+  attempts: number; lastError: string | null; updatedAt: string | null }> {
   const client = db();
-  if (!client) return { id: null, created: false, status: null };
+  if (!client) return { id: null, created: false, status: null,
+    attempts: 0, lastError: null, updatedAt: null };
   return enqueueTracked(client, input);
 }
 

@@ -131,6 +131,36 @@ export function canRetryNotification(status: string | null | undefined): boolean
   return status === "FAILED" || status === "SEND_CLOSED" || status === "UNBOUND" || status === "QUEUED";
 }
 
+/**
+ * Cron auto-retry policy for MANAGER_NEW. Each manager has an independent
+ * outbox row: an UNBOUND manager must never block a bound manager, and a
+ * permanent LINE rejection must not spin every minute. Manual retry from
+ * the approval list always remains available via canRetryNotification.
+ *
+ * Legacy rows written before the text fallback existed say only
+ * "LINE 推播失敗（HTTP 400）" with no error detail; allow exactly that
+ * shape one automatic re-attempt after deployment so the already-pending
+ * booking is resent (template, then plain-text fallback on another 400)
+ * without asking the customer to book again. New failures record the LINE
+ * error detail plus "文字備援", so they fall through to the bounded policy.
+ */
+export function shouldAutoRetryManagerNew(input: {
+  status: string | null | undefined;
+  attempts?: number | null;
+  lastError?: string | null;
+  updatedAt?: string | null;
+}, now: Date = new Date()): boolean {
+  const status = input.status ?? "";
+  if (status === "QUEUED" || status === "SEND_CLOSED") return true;
+  const updatedMs = input.updatedAt ? Date.parse(input.updatedAt) : Number.NaN;
+  const ageMs = Number.isFinite(updatedMs) ? now.getTime() - updatedMs : Number.POSITIVE_INFINITY;
+  if (status === "UNBOUND") return ageMs >= 10 * 60_000;
+  if (status !== "FAILED") return false;
+  const lastError = input.lastError ?? "";
+  if (lastError.includes("HTTP 400") && !lastError.includes("文字備援")) return true;
+  return Number(input.attempts ?? 0) < 3 && ageMs >= 5 * 60_000;
+}
+
 // ---------------------------------------------------------------------------
 // Manager approval inside LINE (postback buttons).
 // New pending booking -> push bound OWNER/MANAGER a buttons template ->
@@ -217,6 +247,23 @@ export function buildManagerNewMessage(input: {
   ].join("\n");
 }
 
+/** Plain-text fallback when LINE rejects the buttons template (HTTP 400). */
+export function buildManagerApprovalTextFallbackMessage(input: {
+  customerName: string; staffName: string; serviceName: string;
+  startsAt: string; endsAt: string; overdue?: boolean; appUrl?: string | null;
+}): string {
+  const base = (input.appUrl ?? "").trim().replace(/\/$/, "");
+  return [
+    input.overdue ? "【預約待審核逾時提醒】" : "【新預約待審核】",
+    `客人：${input.customerName || "（未填）"}`,
+    `被預約員工：${input.staffName || "（未填）"}`,
+    `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
+    `課程：${input.serviceName || "（未填）"}`,
+    "按鈕訊息無法送出，請到後台「預約審核」按確定通過或拒絕；通過後會自動推播員工。",
+    `後台審核：${base ? `${base}/staff/booking-approvals` : "/staff/booking-approvals"}`,
+  ].join("\n");
+}
+
 export function buildCustomerRejectedMessage(input: {
   customerName: string; serviceName: string; startsAt: string; endsAt: string;
   reason?: string | null;
@@ -236,39 +283,44 @@ function clip(text: string, max: number): string {
 }
 
 /**
- * LINE buttons template (title <=40 chars, text <=160 with title,
- * action label <=20, postback data <=300). altText is the full text
- * fallback stored in the outbox message_text.
+ * LINE confirm template — same shape as the appointment-reminder
+ * yes/no message that LINE accepts in production (confirm template,
+ * two postback actions, displayText). The previous buttons template
+ * was rejected with HTTP 400 on 2026-12-22 while plain text to the
+ * same recipient succeeded, so manager approval now uses the proven
+ * confirm format. Confirm text <=240 chars, action label <=20,
+ * postback data <=300, altText <=400.
  */
 export function buildManagerApprovalTemplateMessage(input: {
   appointmentId: string;
   customerName: string; staffName: string; serviceName: string;
   startsAt: string; endsAt: string; overdue?: boolean;
 }): Record<string, unknown> {
+  const heading = input.overdue ? "【預約待審核逾時提醒】" : "【新預約待審核】";
   const text = clip([
+    heading,
     `客人：${input.customerName || "（未填）"}`,
     `員工：${input.staffName || "（未填）"}`,
     `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
     `課程：${input.serviceName || "（未填）"}`,
-  ].join("\n"), 160);
+    "確定通過這筆預約嗎？",
+  ].join("\n"), 240);
   return {
     type: "template",
-    altText: clip(
-      `${input.overdue ? "【預約待審核逾時提醒】" : "【新預約待審核】"}\n${text}`, 400),
+    altText: clip(`${text}\n請回覆「確定通過」或「拒絕」。`, 400),
     template: {
-      type: "buttons",
-      title: input.overdue ? "預約待審核逾時提醒" : "新預約待審核",
+      type: "confirm",
       text,
       actions: [
         {
           type: "postback", label: "確定通過",
           data: bookingApprovalPostbackData("APPROVED", input.appointmentId),
-          displayText: "確定通過這筆預約",
+          displayText: "確定通過",
         },
         {
           type: "postback", label: "拒絕",
           data: bookingApprovalPostbackData("REJECTED", input.appointmentId),
-          displayText: "拒絕這筆預約",
+          displayText: "拒絕",
         },
       ],
     },

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   switchableGameTypes,
   type TicketGameActivity,
@@ -9,12 +9,33 @@ import {
 import {
   appearanceExamples,
   defaultAppearance,
+  GAME_BACKGROUND_ACCEPT,
+  gameBackgroundMediaKind,
   isKnownDefaultButton,
   normalizeAppearance,
+  resolveAppearanceUpload,
   wheelLabelLayout,
   type ActivityAppearance,
 } from "@/lib/tickets/ticket-appearance";
 import { FortuneBoardPreview } from "./FortuneBoardPreview";
+import {
+  WHEEL_DIAMETER_RATIO,
+  WHEEL_FRAME_CENTER_LEFT,
+  WHEEL_FRAME_CENTER_TOP,
+  WHEEL_FRAME_IMAGE,
+} from "./wheel-frame-asset";
+import {
+  nextWheelRotation,
+  pickWheelTrialIndex,
+  wheelSegmentIcon,
+} from "@/lib/tickets/wheel-preview";
+import {
+  assignFortuneTiles,
+  estimateFortuneSpecialRates,
+  FORTUNE_SPECIAL_PRESENTATION,
+  type FortuneSpecialsConfig,
+  type FortuneSpecialTileConfig,
+} from "@/lib/tickets/fortune-board";
 import {
   MAX_LIST_CAROUSEL_SLIDES,
   normalizeListCarousel,
@@ -62,6 +83,8 @@ export function ActivityAppearanceClient() {
   const [carouselMessage, setCarouselMessage] = useState("");
   const [carouselSaving, setCarouselSaving] = useState(false);
   const [carouselUploadingId, setCarouselUploadingId] = useState("");
+  // 遊戲區背景媒體讀不到（網址失效／影片格式不支援）時退回預設卡片底色，不留破圖。
+  const [failedGameBackgroundSrc, setFailedGameBackgroundSrc] = useState("");
 
   const activity = useMemo(
     () => activities.find((item) => item.id === activityId) ?? null,
@@ -128,6 +151,39 @@ export function ActivityAppearanceClient() {
     setAppearance({ ...appearance, gameStyle: { ...appearance.gameStyle, ...part } });
   }
 
+  function patchSpecials(part: Partial<FortuneSpecialsConfig>) {
+    patchStyle({
+      fortuneSpecials: { ...appearance.gameStyle.fortuneSpecials, ...part },
+    });
+  }
+
+  function patchSpecialTile(
+    type: FortuneSpecialTileConfig["type"],
+    part: Partial<FortuneSpecialTileConfig>,
+  ) {
+    const specials = appearance.gameStyle.fortuneSpecials;
+    patchSpecials({
+      tiles: specials.tiles.map((tile) => {
+        if (tile.type !== type) return tile;
+        const next = { ...tile, ...part };
+        // 步數改了、標籤／橫幅還是舊的預設寫法時，自動跟著改，
+        // 店家自訂過的文字不動。
+        if (part.steps != null && part.steps !== tile.steps) {
+          if (type === "forward" || type === "back") {
+            const verb = type === "forward" ? "前進" : "後退";
+            const arrow = type === "forward" ? "➡️" : "⬅️";
+            if (tile.label === `${verb}${tile.steps}格`) next.label = `${verb}${part.steps}格`;
+            if (tile.banner === `${arrow} ${verb} ${tile.steps} 格！`)
+              next.banner = `${arrow} ${verb} ${part.steps} 格！`;
+          }
+          if (type === "plane" && tile.banner === `✈️ 搭飛機往前 ${tile.steps} 格！`)
+            next.banner = `✈️ 搭飛機往前 ${part.steps} 格！`;
+        }
+        return next;
+      }),
+    });
+  }
+
   function switchGame(next: TicketGameType) {
     if (!activity || next === gameType) return;
     setGameDrafts((prev) => ({ ...prev, [activity.id]: next }));
@@ -149,12 +205,74 @@ export function ActivityAppearanceClient() {
   ) {
     const label =
       kind === "cover" ? "封面圖" : kind === "gameBackground" ? "遊戲區背景圖" : "輪盤背景圖";
+    if (kind === "gameBackground") {
+      // 遊戲區背景支援動態媒體：影片 mp4/webm 10 MB、gif/webp 5 MB、png/jpg 3 MB。
+      const resolved = resolveAppearanceUpload({ type: file.type, name: file.name }, true);
+      if (!resolved) {
+        setMessage("遊戲區背景圖限 png／jpg／webp／gif／mp4／webm。");
+        return;
+      }
+      if (file.size > resolved.maxBytes) {
+        setMessage(
+          "遊戲區背景圖太大：影片限 10 MB、gif／webp 限 5 MB、png／jpg 限 3 MB 以內。",
+        );
+        return;
+      }
+      setUploadingGameBackground(true);
+      try {
+        // 先跟後台拿 signed upload URL，再直傳 Supabase Storage：
+        // 10 MB 影片經 Vercel 函式轉傳會被平台 body 上限（約 4.5 MB）擋下。
+        const signResponse = await fetch("/api/staff/tickets/appearance-media", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "gameBackground",
+            fileName: file.name,
+            mimeType: file.type,
+            size: file.size,
+          }),
+        });
+        const signData = await signResponse.json();
+        if (!signResponse.ok) throw new Error(signData.error ?? "上傳失敗");
+        const uploadForm = new FormData();
+        uploadForm.append("cacheControl", "3600");
+        // 部分手機選影片時 file.type 是空的，補上後台解析的 mime，storage 才存對種類。
+        uploadForm.append(
+          "",
+          file.type === signData.mimeType
+            ? file
+            : new File([file], file.name, { type: signData.mimeType }),
+        );
+        const uploadResponse = await fetch(signData.signedUrl, {
+          method: "PUT",
+          headers: { "x-upsert": "false" },
+          body: uploadForm,
+        });
+        if (!uploadResponse.ok) {
+          const detail = await uploadResponse
+            .json()
+            .then((data) => data?.message ?? data?.error ?? "")
+            .catch(() => "");
+          throw new Error(
+            detail
+              ? `上傳失敗（${detail}）。先用圖片／影片網址，儲存外觀不受影響。`
+              : "上傳失敗。先用圖片／影片網址，儲存外觀不受影響。",
+          );
+        }
+        patch({ gameBackgroundPath: signData.path, gameBackgroundUrl: "" });
+        setMessage(`${label}已上傳，右邊預覽已更新。按儲存活動頁才會存進活動。`);
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "上傳失敗");
+      } finally {
+        setUploadingGameBackground(false);
+      }
+      return;
+    }
     if (file.size > 3 * 1024 * 1024) {
       setMessage(`${label}限 3 MB 以內。`);
       return;
     }
     if (kind === "cover") setUploading(true);
-    else if (kind === "gameBackground") setUploadingGameBackground(true);
     else setUploadingWheelBackground(true);
     try {
       const form = new FormData();
@@ -166,15 +284,12 @@ export function ActivityAppearanceClient() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "上傳失敗");
       if (kind === "cover") patch({ coverPath: data.path, coverUrl: "" });
-      else if (kind === "gameBackground")
-        patch({ gameBackgroundPath: data.path, gameBackgroundUrl: "" });
       else patch({ wheelBackgroundPath: data.path, wheelBackgroundUrl: "" });
       setMessage(`${label}已上傳，右邊預覽已更新。按儲存活動頁才會存進活動。`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "上傳失敗");
     } finally {
       if (kind === "cover") setUploading(false);
-      else if (kind === "gameBackground") setUploadingGameBackground(false);
       else setUploadingWheelBackground(false);
     }
   }
@@ -307,6 +422,9 @@ export function ActivityAppearanceClient() {
     : appearance.gameBackgroundPath
       ? `/api/staff/tickets/appearance-media?path=${encodeURIComponent(appearance.gameBackgroundPath)}`
       : "";
+  const gameBackgroundKind = gameBackgroundMediaKind(gameBackgroundSrc);
+  const showGameBackground =
+    Boolean(gameBackgroundSrc) && failedGameBackgroundSrc !== gameBackgroundSrc;
   const wheelBackgroundSrc = appearance.wheelBackgroundUrl
     ? appearance.wheelBackgroundUrl
     : appearance.wheelBackgroundPath
@@ -616,13 +734,15 @@ export function ActivityAppearanceClient() {
                 鋪滿轉盤／福袋／刮刮樂／好運環遊棋盤所在那一整塊的底圖，跟下面輪盤背景圖不同，
                 兩張分開設定、互不影響。建議尺寸 1080 × 1080（正方形），會裁切填滿遊戲區，
                 上面加半透明遮罩確保文字清楚。沒設定就用預設卡片底色。
+                可上傳動態背景：gif／動態 webp（5 MB 以內）、mp4／webm 影片（10 MB 以內，
+                建議短片循環、無聲）；靜態 png／jpg 限 3 MB。
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <label className="cursor-pointer rounded-xl border border-stone-300 px-4 py-2 text-sm font-bold text-stone-700">
                   {uploadingGameBackground ? "上傳中…" : "上傳遊戲區背景圖"}
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    accept={GAME_BACKGROUND_ACCEPT}
                     className="sr-only"
                     disabled={uploadingGameBackground || !activity}
                     onChange={(e) => {
@@ -634,12 +754,24 @@ export function ActivityAppearanceClient() {
                 </label>
                 {gameBackgroundSrc ? (
                   <>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={gameBackgroundSrc}
-                      alt="遊戲區背景圖預覽"
-                      className="h-12 w-12 rounded-lg object-cover"
-                    />
+                    {gameBackgroundKind === "video" ? (
+                      <video
+                        src={gameBackgroundSrc}
+                        muted
+                        loop
+                        autoPlay
+                        playsInline
+                        aria-label="遊戲區背景影片預覽"
+                        className="h-12 w-12 rounded-lg object-cover"
+                      />
+                    ) : (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={gameBackgroundSrc}
+                        alt="遊戲區背景圖預覽"
+                        className="h-12 w-12 rounded-lg object-cover"
+                      />
+                    )}
                     <button
                       type="button"
                       className="text-sm text-stone-600 underline"
@@ -653,7 +785,7 @@ export function ActivityAppearanceClient() {
               <input
                 className={`${inputClass} mt-2`}
                 value={appearance.gameBackgroundUrl}
-                placeholder="或貼 https 圖片網址（建議 1080 × 1080）"
+                placeholder="或貼 https 網址：圖片／gif／webp／mp4／webm（建議 1080 × 1080）"
                 onChange={(e) =>
                   patch({ gameBackgroundUrl: e.target.value, gameBackgroundPath: "" })
                 }
@@ -802,17 +934,240 @@ export function ActivityAppearanceClient() {
               </p>
               {gameType === "wheel" ? (
                 <p className="mt-2 text-sm text-stone-600">
-                  會員站是原創森林轉盤：金框木轉盤、粉彩獎品格、燈泡與紅寶石指針，
-                  格數依獎品池。右邊手機預覽即時顯示；遊戲區、輪盤兩種背景圖在上方分別上傳。
+                  幸運轉盤是森林木框轉盤：藤蔓木框、葉子指針在正上方、粉彩獎品格，
+                  格數、獎品名稱與顏色依獎品池與上方設定。右邊手機預覽可以按
+                  「開始轉盤」試玩，試玩不會真的抽獎、不扣資格；遊戲區、輪盤兩種
+                  背景圖在上方分別上傳。
                 </p>
               ) : null}
               {gameType === "fortune_board" ? (
-                <p className="mt-2 text-sm text-stone-600">
-                  療癒森林好運環遊：正方形 20 格棋盤，格子依獎品池自動排（常見獎品多格、
-                  最稀有獎品是金色大獎格），客人擲兩顆骰子走棋，停在哪格抽中哪格；
-                  停在機會／命運格會翻牌揭曉。右邊手機預覽可以按「擲骰子」試玩，
-                  試玩不會真的抽獎。按鈕文字在上方改，預設「擲骰子」。
-                </p>
+                <div className="mt-2 grid gap-3">
+                  <p className="text-sm text-stone-600">
+                    療癒森林好運環遊：正方形 20 格棋盤，格子依獎品池自動排（常見獎品多格、
+                    最稀有獎品是金色大獎格），客人擲兩顆骰子走棋，停在哪格抽中哪格；
+                    停在機會／命運格會翻牌揭曉。右邊手機預覽可以按「擲骰子」試玩，
+                    試玩不會真的抽獎。按鈕文字在上方改，預設「擲骰子」。
+                  </p>
+                  {(() => {
+                    const specials = appearance.gameStyle.fortuneSpecials;
+                    const boardTiles = assignFortuneTiles(
+                      (activity?.prizes ?? []).map((prize) => ({
+                        name: ticketNames[prize.ticketId] || "獎品票券",
+                        weight: prize.weight,
+                      })),
+                    );
+                    const goldIndex = boardTiles.findIndex((tile) => tile.isGrandPrize);
+                    const prizeNameAt = (index: number) => {
+                      const tile = boardTiles[index];
+                      if (!tile || tile.prizeIndex == null) return "角落格";
+                      return prizeNames[tile.prizeIndex] || "獎品票券";
+                    };
+                    const enabledIndices = specials.tiles
+                      .filter((tile) => tile.enabled)
+                      .map((tile) => tile.index);
+                    const rates = estimateFortuneSpecialRates({
+                      tiles: boardTiles,
+                      prizes: (activity?.prizes ?? []).map((prize) => ({
+                        name: ticketNames[prize.ticketId] || "獎品票券",
+                        weight: prize.weight,
+                      })),
+                      specials,
+                    });
+                    const duplicateIndex = enabledIndices.some(
+                      (index, i) => enabledIndices.indexOf(index) !== i,
+                    );
+                    return (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3">
+                        <label className="flex items-start gap-2 text-sm font-bold text-stone-900">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 h-4 w-4"
+                            checked={specials.enabled}
+                            onChange={(e) => patchSpecials({ enabled: e.target.checked })}
+                          />
+                          <span>
+                            開啟特殊格（前進／搭飛機／獎勵x2／後退／終點大獎）
+                            <span className="block text-xs font-normal text-stone-600">
+                              每個活動自己開關，預設關閉。開啟後客人擲骰子停到特殊格會跳橫幅並連鎖移動，
+                              最後停的格子就是抽中的獎品，位置跨抽保留、不回起點。獎品機率與資格不變。
+                            </span>
+                          </span>
+                        </label>
+                        {specials.enabled ? (
+                          <div className="mt-3 grid gap-3">
+                            <label className={labelClass}>
+                              連鎖上限（最多連續觸發幾次特殊格，1–6）
+                              <input
+                                type="number"
+                                min={1}
+                                max={6}
+                                className={inputClass}
+                                value={specials.chainLimit}
+                                onChange={(e) =>
+                                  patchSpecials({ chainLimit: Number(e.target.value) || 6 })
+                                }
+                              />
+                            </label>
+                            {specials.tiles.map((tile) => (
+                              <div
+                                key={tile.type}
+                                className="rounded-lg border border-stone-200 bg-white p-3"
+                              >
+                                <label className="flex items-center gap-2 text-sm font-bold text-stone-900">
+                                  <input
+                                    type="checkbox"
+                                    className="h-4 w-4"
+                                    checked={tile.enabled}
+                                    onChange={(e) =>
+                                      patchSpecialTile(tile.type, { enabled: e.target.checked })
+                                    }
+                                  />
+                                  {FORTUNE_SPECIAL_PRESENTATION[tile.type].emoji} {tile.label}
+                                  <span className="text-xs font-normal text-stone-500">
+                                    第 {tile.index} 格，底下獎品：{prizeNameAt(tile.index)}
+                                    {tile.index === goldIndex
+                                      ? "（注意：這格同時是金色大獎格，抽中大獎時以終點大獎為準）"
+                                      : ""}
+                                  </span>
+                                </label>
+                                {tile.enabled ? (
+                                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                                    <label className={labelClass}>
+                                      格號（1–19，不可放角落 0、5、10、15）
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={19}
+                                        className={inputClass}
+                                        value={tile.index}
+                                        onChange={(e) =>
+                                          patchSpecialTile(tile.type, {
+                                            index: Number(e.target.value) || tile.index,
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                    {tile.type !== "double" ? (
+                                      <label className={labelClass}>
+                                        移動步數（1–12）
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          max={12}
+                                          className={inputClass}
+                                          value={tile.steps}
+                                          onChange={(e) =>
+                                            patchSpecialTile(tile.type, {
+                                              steps: Number(e.target.value) || tile.steps,
+                                            })
+                                          }
+                                        />
+                                      </label>
+                                    ) : (
+                                      <p className="text-xs leading-5 text-stone-600">
+                                        停到或連鎖到這格，抽中的票券發兩份（同一個資格、庫存扣 2 張；
+                                        庫存只剩 1 張時不會觸發 x2）。
+                                        {activity?.topUpAmount
+                                          ? "這是儲值活動：x2 不會觸發，儲值本金不會變兩倍，建議關閉獎勵x2。"
+                                          : ""}
+                                      </p>
+                                    )}
+                                    <label className={labelClass}>
+                                      格子標籤
+                                      <input
+                                        className={inputClass}
+                                        maxLength={12}
+                                        value={tile.label}
+                                        onChange={(e) =>
+                                          patchSpecialTile(tile.type, { label: e.target.value })
+                                        }
+                                      />
+                                    </label>
+                                    <label className={labelClass}>
+                                      橫幅文字
+                                      <input
+                                        className={inputClass}
+                                        maxLength={30}
+                                        value={tile.banner}
+                                        onChange={(e) =>
+                                          patchSpecialTile(tile.type, { banner: e.target.value })
+                                        }
+                                      />
+                                    </label>
+                                  </div>
+                                ) : null}
+                              </div>
+                            ))}
+                            <div className="rounded-lg border border-stone-200 bg-white p-3">
+                              <label className="flex items-center gap-2 text-sm font-bold text-stone-900">
+                                <input
+                                  type="checkbox"
+                                  className="h-4 w-4"
+                                  checked={specials.grand.enabled}
+                                  onChange={(e) =>
+                                    patchSpecials({
+                                      grand: { ...specials.grand, enabled: e.target.checked },
+                                    })
+                                  }
+                                />
+                                👑 {specials.grand.label}
+                                <span className="text-xs font-normal text-stone-500">
+                                  最稀有獎品的金色大獎格（目前第 {goldIndex} 格，底下獎品：
+                                  {prizeNameAt(goldIndex)}），抽中大獎停在金格時跳橫幅
+                                </span>
+                              </label>
+                              {specials.grand.enabled ? (
+                                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                                  <label className={labelClass}>
+                                    格子標籤
+                                    <input
+                                      className={inputClass}
+                                      maxLength={12}
+                                      value={specials.grand.label}
+                                      onChange={(e) =>
+                                        patchSpecials({
+                                          grand: { ...specials.grand, label: e.target.value },
+                                        })
+                                      }
+                                    />
+                                  </label>
+                                  <label className={labelClass}>
+                                    橫幅文字
+                                    <input
+                                      className={inputClass}
+                                      maxLength={30}
+                                      value={specials.grand.banner}
+                                      onChange={(e) =>
+                                        patchSpecials({
+                                          grand: { ...specials.grand, banner: e.target.value },
+                                        })
+                                      }
+                                    />
+                                  </label>
+                                </div>
+                              ) : null}
+                            </div>
+                            {duplicateIndex ? (
+                              <p className="text-sm font-bold text-red-700">
+                                有兩個特殊格放在同一格，請改格號再儲存。
+                              </p>
+                            ) : null}
+                            <p className="text-xs leading-5 text-stone-600">
+                              估算觸發率（依目前獎品池）：約 {Math.round(rates.anySpecialRate * 100)}%
+                              抽獎會觸發特殊格，其中約 {Math.round(rates.doubleRate * 100)}%
+                              會獎勵 x2 發兩份票。實際比例依客人停留位置與庫存略有不同。
+                            </p>
+                            <p className="text-xs leading-5 text-stone-600">
+                              右邊預覽下方有「試玩特殊格」按鈕，點了直接踩到該格看連鎖。
+                              預設格號會連鎖：前進第 3 格 → 搭飛機第 6 格 → 終點大獎金格。
+                              改完按下方「儲存活動頁」才會存到這個活動。
+                            </p>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })()}
+                </div>
               ) : null}
               {gameType === "buy_bag_draw" ? (
                 <div className="mt-2 grid gap-3 sm:grid-cols-2">
@@ -919,6 +1274,10 @@ export function ActivityAppearanceClient() {
                     wheelBackgroundPath: appearance.wheelBackgroundPath,
                     introText: appearance.introText,
                     howToText: appearance.howToText,
+                    gameStyle: {
+                      ...example.appearance.gameStyle,
+                      fortuneSpecials: appearance.gameStyle.fortuneSpecials,
+                    },
                     buttonText: defaultAppearance(gameType).buttonText,
                   });
                   setMessage(`已套用「${example.title}」，封面、遊戲區與輪盤背景圖、介紹與怎麼參加保留原本設定。按儲存活動頁才會存。`);
@@ -1015,15 +1374,50 @@ export function ActivityAppearanceClient() {
                 </div>
 
                 <div
-                  className="mx-3 space-y-3 rounded-3xl bg-cover bg-center px-3 py-4"
+                  className="relative mx-3 overflow-hidden rounded-3xl px-3 py-4"
                   style={{
-                    backgroundImage: gameBackgroundSrc
-                      ? `linear-gradient(180deg, rgba(255,251,243,.55), rgba(250,245,237,.68)), url("${gameBackgroundSrc.replace(/["\\]/g, "")}")`
-                      : undefined,
-                    backgroundColor: gameBackgroundSrc ? undefined : "rgba(255,255,255,.55)",
+                    backgroundColor: showGameBackground
+                      ? undefined
+                      : "rgba(255,255,255,.55)",
                   }}
                   aria-label="遊戲區預覽"
                 >
+                {/* 遊戲區背景：mp4/webm 用影片（靜音循環自動播）、gif/webp/靜態圖用 img；
+                    讀不到就退回預設卡片底色。半透明遮罩確保文字清楚。 */}
+                {showGameBackground && gameBackgroundKind === "video" ? (
+                  <video
+                    key={gameBackgroundSrc}
+                    src={gameBackgroundSrc}
+                    muted
+                    loop
+                    autoPlay
+                    playsInline
+                    aria-hidden="true"
+                    onError={() => setFailedGameBackgroundSrc(gameBackgroundSrc)}
+                    className="absolute inset-0 h-full w-full object-cover"
+                  />
+                ) : showGameBackground ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    key={gameBackgroundSrc}
+                    src={gameBackgroundSrc}
+                    alt=""
+                    aria-hidden="true"
+                    onError={() => setFailedGameBackgroundSrc(gameBackgroundSrc)}
+                    className="absolute inset-0 h-full w-full object-cover"
+                  />
+                ) : null}
+                {showGameBackground ? (
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0"
+                    style={{
+                      background:
+                        "linear-gradient(180deg, rgba(255,251,243,.55), rgba(250,245,237,.68))",
+                    }}
+                  />
+                ) : null}
+                <div className="relative space-y-3">
                 <p
                   className="mx-auto w-fit rounded-full px-5 py-1.5 text-sm font-bold text-white"
                   style={{
@@ -1056,18 +1450,33 @@ export function ActivityAppearanceClient() {
                 ) : null}
                 {gameType === "wheel" ? (
                   <ForestWheelPreview
+                    // 切換活動就重新掛載：試玩轉盤回到起點，不帶著上一個
+                    // 活動停留的角度；同一活動內連續試玩則從上次停格繼續轉。
+                    key={activityId || "wheel-preview"}
                     prizeNames={prizeNames.length ? prizeNames : ["獎品一", "獎品二", "獎品三", "獎品四", "獎品五", "獎品六", "獎品七", "獎品八"]}
+                    prizeWeights={
+                      prizeNames.length
+                        ? (activity?.prizes ?? []).map((prize) => prize.weight)
+                        : []
+                    }
                     colors={appearance.gameStyle.wheelColors}
                     backgroundSrc={wheelBackgroundSrc}
+                    buttonText={appearance.buttonText}
+                    winTitle={appearance.winTitle}
+                    winText={appearance.winText}
                   />
                 ) : null}
                 {gameType === "fortune_board" ? (
                   <FortuneBoardPreview
+                    // 切換活動就重新掛載：試玩精靈回到起點，不帶著上一個
+                    // 活動停留的格子；同一活動內連續試玩則從上次停留格繼續。
+                    key={activityId || "fortune-board-preview"}
                     prizes={(activity?.prizes ?? []).map((prize) => ({
                       name: ticketNames[prize.ticketId] || "獎品票券",
                       weight: prize.weight,
                     }))}
                     buttonText={appearance.buttonText}
+                    specials={appearance.gameStyle.fortuneSpecials}
                   />
                 ) : null}
                 {gameType === "scratch" ? (
@@ -1091,22 +1500,17 @@ export function ActivityAppearanceClient() {
                   </div>
                 ) : null}
 
-                {/* 好運環遊的按鈕在棋盤中心（可試玩），下方不再重複一顆。 */}
-                {gameType === "fortune_board" ? null : (
+                {/* 好運環遊／幸運轉盤的按鈕在遊戲區裡（可試玩），下方不再重複一顆。 */}
+                {gameType === "fortune_board" || gameType === "wheel" ? null : (
                 <button
                   type="button"
                   className="w-full rounded-full px-4 py-3.5 font-bold text-white"
-                  style={{
-                    background:
-                      gameType === "wheel"
-                        ? "linear-gradient(180deg,#ef4444,#b91c1c)"
-                        : appearance.primaryColor,
-                    border: gameType === "wheel" ? "2px solid #fbbf24" : undefined,
-                  }}
+                  style={{ background: appearance.primaryColor }}
                 >
                   {appearance.buttonText}
                 </button>
                 )}
+                </div>
                 </div>
 
                 <div className="mx-3 rounded-2xl bg-white/90 p-4 text-left">
@@ -1131,17 +1535,60 @@ export function ActivityAppearanceClient() {
   );
 }
 
-/** 後台預覽用原創森林轉盤（與會員站同樣式：金框木框、燈泡、紅寶石指針；左右上角不放花葉裝飾）。 */
+/**
+ * 後台預覽用幸運轉盤（Jun 核准 demo：森林木框＋葉子指針＋粉彩獎品格）。
+ * 框圖對齊定案：圓心 49.16% / 47.79%、轉盤直徑 = 框寬 68.8%，
+ * 葉子指針尖端正對圓心正上方，停格時中獎格中心停在指針下。
+ *
+ * 格數／名稱／圖示／顏色依真實獎品池與外觀設定即時顯示；
+ * 按中心「抽獎」或下方按鈕立刻開始試玩轉動（依獎品池權重模擬停格），
+ * 結果卡停住不自動消失，按「確認」關掉後才能再轉。試玩只演動畫：
+ * 不打任何 API、不真的抽獎、不發票、不扣資格，獎品池與資格邏輯不動。
+ */
 function ForestWheelPreview({
   prizeNames,
+  prizeWeights,
   colors,
   backgroundSrc,
+  buttonText,
+  winTitle,
+  winText,
 }: {
   prizeNames: string[];
+  prizeWeights: number[];
   colors: string[];
   backgroundSrc: string;
+  buttonText: string;
+  winTitle: string;
+  winText: string;
 }) {
+  const [rotation, setRotation] = useState(0);
+  const [spinning, setSpinning] = useState(false);
+  const [winName, setWinName] = useState("");
+  const [confettiSeed, setConfettiSeed] = useState(0);
+  const [status, setStatus] = useState("點抽獎開始試玩");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const awaitingConfirm = Boolean(winName);
   const segment = 360 / prizeNames.length;
+  // 獎品池被編輯（格數／名稱／權重變了）就回起點，不帶著舊停格對新格子。
+  const poolSignature = `${prizeNames.join("\u0001")}|${prizeWeights.join(",")}`;
+  const lastPoolSignature = useRef(poolSignature);
+  useEffect(() => {
+    if (lastPoolSignature.current === poolSignature) return;
+    lastPoolSignature.current = poolSignature;
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    setRotation(0);
+    setSpinning(false);
+    setWinName("");
+    setStatus("點抽獎開始試玩");
+  }, [poolSignature]);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
   // 有輪盤背景圖：獎品格改粉彩半透明疊在圖上；沒設定維持原本粉彩格。
   const segmentColor = (color: string) => {
     if (!backgroundSrc) return color;
@@ -1150,102 +1597,210 @@ function ForestWheelPreview({
     const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
     return `rgba(${r}, ${g}, ${b}, 0.55)`;
   };
+  const spin = () => {
+    if (spinning || awaitingConfirm || !prizeNames.length) return;
+    // 按下去立刻轉：先切狀態與角度，停格計算只是純函式不卡畫面。
+    const winIndex = pickWheelTrialIndex(prizeWeights);
+    setSpinning(true);
+    setStatus("轉盤轉動中…");
+    setRotation((current) =>
+      nextWheelRotation(current, winIndex, prizeNames.length),
+    );
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      setSpinning(false);
+      setWinName(prizeNames[winIndex] ?? "獎品票券");
+      setStatus(`停在「${prizeNames[winIndex] ?? "獎品票券"}」`);
+      setConfettiSeed((seed) => seed + 1);
+    }, 5350);
+  };
+  const confirmWin = () => {
+    setWinName("");
+    setStatus("還可以再試玩一次");
+  };
+  // 轉盤直徑佔舞台寬的比例（cqw 以舞台寬為 100），字級／距離都跟著縮放。
+  const wheelCqw = WHEEL_DIAMETER_RATIO * 100;
   return (
-    <div className="relative mx-auto w-fit px-2 pt-5" aria-label="森林轉盤預覽">
-      <div className="relative h-64 w-64 max-w-full">
-        <div
-          className="absolute left-1/2 top-[-14px] z-10 -translate-x-1/2"
-          aria-hidden="true"
-          style={{
-            width: 0,
-            height: 0,
-            borderLeft: "14px solid transparent",
-            borderRight: "14px solid transparent",
-            borderTop: "28px solid #b91c1c",
-          }}
-        >
-          <span
-            className="absolute left-1/2 top-[-40px] block h-5 w-5 -translate-x-1/2 rotate-45 rounded-[4px] border-[3px] border-[#d4af37]"
-            style={{ background: "linear-gradient(135deg,#fda4af,#e11d48 55%,#881337)" }}
-          />
-        </div>
-        {Array.from({ length: 16 }, (_, i) => (
-          <span
-            key={i}
-            aria-hidden="true"
-            className="absolute left-1/2 top-1/2 z-10 h-2.5 w-2.5 rounded-full"
+    <div aria-label="幸運轉盤預覽">
+      <style>{`
+        @keyframes wheel-preview-pop { from { transform: scale(.7); opacity: 0; } }
+        @keyframes wheel-preview-confetti {
+          to { transform: translateY(340px) rotate(720deg); opacity: .2; }
+        }
+      `}</style>
+      <div
+        className="relative mx-auto w-full max-w-[340px]"
+        style={{ containerType: "inline-size" }}
+      >
+        <div className="relative aspect-square w-full">
+          <div
+            className="absolute rounded-full"
             style={{
-              margin: -5,
-              background: "radial-gradient(circle at 35% 35%, #fffbe6, #fbbf24 70%)",
-              boxShadow: "0 0 8px 2px rgba(251,191,36,.7)",
-              opacity: i % 2 ? 0.45 : 1,
-              transform: `rotate(${i * 22.5}deg) translateY(-130px)`,
+              left: WHEEL_FRAME_CENTER_LEFT,
+              top: WHEEL_FRAME_CENTER_TOP,
+              width: `${wheelCqw}%`,
+              height: `${wheelCqw}%`,
+              transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
+              transition: spinning
+                ? "transform 5.2s cubic-bezier(.12,.8,.08,1)"
+                : undefined,
+              willChange: "transform",
+              boxShadow:
+                "inset 0 0 0 4px rgba(255,255,255,.65), 0 6px 24px rgba(0,0,0,.25)",
+              backgroundImage: backgroundSrc
+                ? `conic-gradient(${prizeNames
+                    .map(
+                      (_, index) =>
+                        `${segmentColor(colors[index % colors.length])} ${index * segment}deg ${(index + 1) * segment}deg`,
+                    )
+                    .join(", ")}), url("${backgroundSrc.replace(/["\\]/g, "")}")`
+                : `conic-gradient(${prizeNames
+                    .map(
+                      (_, index) =>
+                        `${colors[index % colors.length]} ${index * segment}deg ${(index + 1) * segment}deg`,
+                    )
+                    .join(", ")})`,
+              backgroundSize: "cover",
+              backgroundPosition: "center",
             }}
-          />
-        ))}
-        <div
-          className="relative h-full w-full rounded-full"
-          style={{
-            border: "12px solid #8a5a2b",
-            outline: "3px solid #d4af37",
-            outlineOffset: -19,
-            boxShadow: "inset 0 0 0 5px rgba(212,175,55,.85), 0 14px 28px rgba(101,67,33,.35)",
-            backgroundImage: backgroundSrc
-              ? `conic-gradient(${prizeNames
-                  .map(
-                    (_, index) =>
-                      `${segmentColor(colors[index % colors.length])} ${index * segment}deg ${(index + 1) * segment}deg`,
-                  )
-                  .join(", ")}), url("${backgroundSrc.replace(/["\\]/g, "")}")`
-              : `conic-gradient(${prizeNames
-                  .map(
-                    (_, index) =>
-                      `${colors[index % colors.length]} ${index * segment}deg ${(index + 1) * segment}deg`,
-                  )
-                  .join(", ")})`,
-            backgroundSize: "cover",
-            backgroundPosition: "center",
-          }}
-        >
-          {prizeNames.map((name, index) => {
-            // 與會員站同一套 wheelLabelLayout：文字中心落在格中心線上、
-            // 距圓心每格相同（預覽轉盤 256px，比例同會員站），
-            // 長名均衡換行／縮字級，白暈確保背景圖上可讀。
-            const layout = wheelLabelLayout(name, index, prizeNames.length);
-            return (
-              <span
-                key={`${name}-${index}`}
-                className="absolute left-1/2 top-1/2 text-center font-extrabold text-stone-800"
-                style={{
-                  width: 256 * layout.widthRatio,
-                  fontSize: 256 * layout.fontSizeRatio,
-                  letterSpacing: ".02em",
-                  lineHeight: 1.3,
-                  textShadow:
-                    "0 1px 0 rgba(255,255,255,.9), 0 -1px 0 rgba(255,255,255,.9), 1px 0 0 rgba(255,255,255,.9), -1px 0 0 rgba(255,255,255,.9), 0 0 6px rgba(255,255,255,.85)",
-                  transform: `translate(-50%, -50%) rotate(${layout.angleDeg}deg) translateY(${-256 * layout.radiusRatio}px)`,
-                }}
-              >
-                {layout.lines.map((line, lineIndex) => (
-                  <span key={lineIndex} className="block whitespace-nowrap">
-                    {line}
+          >
+            {prizeNames.map((name, index) => {
+              // 文字中心落在格中心線上、距圓心每格相同，長名均衡換行／縮字級，
+              // 白暈確保背景圖上可讀；圖示在文字外側近框緣（格太多就不放圖示）。
+              const layout = wheelLabelLayout(name, index, prizeNames.length);
+              return (
+                <span key={`${name}-${index}`}>
+                  {prizeNames.length <= 12 ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-1/2 top-1/2 text-center"
+                      style={{
+                        fontSize: `${wheelCqw * 0.052}cqw`,
+                        lineHeight: 1,
+                        transform: `translate(-50%, -50%) rotate(${layout.angleDeg}deg) translateY(${-wheelCqw * 0.442}cqw)`,
+                      }}
+                    >
+                      {wheelSegmentIcon(index)}
+                    </span>
+                  ) : null}
+                  <span
+                    className="absolute left-1/2 top-1/2 text-center font-extrabold text-stone-800"
+                    style={{
+                      width: `${wheelCqw * layout.widthRatio}cqw`,
+                      fontSize: `${wheelCqw * layout.fontSizeRatio}cqw`,
+                      letterSpacing: ".02em",
+                      lineHeight: 1.3,
+                      textShadow:
+                        "0 1px 0 rgba(255,255,255,.9), 0 -1px 0 rgba(255,255,255,.9), 1px 0 0 rgba(255,255,255,.9), -1px 0 0 rgba(255,255,255,.9), 0 0 6px rgba(255,255,255,.85)",
+                      transform: `translate(-50%, -50%) rotate(${layout.angleDeg}deg) translateY(${-wheelCqw * layout.radiusRatio}cqw)`,
+                    }}
+                  >
+                    {layout.lines.map((line, lineIndex) => (
+                      <span key={lineIndex} className="block whitespace-nowrap">
+                        {line}
+                      </span>
+                    ))}
                   </span>
-                ))}
-              </span>
-            );
-          })}
-        </div>
-        <div
-          className="absolute left-1/2 top-1/2 z-10 grid h-20 w-20 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-4 border-[#d4af37] text-lg font-black text-[#7c2d12]"
-          style={{
-            background: "radial-gradient(circle at 35% 30%, #fff7ed, #fde68a 58%, #d97706)",
-            boxShadow: "0 8px 20px rgba(101,67,33,.4)",
-          }}
-          aria-hidden="true"
-        >
-          抽獎
+                </span>
+              );
+            })}
+          </div>
+          {/* Jun 的森林木框疊在轉盤上：葉子指針在正上方，框不擋點擊。 */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={WHEEL_FRAME_IMAGE}
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            style={{ filter: "drop-shadow(0 10px 18px rgba(40,25,5,.35))" }}
+          />
+          <button
+            type="button"
+            onClick={spin}
+            disabled={spinning || awaitingConfirm}
+            aria-label="試玩轉盤"
+            className="absolute z-10 grid aspect-square w-[23%] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-4 border-[#e8bd63] font-black tracking-[2px] text-[#7a3d12] disabled:opacity-70"
+            style={{
+              left: WHEEL_FRAME_CENTER_LEFT,
+              top: WHEEL_FRAME_CENTER_TOP,
+              fontSize: "5.2cqw",
+              background:
+                "radial-gradient(circle at 35% 30%, #fff6d8, #f3cf7a 55%, #d99a35)",
+              boxShadow:
+                "0 6px 16px rgba(80,50,5,.4), inset 0 2px 6px #fff",
+            }}
+          >
+            抽獎
+          </button>
+          {confettiSeed && awaitingConfirm ? (
+            <div
+              key={confettiSeed}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[15] overflow-hidden"
+            >
+              {Array.from({ length: 48 }, (_, i) => (
+                <i
+                  key={i}
+                  className="absolute top-[-20px] block h-[14px] w-[9px]"
+                  style={{
+                    left: `${(i * 37) % 100}%`,
+                    background: ["#ff7d9c", "#f3cf7a", "#8fce7a", "#7ab8e8", "#c99ae8"][i % 5],
+                    animation: `wheel-preview-confetti 2.6s ease-in ${(i % 10) * 0.05}s forwards`,
+                  }}
+                />
+              ))}
+            </div>
+          ) : null}
+          {awaitingConfirm ? (
+            <div className="absolute inset-0 z-20 grid place-items-center bg-[rgba(35,45,30,.55)] p-5">
+              <div
+                className="w-full max-w-[300px] rounded-3xl bg-[#fffaf0] px-6 py-6 text-center text-[#5b3a1a] shadow-2xl"
+                style={{ animation: "wheel-preview-pop .35s cubic-bezier(.2,1.6,.4,1)" }}
+                role="dialog"
+                aria-label="試玩結果"
+              >
+                <p className="text-5xl" aria-hidden="true">🎁</p>
+                <p className="mt-2 text-lg font-black">{winTitle || "恭喜中獎！"}</p>
+                <p className="mt-3 rounded-2xl border-2 border-dashed border-[#d9a84e] bg-[#fff3f6] px-3 py-3 text-xl font-black text-[#a33b5e]">
+                  🎟️ {winName}
+                </p>
+                <p className="mt-3 text-sm text-stone-600">
+                  {winText || "票券已放進我的票券"}
+                </p>
+                <p className="mt-1 text-xs text-stone-500">
+                  試玩結果，不會真的發票或扣資格。
+                </p>
+                <button
+                  type="button"
+                  onClick={confirmWin}
+                  className="mt-4 w-full rounded-full px-4 py-3 font-black text-white"
+                  style={{ background: "linear-gradient(#ff7d9c,#e83e6b)" }}
+                >
+                  確認
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
+      <button
+        type="button"
+        onClick={spin}
+        disabled={spinning || awaitingConfirm}
+        className="mt-2 w-full rounded-full px-4 py-3.5 font-black tracking-[4px] text-white disabled:opacity-55"
+        style={{
+          background: "linear-gradient(#ff7d9c,#e83e6b)",
+          boxShadow: "0 8px 20px rgba(160,30,70,.45)",
+        }}
+      >
+        {spinning ? "轉動中…" : awaitingConfirm ? "先確認結果" : buttonText || "開始轉盤"}
+      </button>
+      <p className="mt-2 min-h-6 text-center text-sm font-bold text-stone-700" aria-live="polite">
+        {status}
+      </p>
+      <p className="text-center text-xs text-stone-500">
+        試玩預覽：按了只會演動畫，不會真的抽獎、不會發票、也不扣資格。
+      </p>
     </div>
   );
 }

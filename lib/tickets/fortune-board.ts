@@ -312,3 +312,578 @@ export function fortuneTargetForPrize(
     viaSpecial: direct.length === 0,
   };
 }
+
+/**
+ * 好運環遊特殊格（Jun 核准 v11 demo 的後台／會員站共用規格）。
+ *
+ * 設定存每個活動自己的 appearance.gameStyle.fortuneSpecials（jsonb，
+ * 不用新 SQL），會員站鏡像本檔的型別、預設值、normalize 與 journey
+ * planner，兩邊必須逐欄一致。預設 enabled=false：既有活動不會因為
+ * 部署就突然出現特殊格，店家在活動頁面設計逐活動開啟。
+ *
+ * 重要原則（獎品池／資格不變）：
+ * - 獎品永遠先由伺服器依獎品池權重＋庫存抽好，棋子 journey 只是把
+ *   已決定的結果演給客人看，最後停的格子（finalTileIndex）一定是
+ *   抽中獎品的格子，或機會／命運／好運角落翻牌揭曉。
+ * - 特殊格在 journey 中途觸發：前進／搭飛機／後退移動後再檢查新
+ *   落點，可連鎖，連鎖上限 chainLimit（預設 6，同 v11 demo）。
+ * - 獎勵 x2：停到（或連鎖到）x2 格時 multiplier=2，伺服器發兩份
+ *   同一張抽中票券（同一個資格、兩筆 wallet entry）。庫存只剩
+ *   1 張或儲值活動（top_up_amount 有值）時伺服器必須 allowDouble
+ *   =false，planner 不會選會觸發 x2 的路徑，不會演了 x2 卻只發一份，
+ *   也不會把儲值本金變兩倍。
+ * - 終點大獎：不是固定格號，就是棋盤上最稀有獎品的金色大獎格；
+ *   只有抽中大獎獎品、最後停在金格時才觸發橫幅，獎品仍是獎品池
+ *   的大獎，不另外發明一張「終點大獎券」。
+ * - 移動步數精確：總移動 = 骰子步數 + 特殊格效果步數，一步不多、
+ *   一步不少。特殊格移動後停在非抽中獎品格時，這條骰子路線整條
+ *   不選（改選其他骰子點數），不會再「好運繼續走」多跳幾格硬湊
+ *   到獎品格——Jun 實測飛機 +6 後又多跳 15 格就是這個 bug。沒有
+ *   任何精確路線停在抽中獎品格時，改停機會／命運／好運角落翻牌。
+ * - 位置跨抽保留：journey.fromIndex 是這次出發格、finalTileIndex
+ *   是下次出發格。會員站由伺服器從該會員在該活動最新一筆帶
+ *   fortune tag 的 wallet entry 讀 finalTileIndex（見下方 tag
+ *   helpers），不信任客人端傳來的 fromIndex 決定 x2，避免改位置
+ *   洗 x2 機率；後台代抽由店員畫面傳 fromIndex（店員已登入）。
+ */
+
+export type FortuneSpecialType = "forward" | "plane" | "double" | "back" | "grand";
+
+export type FortuneSpecialTileConfig = {
+  type: Exclude<FortuneSpecialType, "grand">;
+  enabled: boolean;
+  /** 格號 1–19，不可放在四個角落（0 起點／5 機會／10 命運／15 好運）。 */
+  index: number;
+  /** forward／plane／back 移動步數 1–12；double 固定 0。 */
+  steps: number;
+  label: string;
+  banner: string;
+};
+
+export type FortuneSpecialsConfig = {
+  enabled: boolean;
+  /** 連鎖上限 1–6（v11 demo 為 6）。 */
+  chainLimit: number;
+  tiles: FortuneSpecialTileConfig[];
+  grand: { enabled: boolean; label: string; banner: string };
+};
+
+export const FORTUNE_SPECIAL_PRESENTATION: Record<
+  FortuneSpecialType,
+  { emoji: string; defaultLabel: string; defaultBanner: string }
+> = {
+  forward: { emoji: "➡️", defaultLabel: "前進3格", defaultBanner: "➡️ 前進 3 格！" },
+  plane: { emoji: "✈️", defaultLabel: "搭飛機", defaultBanner: "✈️ 搭飛機往前 6 格！" },
+  double: { emoji: "🎁", defaultLabel: "獎勵x2", defaultBanner: "🎁 獎勵 x2！" },
+  back: { emoji: "⬅️", defaultLabel: "後退3格", defaultBanner: "⬅️ 後退 3 格！" },
+  grand: { emoji: "👑", defaultLabel: "終點大獎", defaultBanner: "👑 終點大獎！" },
+};
+
+/**
+ * 預設特殊格（20 格棋盤版，位置避開通常在第 12 格的金色大獎格）：
+ * 前進第 3 格 +3 → 搭飛機第 6 格 +6 → 終點大獎金格（通常第 12 格）
+ * 形成 v11 demo 的連鎖；獎勵 x2 在第 9 格；後退第 18 格 -3 到好運
+ * 角落翻牌。enabled 預設 false，逐活動開啟。
+ */
+export const DEFAULT_FORTUNE_SPECIALS: FortuneSpecialsConfig = {
+  enabled: false,
+  chainLimit: 6,
+  tiles: [
+    { type: "forward", enabled: true, index: 3, steps: 3, label: "前進3格", banner: "➡️ 前進 3 格！" },
+    { type: "plane", enabled: true, index: 6, steps: 6, label: "搭飛機", banner: "✈️ 搭飛機往前 6 格！" },
+    { type: "double", enabled: true, index: 9, steps: 0, label: "獎勵x2", banner: "🎁 獎勵 x2！" },
+    { type: "back", enabled: true, index: 18, steps: 3, label: "後退3格", banner: "⬅️ 後退 3 格！" },
+  ],
+  grand: { enabled: true, label: "終點大獎", banner: "👑 終點大獎！" },
+};
+
+const FORTUNE_CORNER_INDICES = new Set([0, 5, 10, 15]);
+
+function fortuneSpecialText(value: unknown, fallback: string, max: number): string {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, max) : fallback;
+}
+
+/** 把資料庫／前端傳來的 fortuneSpecials 補齊；無效格號退回預設、重複格號只留第一個啟用的。 */
+export function normalizeFortuneSpecials(value: unknown): FortuneSpecialsConfig {
+  const fallback = DEFAULT_FORTUNE_SPECIALS;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { ...fallback, tiles: fallback.tiles.map((tile) => ({ ...tile })), grand: { ...fallback.grand } };
+  }
+  const row = value as Record<string, unknown>;
+  const rawTiles = Array.isArray(row.tiles) ? row.tiles : [];
+  const tiles = fallback.tiles.map((def) => {
+    const raw = rawTiles.find(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === "object" && !Array.isArray(item) &&
+        (item as Record<string, unknown>).type === def.type,
+    );
+    if (!raw) return { ...def };
+    const index =
+      typeof raw.index === "number" && Number.isInteger(raw.index) &&
+      raw.index >= 1 && raw.index < FORTUNE_BOARD_TILE_COUNT &&
+      !FORTUNE_CORNER_INDICES.has(raw.index)
+        ? raw.index
+        : def.index;
+    const steps =
+      def.type === "double"
+        ? 0
+        : typeof raw.steps === "number" && Number.isFinite(raw.steps)
+          ? Math.min(12, Math.max(1, Math.round(raw.steps)))
+          : def.steps;
+    return {
+      type: def.type,
+      enabled: typeof raw.enabled === "boolean" ? raw.enabled : def.enabled,
+      index,
+      steps,
+      label: fortuneSpecialText(raw.label, def.label, 12),
+      banner: fortuneSpecialText(raw.banner, def.banner, 30),
+    };
+  });
+  const seenIndices = new Set<number>();
+  for (const tile of tiles) {
+    if (!tile.enabled) continue;
+    if (seenIndices.has(tile.index)) tile.enabled = false;
+    else seenIndices.add(tile.index);
+  }
+  const grandRaw =
+    row.grand && typeof row.grand === "object" && !Array.isArray(row.grand)
+      ? (row.grand as Record<string, unknown>)
+      : {};
+  return {
+    enabled: row.enabled === true,
+    chainLimit:
+      typeof row.chainLimit === "number" && Number.isFinite(row.chainLimit)
+        ? Math.min(6, Math.max(1, Math.round(row.chainLimit)))
+        : fallback.chainLimit,
+    tiles,
+    grand: {
+      enabled: typeof grandRaw.enabled === "boolean" ? grandRaw.enabled : fallback.grand.enabled,
+      label: fortuneSpecialText(grandRaw.label, fallback.grand.label, 12),
+      banner: fortuneSpecialText(grandRaw.banner, fallback.grand.banner, 30),
+    },
+  };
+}
+
+/** 儲存前驗證；fortuneSpecials 缺漏（舊資料）通過，回傳短錯誤訊息或 null。 */
+export function validateFortuneSpecials(value: unknown): string | null {
+  if (value == null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return "好運環遊特殊格設定格式錯誤";
+  const row = value as Record<string, unknown>;
+  if (row.enabled != null && typeof row.enabled !== "boolean") return "特殊格開關格式錯誤";
+  if (
+    row.chainLimit != null &&
+    (typeof row.chainLimit !== "number" || !Number.isInteger(row.chainLimit) ||
+      row.chainLimit < 1 || row.chainLimit > 6)
+  )
+    return "特殊格連鎖上限請填 1 到 6 的整數";
+  if (row.tiles != null) {
+    if (!Array.isArray(row.tiles) || row.tiles.length > 4) return "特殊格設定格式錯誤";
+    const seenTypes = new Set<string>();
+    const seenIndices = new Set<number>();
+    for (const item of row.tiles) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return "特殊格設定格式錯誤";
+      const tile = item as Record<string, unknown>;
+      if (!["forward", "plane", "double", "back"].includes(String(tile.type)))
+        return "特殊格種類錯誤";
+      if (seenTypes.has(String(tile.type))) return "特殊格種類不能重複";
+      seenTypes.add(String(tile.type));
+      if (tile.enabled != null && typeof tile.enabled !== "boolean") return "特殊格開關格式錯誤";
+      if (
+        typeof tile.index !== "number" || !Number.isInteger(tile.index) ||
+        tile.index < 1 || tile.index >= FORTUNE_BOARD_TILE_COUNT ||
+        FORTUNE_CORNER_INDICES.has(tile.index)
+      )
+        return "特殊格格號請填 1 到 19，且不能放在起點／機會／命運／好運角落（0、5、10、15）";
+      if (tile.enabled !== false) {
+        if (seenIndices.has(tile.index)) return "兩個特殊格不能放在同一格，請改格號";
+        seenIndices.add(tile.index);
+      }
+      if (tile.type === "double") {
+        if (tile.steps != null && tile.steps !== 0) return "獎勵x2 格不用填步數";
+      } else if (
+        typeof tile.steps !== "number" || !Number.isInteger(tile.steps) ||
+        tile.steps < 1 || tile.steps > 12
+      )
+        return "特殊格步數請填 1 到 12 的整數";
+      if (typeof tile.label !== "string" || !tile.label.trim() || tile.label.length > 12)
+        return "特殊格標籤請填 1 到 12 字";
+      if (typeof tile.banner !== "string" || !tile.banner.trim() || tile.banner.length > 30)
+        return "特殊格橫幅文字請填 1 到 30 字";
+    }
+  }
+  if (row.grand != null) {
+    if (typeof row.grand !== "object" || Array.isArray(row.grand)) return "終點大獎設定格式錯誤";
+    const grand = row.grand as Record<string, unknown>;
+    if (grand.enabled != null && typeof grand.enabled !== "boolean") return "終點大獎開關格式錯誤";
+    if (typeof grand.label !== "string" || !grand.label.trim() || grand.label.length > 12)
+      return "終點大獎標籤請填 1 到 12 字";
+    if (typeof grand.banner !== "string" || !grand.banner.trim() || grand.banner.length > 30)
+      return "終點大獎橫幅文字請填 1 到 30 字";
+  }
+  return null;
+}
+
+export type FortuneJourneySegment = {
+  kind: "dice" | "move" | "banner" | "force";
+  fromIndex: number;
+  toIndex: number;
+  /** 絕對步數；banner 段為 0。 */
+  steps: number;
+  direction: 1 | -1;
+  /** kind=dice 時的兩顆骰子點數，總和等於 steps。 */
+  dice: [number, number] | null;
+  specialType: FortuneSpecialType | null;
+  label: string | null;
+  banner: string | null;
+};
+
+export type FortuneJourneyEvent = {
+  type: FortuneSpecialType;
+  tileIndex: number;
+  label: string;
+  banner: string;
+};
+
+export type FortuneJourney = {
+  fromIndex: number;
+  finalTileIndex: number;
+  /** 抽中獎品在獎品池的順序；試玩強制踩格停翻牌角落時為 null，由試玩端自選示意獎品。 */
+  prizeIndex: number | null;
+  multiplier: 1 | 2;
+  isGrand: boolean;
+  /** true＝最後停機會／命運／好運角落翻牌揭曉。 */
+  viaFlip: boolean;
+  chainCount: number;
+  segments: FortuneJourneySegment[];
+  events: FortuneJourneyEvent[];
+};
+
+function wrapTile(index: number): number {
+  return ((Math.floor(index) % FORTUNE_BOARD_TILE_COUNT) + FORTUNE_BOARD_TILE_COUNT) %
+    FORTUNE_BOARD_TILE_COUNT;
+}
+
+function resolveFortuneJourney(input: {
+  tiles: FortuneTile[];
+  specials: FortuneSpecialsConfig;
+  prizeIndex: number | null;
+  allowDouble: boolean;
+  fromIndex: number;
+  firstSegment: FortuneJourneySegment;
+}): FortuneJourney | null {
+  const { tiles, specials, allowDouble } = input;
+  const segments: FortuneJourneySegment[] = [input.firstSegment];
+  const events: FortuneJourneyEvent[] = [];
+  let current = input.firstSegment.toIndex;
+  let prizeIndex = input.prizeIndex;
+  let multiplier: 1 | 2 = 1;
+  let chainCount = 0;
+
+  const finish = (finalTileIndex: number, viaFlip: boolean, isGrand: boolean): FortuneJourney => ({
+    fromIndex: input.fromIndex,
+    finalTileIndex,
+    prizeIndex,
+    multiplier,
+    isGrand,
+    viaFlip,
+    chainCount,
+    segments,
+    events,
+  });
+
+  for (let guard = 0; guard < 30; guard += 1) {
+    const tile = tiles[current];
+    if (!tile) return null;
+
+    // 終點大獎金格：只有抽中大獎獎品才成立，否則這條路徑不選
+    // （不會演停在大獎格卻拿到別的獎品）。
+    if (specials.enabled && specials.grand.enabled && tile.isGrandPrize) {
+      if (prizeIndex != null && tile.prizeIndex !== prizeIndex) return null;
+      prizeIndex = tile.prizeIndex;
+      if (chainCount < specials.chainLimit) {
+        chainCount += 1;
+        events.push({ type: "grand", tileIndex: current, label: specials.grand.label, banner: specials.grand.banner });
+        segments.push({
+          kind: "banner", fromIndex: current, toIndex: current, steps: 0, direction: 1,
+          dice: null, specialType: "grand", label: specials.grand.label, banner: specials.grand.banner,
+        });
+      }
+      return finish(current, false, true);
+    }
+
+    const special = specials.enabled
+      ? specials.tiles.find((item) => item.enabled && item.index === current)
+      : undefined;
+    if (special && chainCount < specials.chainLimit) {
+      if (special.type === "double") {
+        // 不能發兩份時整條路徑不選，避免演 x2 卻只發一份。
+        if (!allowDouble && prizeIndex != null) return null;
+        chainCount += 1;
+        multiplier = 2;
+        events.push({ type: "double", tileIndex: current, label: special.label, banner: special.banner });
+        segments.push({
+          kind: "banner", fromIndex: current, toIndex: current, steps: 0, direction: 1,
+          dice: null, specialType: "double", label: special.label, banner: special.banner,
+        });
+        if (prizeIndex == null) {
+          prizeIndex = tile.prizeIndex;
+          return finish(current, false, false);
+        }
+        // x2 格底下的獎品不是抽中獎品：不選這條路線（不演 x2 後
+        // 再多走幾格去湊獎品格），改選其他骰子點數。
+        if (tile.prizeIndex === prizeIndex) return finish(current, false, false);
+        return null;
+      }
+      const direction: 1 | -1 = special.type === "back" ? -1 : 1;
+      const toIndex = wrapTile(current + direction * special.steps);
+      chainCount += 1;
+      events.push({ type: special.type, tileIndex: current, label: special.label, banner: special.banner });
+      segments.push({
+        kind: "move", fromIndex: current, toIndex, steps: special.steps, direction,
+        dice: null, specialType: special.type, label: special.label, banner: special.banner,
+      });
+      current = toIndex;
+      continue;
+    }
+
+    if (tile.kind === "chance" || tile.kind === "fate" || tile.kind === "luck") {
+      return finish(current, true, false);
+    }
+    if (tile.kind === "start") {
+      // 起點不是獎品格也不是翻牌角落：正式／試玩擲骰不選這條路線，
+      // 改選其他骰子點數。只有試玩強制踩格連鎖剛好停回起點時，
+      // 才停在起點翻牌揭曉（步數仍精確，不多走）。
+      return prizeIndex == null ? finish(current, true, false) : null;
+    }
+    if (prizeIndex == null) {
+      // 試玩強制踩格：停在哪格就是哪格的獎品（v11 demo 語意）。
+      prizeIndex = tile.prizeIndex;
+      return finish(current, false, false);
+    }
+    if (tile.prizeIndex === prizeIndex) return finish(current, false, false);
+    // 停在非抽中獎品格（骰子直接停、或特殊格移動後停）：整條路線
+    // 不選，改選其他骰子點數。絕不多走幾格硬湊到獎品格。
+    return null;
+  }
+  return null;
+}
+
+/**
+ * 已抽中獎品時規劃整段 journey：從 fromIndex 擲兩顆骰子走 2–12 步，
+ * 第一落點候選依兩顆骰子點數機率加權（點數越接近 7 越常出現），
+ * 落點觸發特殊格就連鎖。只選「骰子＋特殊格效果精確停在抽中獎品格
+ * 或翻牌角落」的路線，總移動步數與畫面演出完全一致，不多跳。
+ * 有直接停獎品格的候選時不選翻牌候選（與既有 fortuneTargetForPrize
+ * 相同原則）。random 注入方便測試（0 到 1，不含 1）。
+ * allowDouble=false 時不會選觸發獎勵 x2 的路徑（庫存只剩 1 張、
+ * 儲值活動、或特殊格未開啟時伺服器必須傳 false）。
+ */
+/**
+ * 獎勵 x2 路徑的候選權重校準：x2 只在精確停在 x2 格、且格子底下
+ * 正好是抽中獎品時觸發。x2 是真的多發票，所以觸發 x2 的候選權重
+ * 乘 0.3 壓低比例（預設設定＋精油獎品池約 3.6% 抽獎發兩份）；
+ * 其他特殊格不花成本，維持原權重。店家可在編輯器看到估算觸發率，
+ * 也可停用 x2 格或把 x2 格移到常見獎品格上提高觸發率。
+ */
+export const FORTUNE_DOUBLE_JOURNEY_WEIGHT = 0.3;
+
+function fortuneJourneyCandidates(input: {
+  tiles: FortuneTile[];
+  prizeIndex: number;
+  fromIndex: number;
+  specials: FortuneSpecialsConfig;
+  allowDouble: boolean;
+}): { journey: FortuneJourney; weight: number }[] {
+  const fromIndex = wrapTile(input.fromIndex);
+  const candidates: { journey: FortuneJourney; weight: number }[] = [];
+  for (let steps = FORTUNE_REACHABLE_MIN; steps <= FORTUNE_REACHABLE_MAX; steps += 1) {
+    const toIndex = wrapTile(fromIndex + steps);
+    const journey = resolveFortuneJourney({
+      tiles: input.tiles,
+      specials: input.specials,
+      prizeIndex: input.prizeIndex,
+      allowDouble: input.allowDouble && input.specials.enabled,
+      fromIndex,
+      firstSegment: {
+        kind: "dice", fromIndex, toIndex, steps, direction: 1,
+        dice: fortuneDiceForSteps(steps) ?? [1, 1],
+        specialType: null, label: null, banner: null,
+      },
+    });
+    if (journey) {
+      const diceWeight = 6 - Math.abs(steps - 7);
+      candidates.push({
+        journey,
+        weight: journey.multiplier === 2 ? diceWeight * FORTUNE_DOUBLE_JOURNEY_WEIGHT : diceWeight,
+      });
+    }
+  }
+  const direct = candidates.filter((candidate) => !candidate.journey.viaFlip);
+  return direct.length ? direct : candidates;
+}
+
+/**
+ * 估算特殊格觸發率（編輯器顯示用）：假設出發格平均分布、獎品依
+ * 權重抽、x2 允許觸發。回傳 0–1 的 doubleRate（發兩份比例）與
+ * anySpecialRate（任一特殊格觸發比例）。實際比例依客人停留位置
+ * 與庫存略有不同，僅供店家評估成本。
+ */
+export function estimateFortuneSpecialRates(input: {
+  tiles: FortuneTile[];
+  prizes: FortunePrizeInput[];
+  specials: FortuneSpecialsConfig;
+}): { doubleRate: number; anySpecialRate: number } {
+  if (!input.specials.enabled || !input.prizes.length) return { doubleRate: 0, anySpecialRate: 0 };
+  let total = 0;
+  let doubleTotal = 0;
+  let specialTotal = 0;
+  input.prizes.forEach((prize, prizeIndex) => {
+    const prizeWeight = effectiveWeight(prize);
+    for (let fromIndex = 0; fromIndex < FORTUNE_BOARD_TILE_COUNT; fromIndex += 1) {
+      const candidates = fortuneJourneyCandidates({
+        tiles: input.tiles, prizeIndex, fromIndex, specials: input.specials, allowDouble: true,
+      });
+      const candidateTotal = candidates.reduce((sum, candidate) => sum + candidate.weight, 0);
+      if (!candidateTotal) continue;
+      for (const candidate of candidates) {
+        const share = (prizeWeight / FORTUNE_BOARD_TILE_COUNT) * (candidate.weight / candidateTotal);
+        total += share;
+        if (candidate.journey.multiplier === 2) doubleTotal += share;
+        if (candidate.journey.events.length) specialTotal += share;
+      }
+    }
+  });
+  if (!total) return { doubleRate: 0, anySpecialRate: 0 };
+  return { doubleRate: doubleTotal / total, anySpecialRate: specialTotal / total };
+}
+
+export function planFortuneJourney(input: {
+  tiles: FortuneTile[];
+  prizeIndex: number;
+  fromIndex: number;
+  specials: FortuneSpecialsConfig;
+  random?: number;
+  allowDouble: boolean;
+}): FortuneJourney {
+  const fromIndex = wrapTile(input.fromIndex);
+  const pool = fortuneJourneyCandidates({
+    tiles: input.tiles,
+    prizeIndex: input.prizeIndex,
+    fromIndex,
+    specials: input.specials,
+    allowDouble: input.allowDouble,
+  });
+  if (pool.length) {
+    const total = pool.reduce((sum, candidate) => sum + candidate.weight, 0);
+    let cursor = Math.min(Math.max(input.random ?? Math.random(), 0), 0.999999999) * total;
+    for (const candidate of pool) {
+      cursor -= candidate.weight;
+      if (cursor < 0) return candidate.journey;
+    }
+    return pool[pool.length - 1].journey;
+  }
+  // 理論上翻牌角落每 5 格一個、2–12 步一定有候選；走到這裡代表
+  // 設定異常（例如特殊格被塞在角落），退回精確停在最近的翻牌角落
+  // 翻牌：骰子步數＝到角落的實際距離，不擋發票、也不多跳。
+  let diceSteps = FORTUNE_REACHABLE_MIN;
+  let flipIndex = wrapTile(fromIndex + diceSteps);
+  for (let steps = FORTUNE_REACHABLE_MIN; steps <= FORTUNE_REACHABLE_MAX; steps += 1) {
+    const index = wrapTile(fromIndex + steps);
+    const kind = input.tiles[index]?.kind;
+    if (kind === "chance" || kind === "fate" || kind === "luck") {
+      diceSteps = steps;
+      flipIndex = index;
+      break;
+    }
+  }
+  return {
+    fromIndex,
+    finalTileIndex: flipIndex,
+    prizeIndex: input.prizeIndex,
+    multiplier: 1,
+    isGrand: false,
+    viaFlip: true,
+    chainCount: 0,
+    segments: [{
+      kind: "dice", fromIndex, toIndex: flipIndex, steps: diceSteps, direction: 1,
+      dice: fortuneDiceForSteps(diceSteps) ?? [1, 1],
+      specialType: null, label: null, banner: null,
+    }],
+    events: [],
+  };
+}
+
+/**
+ * 後台預覽試玩「直接踩到特殊格」：從特殊格前一格跳上特殊格，
+ * 之後照連鎖規則走，停在哪格就是哪格獎品（停翻牌角落時
+ * prizeIndex=null，試玩端自選示意獎品）。不打 API、不發票。
+ * 特殊格未開啟或該格已停用時回傳 null。
+ */
+export function planFortuneForceJourney(input: {
+  tiles: FortuneTile[];
+  specials: FortuneSpecialsConfig;
+  type: FortuneSpecialType;
+}): FortuneJourney | null {
+  const { tiles, specials, type } = input;
+  if (!specials.enabled) return null;
+  let landing: number;
+  if (type === "grand") {
+    if (!specials.grand.enabled) return null;
+    landing = tiles.findIndex((tile) => tile.isGrandPrize);
+    if (landing < 0) return null;
+  } else {
+    const tile = specials.tiles.find((item) => item.type === type && item.enabled);
+    if (!tile) return null;
+    landing = tile.index;
+  }
+  const fromIndex = wrapTile(landing - 1);
+  return resolveFortuneJourney({
+    tiles,
+    specials,
+    prizeIndex: null,
+    allowDouble: true,
+    fromIndex,
+    firstSegment: {
+      kind: "force", fromIndex, toIndex: landing, steps: 1, direction: 1,
+      dice: null, specialType: null, label: null, banner: null,
+    },
+  });
+}
+
+/**
+ * wallet entry 的 issued_by 標記（不用新 SQL 就能跨抽保留位置＋
+ * x2 冪等回復）：`<actor>|fortune-board:v1:from=<n>:pos=<n>:x=<1|2>`
+ * 會員站再加 `:q=<qualificationId>`，兩份 x2 票券帶同一個 tag，
+ * 重播／回復時用 q 查回兩筆；下次抽獎用最新一筆 tag 的 pos 當
+ * fromIndex。actor 後台是店員帳號、會員站固定 "member-draw"。
+ */
+export function fortuneIssuedBy(
+  actor: string,
+  journey: Pick<FortuneJourney, "fromIndex" | "finalTileIndex" | "multiplier">,
+  qualificationId?: string | null,
+): string {
+  const tag = `fortune-board:v1:from=${journey.fromIndex}:pos=${journey.finalTileIndex}:x=${journey.multiplier}`;
+  return `${actor}|${tag}${qualificationId ? `:q=${qualificationId}` : ""}`;
+}
+
+export function parseFortuneIssuedBy(value: unknown): {
+  fromIndex: number;
+  finalTileIndex: number;
+  multiplier: 1 | 2;
+  qualificationId: string | null;
+} | null {
+  if (typeof value !== "string") return null;
+  const match = value.match(
+    /fortune-board:v1:from=(\d{1,2}):pos=(\d{1,2}):x=([12])(?::q=([0-9a-fA-F-]{36}))?/,
+  );
+  if (!match) return null;
+  const fromIndex = Number(match[1]);
+  const finalTileIndex = Number(match[2]);
+  if (fromIndex >= FORTUNE_BOARD_TILE_COUNT || finalTileIndex >= FORTUNE_BOARD_TILE_COUNT) return null;
+  return {
+    fromIndex,
+    finalTileIndex,
+    multiplier: match[3] === "2" ? 2 : 1,
+    qualificationId: match[4] ?? null,
+  };
+}
