@@ -141,15 +141,32 @@ describe("resolveTodayPrimaryAction", () => {
     expect(shouldShowTodayPrimaryAction("none", true)).toBe(false);
   });
 
-  it("maps in_progress without checkout nav to fill record", () => {
+  it("maps in_progress to checkout first, not the record form", () => {
     const action = resolveTodayPrimaryAction(
       { ...baseAppointment, status: "in_progress" },
       "IN_SERVICE",
     );
-    expect(action.kind).toBe("fill_record");
+    expect(action.kind).toBe("checkout");
     if (action.kind !== "none") {
-      expect(action.label).toBe("填寫療程紀錄");
+      expect(action.label).toBe("前往結帳");
     }
+  });
+
+  it("maps in-service without loaded treatment to checkout first (remote)", () => {
+    const action = resolveTodayPrimaryAction(
+      { ...baseAppointment, status: "in_progress" },
+      "IN_SERVICE",
+      {
+        commerceRemoteRead: true,
+        treatmentRemoteRead: true,
+        remoteTreatment: null,
+        paidAppointmentIds: new Map(),
+      },
+    );
+    expect(action.kind).toBe("checkout");
+    if (action.kind !== "checkout") throw new Error("expected checkout");
+    expect(action.label).toBe("前往結帳");
+    expect(action.href).toContain("/staff/checkout?appointment=");
   });
 
   it("maps paid + draft record to fill record, paid + completed to edit record", () => {

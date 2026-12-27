@@ -134,10 +134,15 @@ export function resolveTodayPrimaryAction(
   }
 
   if (isInService || openDraft) {
-    if (checkoutNav.kind === "checkout") {
-      return { kind: "checkout", href: checkoutNav.href, label: "前往結帳" };
-    }
-    return { kind: "fill_record", href: workspace, label: "填寫療程紀錄" };
+    // 先結帳、再填紀錄：服務中未結帳一律前往結帳，不先進紀錄表。
+    return {
+      kind: "checkout",
+      href:
+        checkoutNav.kind === "checkout"
+          ? checkoutNav.href
+          : buildCommerceCheckoutHref({ appointmentId: appointment.id }),
+      label: "前往結帳",
+    };
   }
 
   return { kind: "start_service", label: "開始服務" };
@@ -177,9 +182,21 @@ function resolveRemoteCommerceTodayPrimaryAction(
     customerId: appointment.customerId,
     serviceId: appointment.serviceId,
   });
-  if (eligibility.eligible && treatment) {
+  const openDraft = treatment?.status === "draft";
+  const isInService =
+    appointment.status === "in_progress" ||
+    status === "IN_SERVICE" ||
+    openDraft;
+  const isCompleted =
+    appointment.status === "completed" ||
+    status === "COMPLETED" ||
+    treatment?.status === "completed";
+  // 先結帳、再填紀錄：已開始服務（或已完成）但未結帳，主按鈕一律
+  // 「前往結帳」。療程資料尚未載入／資格欄位不齊時也不退回紀錄表，
+  // 結帳頁以 appointment 為準並在該頁驗證。
+  if (isInService || isCompleted || eligibility.eligible) {
     if (options.allowCheckout === false) {
-      return treatment.status === "completed"
+      return treatment?.status === "completed"
         ? { kind: "edit_record", href: workspace, label: "編輯紀錄" }
         : { kind: "fill_record", href: workspace, label: "填寫療程紀錄" };
     }
@@ -187,22 +204,10 @@ function resolveRemoteCommerceTodayPrimaryAction(
       kind: "checkout",
       href: buildCommerceCheckoutHref({
         appointmentId: appointment.id,
-        treatmentId: treatment.id,
+        treatmentId: treatment?.id,
       }),
       label: "前往結帳",
     };
-  }
-
-  if (treatment?.status === "completed") {
-    return { kind: "edit_record", href: workspace, label: "編輯紀錄" };
-  }
-  const openDraft = treatment?.status === "draft";
-  const isInService =
-    appointment.status === "in_progress" ||
-    status === "IN_SERVICE" ||
-    openDraft;
-  if (isInService || openDraft) {
-    return { kind: "fill_record", href: workspace, label: "填寫療程紀錄" };
   }
   return { kind: "start_service", label: "開始服務" };
 }

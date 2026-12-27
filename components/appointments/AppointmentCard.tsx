@@ -75,7 +75,6 @@ export function AppointmentCard({
   const customerHref = `/staff/customers/${appointment.customerId}`;
   const isPaid = Boolean(paidAppointmentIds?.has(appointment.id));
   const recordPending = isPaid && remoteTreatment?.status !== "completed";
-  const recordHref = `/staff/treatments/new?customer=${appointment.customerId}&appointment=${appointment.id}`;
 
   return (
     <Card
@@ -166,14 +165,6 @@ export function AppointmentCard({
               treatmentRemoteRead={treatmentRemoteRead}
             />
           )}
-          {primary.kind === "checkout" ? (
-            <Link
-              href={recordHref}
-              className="inline-flex min-h-9 items-center justify-center whitespace-nowrap text-sm text-secondary-text transition-colors hover:text-primary"
-            >
-              填寫療程紀錄
-            </Link>
-          ) : null}
           <Link
             href={customerHref}
             className="inline-flex min-h-9 items-center justify-center gap-1 whitespace-nowrap text-sm text-secondary-text transition-colors hover:text-primary"
