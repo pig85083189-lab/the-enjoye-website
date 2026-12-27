@@ -8,6 +8,8 @@ import { composeNoteFromPhrases } from "@/lib/treatment-draft";
 import { CLIENT_FEELINGS } from "@/types/treatment";
 import type { TreatmentTemplate } from "@/types/treatment-template";
 import { cn } from "@/lib/utils";
+import { ConsultationFields } from "@/features/treatments/steps/ConsultationFields";
+import type { ConsultationField } from "@/lib/consultation-settings";
 
 interface ProfessionalNoteStepProps {
   template: TreatmentTemplate;
@@ -17,6 +19,10 @@ interface ProfessionalNoteStepProps {
   noteManuallyEdited: boolean;
   clientFeeling: string;
   discomfortNote: string;
+  consultationFields?: ConsultationField[];
+  consultationAnswers?: Record<string, string | string[]>;
+  onConsultationAnswer?: (id: string, value: string | string[]) => void;
+  consultationError?: string;
   onUpdate: (
     patch: Partial<{
       professionalNote: string;
@@ -39,6 +45,10 @@ export function ProfessionalNoteStep({
   noteManuallyEdited,
   clientFeeling,
   discomfortNote,
+  consultationFields = [],
+  consultationAnswers = {},
+  onConsultationAnswer,
+  consultationError = "",
   onUpdate,
   onBack,
   onNext,
@@ -149,6 +159,13 @@ export function ProfessionalNoteStep({
           </label>
         ) : null}
       </Card>
+
+      {consultationError ? <p role="alert" className="mt-4 rounded-2xl bg-primary-light/50 px-4 py-3 text-sm text-text">{consultationError}</p> : null}
+      {consultationFields.length > 0 && onConsultationAnswer ? (
+        <div className="mt-4">
+          <ConsultationFields fields={consultationFields} values={consultationAnswers} onChange={onConsultationAnswer} />
+        </div>
+      ) : null}
 
       <StepFooter
         onBack={onBack}

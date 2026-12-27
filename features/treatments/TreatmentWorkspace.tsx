@@ -34,6 +34,7 @@ import {
   type TreatmentStepId,
 } from "@/types/treatment";
 import { cn } from "@/lib/utils";
+import { DEFAULT_CONSULTATION_FIELDS, type ConsultationField } from "@/lib/consultation-settings";
 
 interface TreatmentWorkspaceProps {
   customer: Customer;
@@ -61,6 +62,27 @@ export function TreatmentWorkspace({
   const [completeError, setCompleteError] = useState("");
   const [quickBanner, setQuickBanner] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [consultationFields, setConsultationFields] = useState<ConsultationField[]>(DEFAULT_CONSULTATION_FIELDS);
+  const [consultationError, setConsultationError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/staff/consultation-settings?organizationId=${encodeURIComponent(appointment.organizationId)}`, { cache: "no-store" })
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error ?? "讀取失敗");
+        return result;
+      })
+      .then((result) => {
+        if (cancelled) return;
+        if (Array.isArray(result.fields)) setConsultationFields(result.fields);
+        setConsultationError("");
+      })
+      .catch((error) => {
+        if (!cancelled) setConsultationError(`諮詢設定讀取失敗，先顯示預設欄位：${error instanceof Error ? error.message : "讀取失敗"}`);
+      });
+    return () => { cancelled = true; };
+  }, [appointment.organizationId]);
 
   const template = useMemo(
     () =>
@@ -214,6 +236,7 @@ export function TreatmentWorkspace({
         clientFocus: previousHints.assessment?.clientFocus ?? "",
         sensitivityLevel: previousHints.assessment?.sensitivityLevel ?? 0,
         comparisonToLast: "same_as_last",
+        consultationAnswers: prev.assessment.consultationAnswers ?? {},
       },
       operations,
       products,
@@ -303,6 +326,7 @@ export function TreatmentWorkspace({
         draft={draft}
         photos={photos}
         template={template}
+        consultationFields={consultationFields}
         completed
         validationError=""
         commerceRemoteRead={commerceRemoteReadPilot}
@@ -330,6 +354,8 @@ export function TreatmentWorkspace({
             template={template}
             value={draft.assessment}
             previousHints={previousHints}
+            consultationFields={consultationFields.filter((field) => field.section === "assessment")}
+            consultationError={consultationError}
             onChange={(assessment) => updateDraft((prev) => ({ ...prev, assessment }))}
             onBack={goBack}
             onNext={goNext}
@@ -397,6 +423,10 @@ export function TreatmentWorkspace({
             noteManuallyEdited={draft.noteManuallyEdited}
             clientFeeling={draft.clientFeeling}
             discomfortNote={draft.discomfortNote}
+            consultationFields={consultationFields.filter((field) => field.section === "professionalNote")}
+            consultationAnswers={draft.assessment.consultationAnswers ?? {}}
+            onConsultationAnswer={(id, answer) => updateDraft((prev) => ({ ...prev, assessment: { ...prev.assessment, consultationAnswers: { ...(prev.assessment.consultationAnswers ?? {}), [id]: answer } } }))}
+            consultationError={consultationError}
             onUpdate={(patch) => updateDraft((prev) => ({ ...prev, ...patch }))}
             onBack={goBack}
             onNext={goNext}
@@ -425,6 +455,7 @@ export function TreatmentWorkspace({
             draft={draft}
             photos={photos}
             template={template}
+            consultationFields={consultationFields}
             completed={false}
             validationError={completeError}
             commerceRemoteRead={commerceRemoteReadPilot}
