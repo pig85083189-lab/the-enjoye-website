@@ -25,6 +25,8 @@ export const BOOKING_OPEN_TIME = "10:00";
 export const BOOKING_LAST_START_TIME = "19:00";
 export const BOOKING_CLOSE_TIME = "20:30";
 export const BOOKING_BUFFER_MINUTES = 30;
+export const NO_OVERTIME_LAST_START_TIME = "17:00";
+export const NO_OVERTIME_CLOSE_TIME = "19:00";
 
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -79,10 +81,9 @@ export function taipeiMinutesOnDate(iso: string, dateYmd: string): number {
  * Returns null when the shift already runs to/past close (marker is a
  * no-op for bookability) or the shift end is unusable.
  */
-export function noOvertimeCutoff(shiftEndTime: string | null | undefined): string | null {
-  if (!shiftEndTime || !isClockTime(shiftEndTime)) return null;
-  if (clockMinutes(shiftEndTime) >= clockMinutes(BOOKING_CLOSE_TIME)) return null;
-  return shiftEndTime;
+export function noOvertimeCutoff(shiftEndTime: string | null | undefined): string {
+  if (!shiftEndTime || !isClockTime(shiftEndTime)) return NO_OVERTIME_CLOSE_TIME;
+  return clockMinutes(shiftEndTime) < clockMinutes(NO_OVERTIME_CLOSE_TIME) ? shiftEndTime : NO_OVERTIME_CLOSE_TIME;
 }
 
 export type BookingRuleCode =
@@ -167,18 +168,20 @@ export function evaluateBookingRules(
   const openMin = Math.max(clockMinutes(BOOKING_OPEN_TIME), shiftStartMin);
   const cutoff = context.noOvertime
     ? context.noOvertimeCutoffTime && isClockTime(context.noOvertimeCutoffTime)
-      ? context.noOvertimeCutoffTime
+      ? (clockMinutes(context.noOvertimeCutoffTime) < clockMinutes(NO_OVERTIME_CLOSE_TIME) ? context.noOvertimeCutoffTime : NO_OVERTIME_CLOSE_TIME)
       : noOvertimeCutoff(working?.endTime)
     : null;
   const closeMin = cutoff ? clockMinutes(cutoff) : clockMinutes(BOOKING_CLOSE_TIME);
+  const lastStart = context.noOvertime ? NO_OVERTIME_LAST_START_TIME : BOOKING_LAST_START_TIME;
   const window = {
     start: minutesClock(openMin),
-    lastStart: BOOKING_LAST_START_TIME,
+    lastStart,
     close: minutesClock(closeMin),
   };
 
   if (startMin < openMin) codes.push("BEFORE_OPEN");
-  if (startMin > clockMinutes(BOOKING_LAST_START_TIME)) codes.push("AFTER_LAST_START");
+  if (context.noOvertime && startMin > clockMinutes(NO_OVERTIME_LAST_START_TIME)) codes.push("NO_OVERTIME_EVENING");
+  else if (startMin > clockMinutes(BOOKING_LAST_START_TIME)) codes.push("AFTER_LAST_START");
   if (occupiedEndMin > clockMinutes(BOOKING_CLOSE_TIME)) codes.push("END_AFTER_CLOSE");
   if (cutoff && occupiedEndMin > clockMinutes(cutoff)) codes.push("NO_OVERTIME_EVENING");
 
