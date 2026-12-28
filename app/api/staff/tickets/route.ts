@@ -230,7 +230,7 @@ async function memberKeysForCustomer(
   orgId: string,
   customerId: string,
   hints: { phone?: string; name?: string } = {},
-): Promise<{ keys: string[]; resolved: boolean }> {
+): Promise<{ keys: string[]; resolved: boolean; customerId: string | null }> {
   const keys = new Set<string>([customerId]);
   for (const variant of phoneVariants(hints.phone)) keys.add(variant);
   if (hints.name?.trim()) keys.add(hints.name.trim());
