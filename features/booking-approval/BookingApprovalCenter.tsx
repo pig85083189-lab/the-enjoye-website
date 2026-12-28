@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 type Appt = {
   id: string; staffId: string; staffName: string; customerName: string;
   serviceName: string; startsAt: string; endsAt: string; status: string;
-  customerNote: string | null; approvalStatus: string | null; requestedAt: string;
+  customerNote: string | null; partySize?: number | null; approvalStatus: string | null; requestedAt: string;
   overdue: boolean; rejectionReason: string | null;
 };
 type Notif = {
@@ -95,7 +95,7 @@ export function BookingApprovalCenter() {
               {notifFor(a.id).some((n) => n.kind === "MANAGER_NEW" && n.status === "ACCEPTED")
                 && <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs text-sky-900">已推播主管 LINE</span>}
             </div>
-            <p className="mt-2 text-sm">{when(a)}・{a.serviceName}・員工 {a.staffName}</p>
+            <p className="mt-2 text-sm">{when(a)}・{a.serviceName}{a.partySize?`・${a.partySize} 人`:""}・員工 {a.staffName}</p>
             {a.customerNote && <p className="mt-1 text-sm opacity-80">備註：{a.customerNote}</p>}
             <div className="mt-3 flex gap-2">
               <button disabled={busy === a.id} onClick={() => void act({ action: "approve", appointmentId: a.id }, a.id)}
@@ -140,7 +140,7 @@ export function BookingApprovalCenter() {
                 {a.approvalStatus === "APPROVED" ? "已通過・預約成立" : "已拒絕・時段釋放"}
               </span>
             </div>
-            <p className="mt-2 text-sm">{when(a)}・{a.serviceName}・員工 {a.staffName}</p>
+            <p className="mt-2 text-sm">{when(a)}・{a.serviceName}{a.partySize?`・${a.partySize} 人`:""}・員工 {a.staffName}</p>
             {a.rejectionReason && <p className="mt-1 text-sm opacity-80">拒絕原因：{a.rejectionReason}</p>}
             {notifFor(a.id).map((n) => (
               <div key={n.id} className="mt-2 flex flex-wrap items-center gap-2 text-sm">

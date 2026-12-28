@@ -17,7 +17,7 @@ import {
   BOOKING_APPROVAL_APP_URL_ENV, approvalRemindMinutes, bookingLineRequestId,
   buildCustomerRejectedMessage, buildManagerApprovalTemplateMessage,
   buildManagerApprovalTextFallbackMessage, shouldAutoRetryManagerNew,
-  buildManagerNewMessage, buildManagerOverdueMessage, buildStaffApprovedMessage,
+  buildManagerNewMessage, buildManagerOverdueMessage, buildStaffApprovedMessage, partySizeFromNote,
   canRetryNotification, parseBookingApprovalPostback,
   BOOKING_APPROVAL_LIST_OR_FILTER, isApprovalOverdue,
   isBookingApprovalLinePushOpen, isCustomerReminderKind, isPendingApproval,
@@ -75,7 +75,8 @@ function mapAppointment(row: Record<string, unknown>) {
     customerName: String(row.customer_name_snapshot ?? ""),
     serviceName: String(row.service_name_snapshot ?? ""),
     startsAt: String(row.starts_at), endsAt: String(row.ends_at),
-    status: String(row.status), customerNote: (row.customer_note as string | null) ?? null,
+    status: String(row.status), partySize: partySizeFromNote(row.customer_note as string | null),
+    customerNote: ((row.customer_note as string | null) ?? "").replace(/^【預約人數：[12]人】\s*/, "") || null,
     approvalStatus: (row.approval_status as string | null) ?? null,
     requestedAt, overdue: isApprovalOverdue(requestedAt),
     decidedAt: (row.approval_decided_at as string | null) ?? null,
@@ -256,12 +257,12 @@ async function attemptPush(client: Db, organizationId: string, notificationId: s
     const a = mapAppointment(row);
     messages = [buildManagerApprovalTemplateMessage({
       appointmentId: a.id, customerName: a.customerName, staffName: a.staffName,
-      serviceName: a.serviceName, startsAt: a.startsAt, endsAt: a.endsAt,
+      serviceName: a.serviceName, partySize: a.partySize, startsAt: a.startsAt, endsAt: a.endsAt,
       overdue: kind === "MANAGER_OVERDUE",
     })];
     managerTextFallback = buildManagerApprovalTextFallbackMessage({
       customerName: a.customerName, staffName: a.staffName,
-      serviceName: a.serviceName, startsAt: a.startsAt, endsAt: a.endsAt,
+      serviceName: a.serviceName, partySize: a.partySize, startsAt: a.startsAt, endsAt: a.endsAt,
       overdue: kind === "MANAGER_OVERDUE",
       appUrl: process.env[BOOKING_APPROVAL_APP_URL_ENV],
     });
@@ -421,6 +422,8 @@ export async function decideBookingApproval(
     }
   }
   if (decision === "APPROVED") {
+    const { data: noteRow } = await client.from("appointments")
+      .select("customer_note").eq("id", appointmentId).maybeSingle();
     const notificationId = await enqueue(client, {
       organizationId: actor.organizationId, appointmentId,
       kind: "STAFF_APPROVED", recipientStaffId: String(outcome.staff_id ?? ""),
@@ -428,6 +431,7 @@ export async function decideBookingApproval(
         customerName: String(outcome.customer_name ?? ""),
         serviceName: String(outcome.service_name ?? ""),
         startsAt: String(outcome.starts_at ?? ""), endsAt: String(outcome.ends_at ?? ""),
+        partySize: partySizeFromNote((noteRow as { customer_note?: string } | null)?.customer_note),
         appUrl: process.env[BOOKING_APPROVAL_APP_URL_ENV],
       }),
     });
@@ -703,7 +707,7 @@ export async function notifyManagersRescheduleRequest(input: {
       kind: "MANAGER_RESCHEDULE", recipientStaffId: managerId,
       message: buildManagerRescheduleMessage({
         customerName: a.customerName, staffName: a.staffName,
-        serviceName: a.serviceName, startsAt: a.startsAt, endsAt: a.endsAt,
+        serviceName: a.serviceName, partySize: a.partySize, startsAt: a.startsAt, endsAt: a.endsAt,
         appUrl: process.env[BOOKING_APPROVAL_APP_URL_ENV],
       }),
     });
