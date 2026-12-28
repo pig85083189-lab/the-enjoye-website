@@ -273,7 +273,7 @@ async function memberKeysForCustomer(
     for (const variant of phoneVariants(customer.phone)) keys.add(variant);
     if (customer.full_name) keys.add(String(customer.full_name).trim());
   }
-  return { keys: [...keys].filter(Boolean), resolved: Boolean(customer) };
+  return { keys: [...keys].filter(Boolean), resolved: Boolean(customer), customerId: customer?.id ?? null };
 }
 
 function isMissingRedemptionSetup(error: { code?: string; message?: string } | null): boolean {
@@ -288,7 +288,25 @@ function isMissingRedemptionSetup(error: { code?: string; message?: string } | n
 }
 
 const purchaseSetupMessage =
-  "課程票購買堂數的 SQL 還沒執行。請先在 Finance SQL Editor 執行「課程票購買堂數-2026-12-11.sql」，執行前請不要收款、也不要扣票。";
+  "買堂數收款修復 SQL 還沒執行：買到的堂數會入帳，但金額不會進收款紀錄。請先在 Finance（the-enjoye-beauty-os）SQL Editor 執行「2026-12-28-Finance-課程票買堂數收款紀錄修復.sql」，執行前請不要收款、也不要扣票。今天用票扣堂不受影響。";
+
+// 買堂數必須同時寫一筆 finance transactions 收款，否則金額不進任何
+// 營收總額（2026-12-28 實例：確認收款 38,120，收據只有療程 1,800）。
+// v2 函式未建立前一律 fail-closed 擋下購買，不先收款再補。
+async function coursePurchaseFinanceReady(db: Db): Promise<boolean> {
+  const probe = await db.rpc("ticket_course_purchase_v2", {
+    p_org: "00000000-0000-0000-0000-000000000000",
+    p_wallet_entry: "00000000-0000-0000-0000-000000000000",
+    p_member_key: "probe",
+    p_quantity: 0,
+    p_checkout_reference: "probe",
+    p_payment_method: "CASH",
+    p_actor: "probe",
+    p_customer: null,
+  });
+  // 函式存在時 quantity=0 會先被驗證擋下（無副作用）；不存在則 PGRST202/42883。
+  return Boolean(probe.error && /ticket_purchase_quantity_invalid/.test(probe.error.message ?? ""));
+}
 
 function isMissingPurchaseSetup(error: { code?: string; message?: string } | null): boolean {
   return Boolean(
@@ -506,7 +524,7 @@ export async function GET(req: Request) {
       return reply({ error: "會員姓名或電話太長" }, 400);
     const resolved = customerId
       ? await memberKeysForCustomer(db, auth.orgId, customerId, { phone: memberPhone, name: memberName })
-      : { keys: [memberKey], resolved: true };
+      : { keys: [memberKey], resolved: true, customerId: null };
     const memberKeys = resolved.keys;
     const wallet = await db
       .from("ticket_wallet_entries")
@@ -554,11 +572,17 @@ export async function GET(req: Request) {
       .select("max_purchase_quantity")
       .eq("organization_id", auth.orgId)
       .limit(1);
-    const coursePurchaseSetupRequired = isMissingPurchaseSetup(purchaseProbe.error);
+    const financeReady = await coursePurchaseFinanceReady(db);
+    const coursePurchaseSetupRequired =
+      isMissingPurchaseSetup(purchaseProbe.error) || !financeReady || !resolved.customerId;
     return reply({
       setupRequired: false,
       coursePurchaseSetupRequired,
-      coursePurchaseSetupMessage: coursePurchaseSetupRequired ? purchaseSetupMessage : "",
+      coursePurchaseSetupMessage: !coursePurchaseSetupRequired
+        ? ""
+        : !resolved.customerId && financeReady
+          ? "找不到這位會員的財務資料，買堂數金額無法寫入收款紀錄，先不要收款。請確認會員電話後再試。"
+          : purchaseSetupMessage,
       wallet: (wallet.data ?? []).map((row) => ({
         id: row.id,
         memberKey: row.member_key,
@@ -1614,10 +1638,12 @@ export async function POST(req: Request) {
       .eq("id", walletEntryId)
       .maybeSingle();
     if (wallet.error || !wallet.data) return reply({ error: "找不到這張會員票券" }, 404);
+    let financeCustomerId: string | null = null;
     if (purchaseCustomerId) {
       const phone = typeof x.memberPhone === "string" ? x.memberPhone.trim() : "";
       const name = typeof x.memberName === "string" ? x.memberName.trim() : "";
-      const { keys } = await memberKeysForCustomer(db, auth.orgId, purchaseCustomerId, { phone, name });
+      const { keys, customerId: resolvedCustomerId } = await memberKeysForCustomer(db, auth.orgId, purchaseCustomerId, { phone, name });
+      financeCustomerId = resolvedCustomerId;
       if (!memberKeyMatches(keys, wallet.data.member_key))
         return reply({ error: "這張票不是這位會員的，不能使用。請確認結帳會員電話和發券時填的電話相同。" }, 403);
       memberKey = wallet.data.member_key;
@@ -1641,7 +1667,9 @@ export async function POST(req: Request) {
     });
     if (typeof quote === "string") return reply({ error: quote }, 400);
 
-    const purchased = await db.rpc("ticket_course_purchase", {
+    if (!financeCustomerId)
+      return reply({ setupRequired: true, error: "找不到這位會員的財務資料，買堂數金額無法寫入收款紀錄，本次沒有購買、沒有扣票。先不要收款，請確認會員電話後再試。" }, 409);
+    const purchased = await db.rpc("ticket_course_purchase_v2", {
       p_org: auth.orgId,
       p_wallet_entry: walletEntryId,
       p_member_key: memberKey,
@@ -1649,6 +1677,7 @@ export async function POST(req: Request) {
       p_checkout_reference: checkoutReference,
       p_payment_method: paymentMethod,
       p_actor: auth.actor,
+      p_customer: financeCustomerId,
     });
     if (purchased.error) {
       if (isMissingPurchaseSetup(purchased.error))
@@ -1662,6 +1691,10 @@ export async function POST(req: Request) {
         return reply({ error: "這張票剛被使用或狀態改變，本次沒有購買，請重新讀取" }, 409);
       if (msg.includes("ticket_purchase_member_mismatch"))
         return reply({ error: "這張票不是這位會員的，不能使用" }, 403);
+      if (msg.includes("ticket_purchase_location_ambiguous"))
+        return reply({ error: "這家店有多個門市，買堂數收款無法判斷門市，本次沒有購買、沒有扣票。先不要收款，請通知管理員。" }, 409);
+      if (msg.includes("ticket_purchase_customer_not_found"))
+        return reply({ error: "找不到這位會員的財務資料，本次沒有購買、沒有扣票。先不要收款。" }, 409);
       return reply({ error: "購買失敗，沒有扣票也沒有入帳，請稍後再試" }, 503);
     }
     return reply({
