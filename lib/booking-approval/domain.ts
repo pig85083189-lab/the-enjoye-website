@@ -99,22 +99,30 @@ export function calendarHref(appUrl: string | null | undefined): string {
   return base ? `${base}/staff/calendar` : "/staff/calendar";
 }
 
+export function partySizeFromNote(note: string | null | undefined): number | null {
+  const m = (note ?? "").match(/^【預約人數：([12])人】/);
+  return m ? Number(m[1]) : null;
+}
+function partyLine(n?: number | null): string[] {
+  return n === 1 || n === 2 ? [`預約人數：${n} 人`] : [];
+}
 export function buildStaffApprovedMessage(input: {
   customerName: string; serviceName: string; startsAt: string; endsAt: string;
-  appUrl?: string | null;
+  partySize?: number | null; appUrl?: string | null;
 }): string {
   return [
     "【預約已通過審核】",
     `客人：${input.customerName || "（未填）"}`,
     `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
     `課程：${input.serviceName || "（未填）"}`,
+    ...partyLine(input.partySize),
     `行事曆：${calendarHref(input.appUrl)}`,
   ].join("\n");
 }
 
 export function buildManagerOverdueMessage(input: {
   customerName: string; staffName: string; serviceName: string;
-  startsAt: string; endsAt: string; appUrl?: string | null;
+  startsAt: string; endsAt: string; partySize?: number | null; appUrl?: string | null;
 }): string {
   const base = (input.appUrl ?? "").trim().replace(/\/$/, "");
   return [
@@ -123,6 +131,7 @@ export function buildManagerOverdueMessage(input: {
     `被預約員工：${input.staffName || "（未填）"}`,
     `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
     `課程：${input.serviceName || "（未填）"}`,
+    ...partyLine(input.partySize),
     `審核：${base ? `${base}/staff/booking-approvals` : "/staff/booking-approvals"}`,
   ].join("\n");
 }
@@ -233,7 +242,7 @@ export function extractLinePostbackEvents(payload: unknown): LinePostbackEvent[]
 
 export function buildManagerNewMessage(input: {
   customerName: string; staffName: string; serviceName: string;
-  startsAt: string; endsAt: string; appUrl?: string | null;
+  startsAt: string; endsAt: string; partySize?: number | null; appUrl?: string | null;
 }): string {
   const base = (input.appUrl ?? "").trim().replace(/\/$/, "");
   return [
@@ -242,6 +251,7 @@ export function buildManagerNewMessage(input: {
     `被預約員工：${input.staffName || "（未填）"}`,
     `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
     `課程：${input.serviceName || "（未填）"}`,
+    ...partyLine(input.partySize),
     "請按下方「確定通過」或「拒絕」；通過後會自動推播員工。",
     `後台審核：${base ? `${base}/staff/booking-approvals` : "/staff/booking-approvals"}`,
   ].join("\n");
@@ -250,7 +260,7 @@ export function buildManagerNewMessage(input: {
 /** Plain-text fallback when LINE rejects the buttons template (HTTP 400). */
 export function buildManagerApprovalTextFallbackMessage(input: {
   customerName: string; staffName: string; serviceName: string;
-  startsAt: string; endsAt: string; overdue?: boolean; appUrl?: string | null;
+  startsAt: string; endsAt: string; partySize?: number | null; overdue?: boolean; appUrl?: string | null;
 }): string {
   const base = (input.appUrl ?? "").trim().replace(/\/$/, "");
   return [
@@ -259,6 +269,7 @@ export function buildManagerApprovalTextFallbackMessage(input: {
     `被預約員工：${input.staffName || "（未填）"}`,
     `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
     `課程：${input.serviceName || "（未填）"}`,
+    ...partyLine(input.partySize),
     "按鈕訊息無法送出，請到後台「預約審核」按確定通過或拒絕；通過後會自動推播員工。",
     `後台審核：${base ? `${base}/staff/booking-approvals` : "/staff/booking-approvals"}`,
   ].join("\n");
@@ -294,7 +305,7 @@ function clip(text: string, max: number): string {
 export function buildManagerApprovalTemplateMessage(input: {
   appointmentId: string;
   customerName: string; staffName: string; serviceName: string;
-  startsAt: string; endsAt: string; overdue?: boolean;
+  startsAt: string; endsAt: string; partySize?: number | null; overdue?: boolean;
 }): Record<string, unknown> {
   const heading = input.overdue ? "【預約待審核逾時提醒】" : "【新預約待審核】";
   const text = clip([
@@ -303,6 +314,7 @@ export function buildManagerApprovalTemplateMessage(input: {
     `員工：${input.staffName || "（未填）"}`,
     `時間：${formatTaipeiRange(input.startsAt, input.endsAt)}`,
     `課程：${input.serviceName || "（未填）"}`,
+    ...partyLine(input.partySize),
     "確定通過這筆預約嗎？",
   ].join("\n"), 240);
   return {
