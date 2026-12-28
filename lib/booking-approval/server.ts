@@ -707,7 +707,7 @@ export async function notifyManagersRescheduleRequest(input: {
       kind: "MANAGER_RESCHEDULE", recipientStaffId: managerId,
       message: buildManagerRescheduleMessage({
         customerName: a.customerName, staffName: a.staffName,
-        serviceName: a.serviceName, partySize: a.partySize, startsAt: a.startsAt, endsAt: a.endsAt,
+        serviceName: a.serviceName, startsAt: a.startsAt, endsAt: a.endsAt,
         appUrl: process.env[BOOKING_APPROVAL_APP_URL_ENV],
       }),
     });
