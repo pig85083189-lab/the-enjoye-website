@@ -46,7 +46,7 @@ export async function GET(request: Request) {
       const { data: links, error: linkError } = await db.from("booking_source_customer_links")
         .select("finance_booking_customer_id").eq("organization_id", orgId)
         .eq("source_customer_key", customerId).eq("status", "ACTIVE")
-        .eq("evidence_kind", "LINE_VERIFIED_SESSION").is("revoked_at", null).limit(2);
+        .in("evidence_kind", ["LINE_VERIFIED_SESSION", "CUSTOMER_PRESENT", "TRUSTED_MEMBER_RECORD"]).is("revoked_at", null).limit(2);
       if (linkError) return fail(503, "無法確認顧客對應");
       if (links?.length === 1) financeCustomerId = links[0]!.finance_booking_customer_id;
     }

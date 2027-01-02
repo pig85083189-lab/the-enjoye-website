@@ -41,6 +41,7 @@ export async function GET(request: Request) {
     if (idError) return fail(404, "CUSTOMER_NOT_FOUND");
     idMatches = (idRows ?? []).map(toCustomerRow).filter((row): row is CheckoutCustomerRow => Boolean(row));
   }
+  let staffConfirmedLink = false;
   let customer = chooseCheckoutCustomer({ checkoutCustomerKey: customerId, appIdMatches, idMatches });
   if (!customer) {
     const { data: linkRows, error: linkError } = await db.from("booking_source_customer_links")
@@ -66,6 +67,7 @@ export async function GET(request: Request) {
       })),
     });
     let resolvedFinanceId = financeCustomerId;
+    if (financeCustomerId) staffConfirmedLink = true;
     if (!resolvedFinanceId && checkoutCustomerKeyIsDbId(customerId)) {
       // The member booking database and finance database use distinct customer UUIDs.
       // A staff balance read may bridge only a confirmed, non-revoked pair.
@@ -270,6 +272,7 @@ export async function GET(request: Request) {
     bookingCustomerId: customer.id,
     bookingLineBound: bookingLine.bound,
     link,
+    staffConfirmedLink,
   });
   if (!decision.ok) {
     return fail(decision.code === "LINE_LINK_REQUIRED" ? 403 : 409, decision.code);
