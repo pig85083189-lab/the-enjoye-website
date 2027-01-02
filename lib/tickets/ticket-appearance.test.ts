@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   appearanceExamples,
+  APPEARANCE_IMAGE_MAX_BYTES,
   defaultAppearance,
+  GAME_BACKGROUND_ACCEPT,
+  GAME_BACKGROUND_ANIMATED_IMAGE_MAX_BYTES,
+  GAME_BACKGROUND_VIDEO_MAX_BYTES,
+  gameBackgroundMediaKind,
   mergeAppearance,
   normalizeAppearance,
+  resolveAppearanceUpload,
   validateAppearance,
   wheelLabelLayout,
 } from "./ticket-appearance";
@@ -223,6 +229,57 @@ describe("activity appearance", () => {
     }
   });
 
+it("game background accepts animated gif/webp and mp4/webm, other backgrounds stay static", () => {
+    const base = defaultAppearance("wheel");
+    // https 網址：gif／webp／mp4／webm（含 query）都可存，http 仍擋。
+    for (const url of [
+      "https://example.com/bg.gif",
+      "https://example.com/bg.webp",
+      "https://example.com/bg.mp4",
+      "https://example.com/bg.webm?token=abc",
+      "https://example.com/bg.jpg",
+    ]) {
+      expect(validateAppearance({ ...base, gameBackgroundUrl: url })).toBeNull();
+    }
+    expect(
+      validateAppearance({ ...base, gameBackgroundUrl: "http://example.com/bg.mp4" }),
+    ).toContain("https");
+    // 上傳路徑：遊戲區可放影片，其他背景放影片路徑要擋、維持靜態圖。
+    for (const path of ["org/appearance/a.gif", "org/appearance/a.webp", "org/appearance/a.mp4", "org/appearance/a.webm"]) {
+      expect(validateAppearance({ ...base, gameBackgroundPath: path })).toBeNull();
+    }
+    expect(validateAppearance({ ...base, coverPath: "org/appearance/a.mp4" })).toContain("不能用影片");
+    expect(validateAppearance({ ...base, wheelBackgroundPath: "org/appearance/a.webm" })).toContain("不能用影片");
+    expect(validateAppearance({ ...base, backgroundPath: "org/appearance/a.mp4" })).toContain("不能用影片");
+    expect(validateAppearance({ ...base, gameBackgroundPath: "org/appearance/a.exe" })).toContain("路徑錯誤");
+    // 媒體種類判斷：影片用 video、gif/webp/靜態用 img、沒設定退預設底色。
+    expect(gameBackgroundMediaKind("https://example.com/bg.mp4")).toBe("video");
+    expect(gameBackgroundMediaKind("https://example.com/bg.WEBM?x=1")).toBe("video");
+    expect(gameBackgroundMediaKind("/api/staff/tickets/appearance-media?path=org%2Fappearance%2Fa.mp4")).toBe("video");
+    expect(gameBackgroundMediaKind("https://example.com/bg.gif")).toBe("image");
+    expect(gameBackgroundMediaKind("https://example.com/bg.webp")).toBe("image");
+    expect(gameBackgroundMediaKind("https://cdn.example.com/image/abc")).toBe("image");
+    expect(gameBackgroundMediaKind("")).toBe("none");
+    // 上傳上限：影片 10 MB、gif/webp 5 MB、png/jpg 3 MB；其他背景一律 3 MB 且拒影片。
+    expect(GAME_BACKGROUND_VIDEO_MAX_BYTES).toBe(10 * 1024 * 1024);
+    expect(GAME_BACKGROUND_ANIMATED_IMAGE_MAX_BYTES).toBe(5 * 1024 * 1024);
+    expect(APPEARANCE_IMAGE_MAX_BYTES).toBe(3 * 1024 * 1024);
+    expect(resolveAppearanceUpload({ type: "video/mp4", name: "a.mp4" }, true)?.maxBytes).toBe(GAME_BACKGROUND_VIDEO_MAX_BYTES);
+    expect(resolveAppearanceUpload({ type: "video/webm", name: "a.webm" }, true)?.extension).toBe("webm");
+    expect(resolveAppearanceUpload({ type: "image/gif", name: "a.gif" }, true)?.maxBytes).toBe(GAME_BACKGROUND_ANIMATED_IMAGE_MAX_BYTES);
+    expect(resolveAppearanceUpload({ type: "image/webp", name: "a.webp" }, true)?.maxBytes).toBe(GAME_BACKGROUND_ANIMATED_IMAGE_MAX_BYTES);
+    expect(resolveAppearanceUpload({ type: "image/png", name: "a.png" }, true)?.maxBytes).toBe(APPEARANCE_IMAGE_MAX_BYTES);
+    expect(resolveAppearanceUpload({ type: "video/mp4", name: "a.mp4" }, false)).toBeNull();
+    expect(resolveAppearanceUpload({ type: "image/gif", name: "a.gif" }, false)?.maxBytes).toBe(APPEARANCE_IMAGE_MAX_BYTES);
+    // 手機選影片 mime 空白時用副檔名補；不支援格式拒絕。
+    expect(resolveAppearanceUpload({ type: "", name: "clip.MP4" }, true)?.mimeType).toBe("video/mp4");
+    expect(resolveAppearanceUpload({ type: "video/quicktime", name: "a.mov" }, true)).toBeNull();
+    expect(GAME_BACKGROUND_ACCEPT).toContain("video/mp4");
+    expect(GAME_BACKGROUND_ACCEPT).toContain("video/webm");
+    expect(GAME_BACKGROUND_ACCEPT).toContain("image/gif");
+    expect(GAME_BACKGROUND_ACCEPT).toContain("image/webp");
+  });
+
   it("rejects non-https cover and bad paths", () => {
     const base = defaultAppearance("buy_bag_draw");
     expect(validateAppearance({ ...base, coverUrl: "http://example.com/a.png" })).toContain("https");
@@ -256,5 +313,69 @@ describe("wheel label layout (preview matches member site)", () => {
     expect(long.fontSizeRatio).toBeLessThan(0.046);
     expect(long.lines.join("")).toBe("儲值金加碼贈送課程體驗券");
     expect(wheelLabelLayout("超級無敵長的獎品名稱測試文字券", 0, 8).lines).toHaveLength(3);
+  });
+});
+
+describe("fortune special tiles appearance config", () => {
+  it("defaults disabled and round-trips through save/load", () => {
+    const board = defaultAppearance("fortune_board");
+    expect(board.gameStyle.fortuneSpecials.enabled).toBe(false);
+    expect(board.gameStyle.fortuneSpecials.chainLimit).toBe(6);
+    const enabled = {
+      ...board,
+      gameStyle: {
+        ...board.gameStyle,
+        fortuneSpecials: { ...board.gameStyle.fortuneSpecials, enabled: true },
+      },
+    };
+    const loaded = normalizeAppearance(JSON.parse(JSON.stringify(enabled)) as unknown, "fortune_board");
+    expect(loaded).toEqual(enabled);
+    expect(validateAppearance(loaded)).toBeNull();
+    // 舊 appearance 沒有 fortuneSpecials：補預設關閉，不影響既有活動。
+    const legacy = JSON.parse(JSON.stringify(board)) as Record<string, unknown>;
+    delete (legacy.gameStyle as Record<string, unknown>).fortuneSpecials;
+    expect(normalizeAppearance(legacy, "fortune_board").gameStyle.fortuneSpecials.enabled).toBe(false);
+    expect(validateAppearance(legacy)).toBeNull();
+  });
+
+  it("partial merge keeps special tiles the patch does not carry", () => {
+    const board = defaultAppearance("fortune_board");
+    const existing = {
+      ...board,
+      gameStyle: {
+        ...board.gameStyle,
+        fortuneSpecials: { ...board.gameStyle.fortuneSpecials, enabled: true },
+      },
+    };
+    const merged = normalizeAppearance(
+      mergeAppearance(existing, { gameStyle: { bagEmoji: "🌸" } }, "fortune_board"),
+      "fortune_board",
+    );
+    expect(merged.gameStyle.fortuneSpecials.enabled).toBe(true);
+    const toggled = normalizeAppearance(
+      mergeAppearance(existing, { gameStyle: { fortuneSpecials: { chainLimit: 3 } } }, "fortune_board"),
+      "fortune_board",
+    );
+    expect(toggled.gameStyle.fortuneSpecials.enabled).toBe(true);
+    expect(toggled.gameStyle.fortuneSpecials.chainLimit).toBe(3);
+    expect(toggled.gameStyle.fortuneSpecials.tiles).toHaveLength(4);
+  });
+
+  it("rejects duplicate special tile indices on save", () => {
+    const board = defaultAppearance("fortune_board");
+    const bad = {
+      ...board,
+      gameStyle: {
+        ...board.gameStyle,
+        fortuneSpecials: {
+          ...board.gameStyle.fortuneSpecials,
+          enabled: true,
+          tiles: board.gameStyle.fortuneSpecials.tiles.map((tile) =>
+            tile.type === "plane" ? { ...tile, index: 3 } : tile,
+          ),
+        },
+      },
+    };
+    expect(validateAppearance(bad)).toContain("同一格");
   });
 });

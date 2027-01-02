@@ -26,7 +26,10 @@ export async function GET(request: Request) {
   if (identity.status !== "ok" || !canCheckout(identity.membership)) return fail(403, "FORBIDDEN");
   const db = createBeautyOsFinanceClient();
   if (!db) return fail(503, "CONFIG_MISSING");
-  const { data: org, error: orgError } = await db.from("organizations").select("id").eq("app_id", organizationId).maybeSingle();
+  const orgQuery = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(organizationId)
+    ? db.from("organizations").select("id,app_id").eq("id", organizationId)
+    : db.from("organizations").select("id,app_id").eq("app_id", organizationId);
+  const { data: org, error: orgError } = await orgQuery.maybeSingle();
   if (orgError || !org?.id) return fail(409, "ORG_NOT_FOUND");
   const toCustomerRow = (row: { id?: string; app_id?: string | null; status?: string }): CheckoutCustomerRow | null =>
     row.id && row.status ? { id: row.id, appId: row.app_id ?? null, status: row.status } : null;
@@ -41,6 +44,7 @@ export async function GET(request: Request) {
     if (idError) return fail(404, "CUSTOMER_NOT_FOUND");
     idMatches = (idRows ?? []).map(toCustomerRow).filter((row): row is CheckoutCustomerRow => Boolean(row));
   }
+  let staffConfirmedLink = false;
   let customer = chooseCheckoutCustomer({ checkoutCustomerKey: customerId, appIdMatches, idMatches });
   if (!customer) {
     const { data: linkRows, error: linkError } = await db.from("booking_source_customer_links")
@@ -66,6 +70,7 @@ export async function GET(request: Request) {
       })),
     });
     let resolvedFinanceId = financeCustomerId;
+    if (financeCustomerId) staffConfirmedLink = true;
     if (!resolvedFinanceId && checkoutCustomerKeyIsDbId(customerId)) {
       // The member booking database and finance database use distinct customer UUIDs.
       // A staff balance read may bridge only a confirmed, non-revoked pair.
@@ -92,7 +97,7 @@ export async function GET(request: Request) {
       const booking = createServiceRoleClient();
       if (!booking) return fail(503, "CONFIG_MISSING");
       const bookingOrg = await booking.from("organizations")
-        .select("id").eq("app_id", organizationId).maybeSingle();
+        .select("id").eq("app_id", org.app_id ?? organizationId).maybeSingle();
       if (bookingOrg.error || !bookingOrg.data) return fail(503, "IDENTITY_LOOKUP_FAILED");
       const bookingCustomer = checkoutCustomerKeyIsDbId(customerId)
         ? await booking.from("customers").select("id,status,organization_id")
@@ -144,7 +149,7 @@ export async function GET(request: Request) {
       const booking = createServiceRoleClient();
       if (!booking) return fail(503, "CONFIG_MISSING");
       const bookingOrg = await booking.from("organizations").select("id")
-        .eq("app_id", organizationId).maybeSingle();
+        .eq("app_id", org.app_id ?? organizationId).maybeSingle();
       if (bookingOrg.error || !bookingOrg.data?.id) return fail(503, "IDENTITY_LOOKUP_FAILED");
       const bookingCustomer = checkoutCustomerKeyIsDbId(customerId)
         ? await booking.from("customers").select("id,status").eq("organization_id",bookingOrg.data.id).eq("id",customerId).maybeSingle()
@@ -270,6 +275,7 @@ export async function GET(request: Request) {
     bookingCustomerId: customer.id,
     bookingLineBound: bookingLine.bound,
     link,
+    staffConfirmedLink,
   });
   if (!decision.ok) {
     return fail(decision.code === "LINE_LINK_REQUIRED" ? 403 : 409, decision.code);

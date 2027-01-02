@@ -35,7 +35,7 @@ import {
 import { listProducts } from "@/lib/products/store";
 import { shopListingWarnings } from "@/lib/shop/shop-listing";
 import { shopVariantSummaryLabel } from "@/lib/products/shop-variants";
-import type { Product } from "@/lib/products/domain";
+import type { FulfillmentType, Product } from "@/lib/products/domain";
 import type { InventoryMovement } from "@/lib/inventory/domain";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { PLATFORM_NAME } from "@/lib/tenant/constants";
@@ -121,12 +121,20 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
     shopVisible: false,
     shopBadge: false,
     isActive: false,
+    fulfillmentType: false,
   });
-  const [bulkValues, setBulkValues] = useState({
+  const [bulkValues, setBulkValues] = useState<{
+    category: string;
+    shopVisible: boolean;
+    shopBadge: string;
+    isActive: boolean;
+    fulfillmentType: FulfillmentType;
+  }>({
     category: "",
     shopVisible: true,
     shopBadge: "",
     isActive: true,
+    fulfillmentType: "virtual",
   });
   const [bulkError, setBulkError] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -451,6 +459,11 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
     if (bulkApply.isActive) {
       lines.push(bulkValues.isActive ? "狀態 → 啟用" : "狀態 → 停用（停用後不可加入新結帳）");
     }
+    if (bulkApply.fulfillmentType) {
+      lines.push(bulkValues.fulfillmentType === "virtual"
+        ? "商品類型 → 虛擬商品（免配送、免運費、只能銀行轉帳）"
+        : "商品類型 → 實體商品（要配送、算運費）");
+    }
     return lines;
   }
 
@@ -482,8 +495,8 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
     if (!canManageCatalog || queueActive || checkedRows.length === 0 || bulkBusy) return;
     // Start every time with nothing ticked, so a previous run's field
     // choices can never silently overwrite products again.
-    setBulkApply({ category: false, shopVisible: false, shopBadge: false, isActive: false });
-    setBulkValues({ category: "", shopVisible: true, shopBadge: "", isActive: true });
+    setBulkApply({ category: false, shopVisible: false, shopBadge: false, isActive: false, fulfillmentType: false });
+    setBulkValues({ category: "", shopVisible: true, shopBadge: "", isActive: true, fulfillmentType: "virtual" });
     setBulkError("");
     setBulkResult(null);
     setBulkProgress({ done: 0, total: 0 });
@@ -501,7 +514,7 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
       setBulkError("目前沒有已勾選的商品，請先勾選再套用");
       return;
     }
-    if (!bulkApply.category && !bulkApply.shopVisible && !bulkApply.shopBadge && !bulkApply.isActive) {
+    if (!bulkApply.category && !bulkApply.shopVisible && !bulkApply.shopBadge && !bulkApply.isActive && !bulkApply.fulfillmentType) {
       setBulkError("請至少勾選一個「套用這個欄位」，沒勾的欄位不會被更改");
       return;
     }
@@ -550,8 +563,9 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
         // 商品介紹 (description) rides along unchanged from the row;
         // 商品規格 is omitted on purpose — bulk apply never overwrites
         // variants, and the server keeps each product's own when absent.
-        const { shopVariants: _preservedVariants, ...baseWithoutVariants } = base;
+        const { shopVariants: _preservedVariants, fulfillmentType: _ownFulfillmentType, ...baseWithoutVariants } = base;
         void _preservedVariants;
+        void _ownFulfillmentType;
         await writeFormalProduct(organizationId, {
           action: "edit",
           productId: row.productId,
@@ -561,6 +575,7 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
             ...(apply.shopVisible ? { isShopVisible: values.shopVisible } : {}),
             ...(apply.shopBadge ? { shopBadge: values.shopBadge } : {}),
             ...(apply.isActive ? { isActive: values.isActive } : {}),
+            ...(apply.fulfillmentType ? { fulfillmentType: values.fulfillmentType } : {}),
             priceMinor: row.priceMinor,
             shopSort: Number.isSafeInteger(shopSort) ? shopSort : 0,
           },
@@ -1090,6 +1105,45 @@ export function ProductsPageClient({ historyOnly = false, checkoutOnly = false }
                     </div>
                     <p className="mt-1 text-[11px] leading-relaxed text-secondary-text">停用後不可加入新結帳。</p>
                   </div>
+
+                  <div className="rounded-2xl border border-border p-3">
+                    <label className="flex min-h-11 items-center gap-2 text-[13px] font-medium text-text">
+                      <input
+                        type="checkbox"
+                        className="h-6 w-6"
+                        checked={bulkApply.fulfillmentType}
+                        onChange={(event) => setBulkApply((prev) => ({ ...prev, fulfillmentType: event.target.checked }))}
+                      />
+                      商品類型（實體／虛擬）— 套用這個欄位
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <label className={`flex min-h-11 items-center gap-2 rounded-full border border-border px-3 text-[13px] text-text ${bulkApply.fulfillmentType ? "" : "opacity-50"}`}>
+                        <input
+                          type="radio"
+                          name="bulk-fulfillment-type"
+                          className="h-5 w-5"
+                          checked={bulkValues.fulfillmentType === "virtual"}
+                          disabled={!bulkApply.fulfillmentType}
+                          onChange={() => setBulkValues((prev) => ({ ...prev, fulfillmentType: "virtual" }))}
+                        />
+                        虛擬商品（免配送）
+                      </label>
+                      <label className={`flex min-h-11 items-center gap-2 rounded-full border border-border px-3 text-[13px] text-text ${bulkApply.fulfillmentType ? "" : "opacity-50"}`}>
+                        <input
+                          type="radio"
+                          name="bulk-fulfillment-type"
+                          className="h-5 w-5"
+                          checked={bulkValues.fulfillmentType === "physical"}
+                          disabled={!bulkApply.fulfillmentType}
+                          onChange={() => setBulkValues((prev) => ({ ...prev, fulfillmentType: "physical" }))}
+                        />
+                        實體商品（要配送）
+                      </label>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-secondary-text">
+                      一次把多個福袋／票券改虛擬用這個；價格、庫存、名稱、圖片不會被批次更改。
+                    </p>
+                  </div>
                 </div>
                 {bulkError ? (
                   <p className="mt-3 text-[13px] text-danger" role="alert">{bulkError}</p>
@@ -1488,6 +1542,11 @@ function DesktopRow({
             商城上架{row.shopBadge ? `・${row.shopBadge}` : ""}
           </span>
         ) : null}
+        {row.fulfillmentType === "virtual" ? (
+          <span className="ml-1 inline-flex rounded-full bg-[#EAF0F6] px-2 py-0.5 text-[11px] font-medium text-[#4A6B8A]">
+            虛擬商品・免配送
+          </span>
+        ) : null}
         {shopVariantSummaryLabel(row.shopVariants) ? (
           <span className="ml-1 mt-1 inline-flex max-w-full truncate rounded-full bg-[#F3EEEA] px-2 py-0.5 text-[11px] font-medium text-[#7A7272]">
             {shopVariantSummaryLabel(row.shopVariants)}
@@ -1587,6 +1646,11 @@ function MobileCard({
         {row.isShopVisible ? (
           <span className="inline-flex rounded-full bg-[#F8F1E8] px-2 py-0.5 text-[11px] font-medium text-[#A67C3D]">
             商城上架{row.shopBadge ? `・${row.shopBadge}` : ""}
+          </span>
+        ) : null}
+        {row.fulfillmentType === "virtual" ? (
+          <span className="inline-flex rounded-full bg-[#EAF0F6] px-2 py-0.5 text-[11px] font-medium text-[#4A6B8A]">
+            虛擬商品・免配送
           </span>
         ) : null}
         {shopVariantSummaryLabel(row.shopVariants) ? (

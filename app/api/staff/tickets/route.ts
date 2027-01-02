@@ -26,6 +26,13 @@ import {
   validateListCarousel,
 } from "@/lib/tickets/list-carousel";
 import {
+  assignFortuneTiles,
+  fortuneIssuedBy,
+  parseFortuneIssuedBy,
+  planFortuneJourney,
+  type FortuneJourney,
+} from "@/lib/tickets/fortune-board";
+import {
   quoteCourseTicketPurchase,
   quoteTicketRedemption,
   validateRedemptionLines,
@@ -62,14 +69,20 @@ async function authorizedOrg(db: Db, roles: string[] = DESIGN_ROLES) {
     return null;
   }
   const key = auth.membership.organizationId;
-  if (uuidPattern.test(key)) return { orgId: key, actor: auth.membership.userId, organizationKey: key };
+  const actorInfo = {
+    actor: auth.membership.userId,
+    staffId: auth.membership.userId,
+    authUserId: auth.membership.authUserId ?? "",
+    role: auth.membership.role as string,
+  };
+  if (uuidPattern.test(key)) return { orgId: key, organizationKey: key, ...actorInfo };
   const found = await db
     .from("organizations")
     .select("id")
     .eq("app_id", key)
     .maybeSingle();
   if (found.error || !found.data) return null;
-  return { orgId: found.data.id as string, actor: auth.membership.userId, organizationKey: key };
+  return { orgId: found.data.id as string, organizationKey: key, ...actorInfo };
 }
 
 
@@ -208,6 +221,12 @@ function canonicalPhone(raw: unknown): string {
   return digits;
 }
 
+function maskedPhone(raw: unknown): string {
+  const phone = canonicalPhone(raw);
+  if (phone.length < 7) return "***";
+  return `${phone.slice(0, 4)}-xxx-${phone.slice(-3)}`;
+}
+
 /** member_key 是否屬於這位會員：編號／姓名完全相同，或電話去掉格式後相同。 */
 function memberKeyMatches(keys: string[], memberKey: string): boolean {
   const target = String(memberKey ?? "").trim();
@@ -218,17 +237,130 @@ function memberKeyMatches(keys: string[], memberKey: string): boolean {
   return keys.some((key) => canonicalPhone(key) === targetPhone);
 }
 
+
+/** Booking 同一家店的 organization db id（與課程清單同一套對應）。 */
+async function resolveBookingOrgId(
+  db: Db,
+  auth: { orgId: string; organizationKey: string },
+): Promise<{ booking: NonNullable<ReturnType<typeof bookingCoursesClient>>; orgDbId: string } | null> {
+  const booking = bookingCoursesClient();
+  if (!booking) return null;
+  const key = auth.organizationKey;
+  const byKey = uuidPattern.test(key)
+    ? await booking.from("organizations").select("id").eq("id", key).limit(2)
+    : await booking.from("organizations").select("id").eq("app_id", key).limit(2);
+  if (!byKey.error && byKey.data?.length === 1)
+    return { booking, orgDbId: String(byKey.data[0].id) };
+  const financeOrg = await db
+    .from("organizations")
+    .select("app_id")
+    .eq("id", auth.orgId)
+    .maybeSingle();
+  const appId = typeof financeOrg.data?.app_id === "string" ? financeOrg.data.app_id : "";
+  if (!appId) return null;
+  const byAppId = await booking
+    .from("organizations")
+    .select("id")
+    .eq("app_id", appId)
+    .limit(2);
+  if (!byAppId.error && byAppId.data?.length === 1)
+    return { booking, orgDbId: String(byAppId.data[0].id) };
+  return null;
+}
+
+/**
+ * 用結帳的 customerId（Booking 客人 app_id 或 db uuid）查 Booking 客人電話。
+ * 只查同一家店、唯一一筆才回傳；任何失敗都回 null，找票維持未解析。
+ */
+type BookingHintStatus = "not_needed" | "found" | "org_unresolved" | "not_found" | "ambiguous";
+
+async function bookingCustomerHints(
+  db: Db,
+  auth: { orgId: string; organizationKey: string },
+  customerId: string,
+): Promise<{ phone: string; name: string; status: BookingHintStatus }> {
+  try {
+    const resolved = await resolveBookingOrgId(db, auth);
+    if (!resolved) {
+      // 只記錄原因代碼，不記錄客人個資，方便之後定位組織對應失敗。
+      console.warn("[tickets] bookingCustomerHints: booking_org_unresolved");
+      return { phone: "", name: "", status: "org_unresolved" };
+    }
+    const { booking, orgDbId } = resolved;
+    const select = "id,app_id,full_name,phone";
+    // 雙鍵都查：customerId 可能是 app_id 或 db uuid，兩欄都對照後合併
+    // 去重；id 欄是 uuid 型別，非 uuid 值查了會被資料庫拒絕，故僅在
+    // uuid 格式時查 id 欄。合併後必須剛好一筆才用，多筆視為歧義不配。
+    const byAppId = await booking
+      .from("customers").select(select)
+      .eq("organization_id", orgDbId).eq("app_id", customerId).limit(2);
+    const found = new Map<string, Record<string, unknown>>();
+    for (const row of (!byAppId.error && byAppId.data ? byAppId.data : []) as Record<string, unknown>[]) {
+      found.set(String(row.id), row);
+    }
+    if (uuidPattern.test(customerId)) {
+      const byId = await booking
+        .from("customers").select(select)
+        .eq("organization_id", orgDbId).eq("id", customerId).limit(2);
+      for (const row of (!byId.error && byId.data ? byId.data : []) as Record<string, unknown>[]) {
+        found.set(String(row.id), row);
+      }
+    }
+    const rows = [...found.values()];
+    if (rows.length !== 1) {
+      console.warn(
+        rows.length === 0
+          ? "[tickets] bookingCustomerHints: customer_not_found_in_booking_org"
+          : "[tickets] bookingCustomerHints: ambiguous_customer_match",
+      );
+      return { phone: "", name: "", status: rows.length === 0 ? "not_found" : "ambiguous" };
+    }
+    const phone = typeof rows[0]!.phone === "string" ? rows[0]!.phone.trim() : "";
+    if (canonicalPhone(phone).length < 8)
+      return { phone: "", name: "", status: "not_found" };
+    return {
+      phone,
+      name: typeof rows[0]!.full_name === "string" ? rows[0]!.full_name.trim() : "",
+      status: "found",
+    };
+  } catch {
+    return { phone: "", name: "", status: "org_unresolved" };
+  }
+}
+
 async function memberKeysForCustomer(
   db: Db,
   orgId: string,
   customerId: string,
   hints: { phone?: string; name?: string } = {},
-): Promise<{ keys: string[]; resolved: boolean }> {
+  auth?: { orgId: string; organizationKey: string },
+): Promise<{
+  keys: string[];
+  resolved: boolean;
+  customerId: string | null;
+  linkCandidate: { name: string; maskedPhone: string } | null;
+  diagnostic: {
+    phone_hint_present: boolean;
+    booking_hint_status: BookingHintStatus;
+    org_match: boolean | null;
+    name_match: boolean | null;
+    reverse_lookup_rows: number | null;
+  };
+}> {
+  // 診斷碼：不含姓名電話 uuid，只回布林/狀態/筆數，供截圖一次定位。
+  const diagnostic = {
+    phone_hint_present: canonicalPhone(hints.phone).length >= 8,
+    booking_hint_status: "not_needed" as BookingHintStatus,
+    org_match: null as boolean | null,
+    name_match: null as boolean | null,
+    reverse_lookup_rows: null as number | null,
+  };
   const keys = new Set<string>([customerId]);
   for (const variant of phoneVariants(hints.phone)) keys.add(variant);
   if (hints.name?.trim()) keys.add(hints.name.trim());
 
   type CustomerRow = { id: string; app_id: string | null; full_name: string | null; phone: string | null };
+  let linkCandidate: { name: string; maskedPhone: string } | null = null;
   const select = "id,app_id,full_name,phone";
   let customer: CustomerRow | null = null;
 
@@ -243,8 +375,8 @@ async function memberKeysForCustomer(
       .eq("organization_id", orgId).eq("id", customerId).limit(2);
     if (!byId.error && byId.data?.length === 1) customer = byId.data[0] as CustomerRow;
   }
-  if (!customer && uuidPattern.test(customerId)) {
-    // 預約來源的會員 key，透過對應表找到 Finance 會員（與套票查詢同一套對應）。
+  if (!customer && customerId.trim().length >= 8 && customerId.trim().length <= 120) {
+    // 預約／店內來源的會員 key（不一定是 uuid），透過對應表找到 Finance 會員。
     const link = await db
       .from("booking_source_customer_links")
       .select("finance_booking_customer_id")
@@ -260,13 +392,89 @@ async function memberKeysForCustomer(
     }
   }
 
+  if (!customer && auth && canonicalPhone(hints.phone).length < 8) {
+    // 結帳沒帶電話時（例如 LINE 客人 app_id 為 null，前端客人對照沒中），
+    // 用 customerId 去 Booking 客人資料查電話，再走下面的 Finance 反查。
+    // 同一家店範圍、唯一一筆才用；查不到維持未解析，不亂配。
+    const bookingHints = await bookingCustomerHints(db, auth, customerId);
+    diagnostic.booking_hint_status = bookingHints.status;
+    if (bookingHints.phone) {
+      hints = { phone: bookingHints.phone, name: hints.name?.trim() || bookingHints.name };
+      for (const variant of phoneVariants(hints.phone)) keys.add(variant);
+      if (hints.name?.trim()) keys.add(hints.name.trim());
+    }
+  }
+
+  if (!customer) {
+    // 身分對不到 Finance 會員時，用結帳帶入的電話反查（同組織範圍）。
+    // 只接受電話正規化後完全相同、且唯一一筆；多筆或查不到維持未解析，
+    // 不亂配別人的票。結帳有帶姓名且與查到姓名不同時視為不同人，也不配。
+    const hintPhone = canonicalPhone(hints.phone);
+    if (hintPhone.length >= 8) {
+      const byPhone = await db
+        .from("customers").select(select)
+        .eq("organization_id", orgId)
+        .in("phone", phoneVariants(hints.phone)).limit(5);
+      let rows = (!byPhone.error && byPhone.data ? byPhone.data : []) as CustomerRow[];
+      rows = rows.filter((row) => canonicalPhone(row.phone) === hintPhone);
+      if (!rows.length) {
+        // 會員資料電話可能存了分隔符號格式，用末 8 碼粗查後再正規化精確比對。
+        const rough = await db
+          .from("customers").select(select)
+          .eq("organization_id", orgId)
+          .ilike("phone", `%${hintPhone.slice(-8)}%`).limit(20);
+        if (!rough.error && rough.data) {
+          rows = (rough.data as CustomerRow[]).filter(
+            (row) => canonicalPhone(row.phone) === hintPhone,
+          );
+        }
+      }
+      const unique = [...new Map(rows.map((row) => [row.id, row])).values()];
+      diagnostic.reverse_lookup_rows = unique.length;
+      if (unique.length === 1) {
+        const hintName = hints.name?.trim() ?? "";
+        const foundName = String(unique[0]!.full_name ?? "").trim();
+        diagnostic.name_match = !hintName || !foundName ? null : hintName === foundName;
+        if (!hintName || !foundName || hintName === foundName) customer = unique[0]!;
+        // 自動連結候選：電話唯一、姓名完全一致、結帳編號不是這位會員本身，
+        // 且尚無 ACTIVE 連結時，才讓前端顯示確認卡（寫入時伺服器再驗一次）。
+        if (
+          customer &&
+          hintName &&
+          foundName &&
+          hintName === foundName &&
+          customerId !== customer.id &&
+          customerId !== customer.app_id &&
+          customerId.trim().length >= 8 &&
+          customerId.trim().length <= 120
+        ) {
+          const existing = await db
+            .from("booking_source_customer_links")
+            .select("id")
+            .eq("organization_id", orgId)
+            .eq("source_customer_key", customerId)
+            .eq("status", "ACTIVE")
+            .limit(2);
+          if (!existing.error && !existing.data?.length) {
+            linkCandidate = { name: foundName, maskedPhone: maskedPhone(customer.phone) };
+          }
+        }
+      }
+    }
+  }
+
   if (customer) {
     keys.add(customer.id);
     if (customer.app_id) keys.add(customer.app_id);
     for (const variant of phoneVariants(customer.phone)) keys.add(variant);
     if (customer.full_name) keys.add(String(customer.full_name).trim());
   }
-  return { keys: [...keys].filter(Boolean), resolved: Boolean(customer) };
+  // org_match：authorizedOrg 是否等於正式店 org-the-enjoye 對應 uuid（只回布林）。
+  try {
+    const orgRow = await db.from("organizations").select("id").eq("app_id", "org-the-enjoye").maybeSingle();
+    diagnostic.org_match = orgRow.data ? String(orgRow.data.id) === orgId : null;
+  } catch { diagnostic.org_match = null; }
+  return { keys: [...keys].filter(Boolean), resolved: Boolean(customer), customerId: customer?.id ?? null, linkCandidate, diagnostic };
 }
 
 function isMissingRedemptionSetup(error: { code?: string; message?: string } | null): boolean {
@@ -281,7 +489,25 @@ function isMissingRedemptionSetup(error: { code?: string; message?: string } | n
 }
 
 const purchaseSetupMessage =
-  "課程票購買堂數的 SQL 還沒執行。請先在 Finance SQL Editor 執行「課程票購買堂數-2026-12-11.sql」，執行前請不要收款、也不要扣票。";
+  "買堂數收款修復 SQL 還沒執行：買到的堂數會入帳，但金額不會進收款紀錄。請先在 Finance（the-enjoye-beauty-os）SQL Editor 執行「2026-12-28-Finance-課程票買堂數收款紀錄修復.sql」，執行前請不要收款、也不要扣票。今天用票扣堂不受影響。";
+
+// 買堂數必須同時寫一筆 finance transactions 收款，否則金額不進任何
+// 營收總額（2026-12-28 實例：確認收款 38,120，收據只有療程 1,800）。
+// v2 函式未建立前一律 fail-closed 擋下購買，不先收款再補。
+async function coursePurchaseFinanceReady(db: Db): Promise<boolean> {
+  const probe = await db.rpc("ticket_course_purchase_v2", {
+    p_org: "00000000-0000-0000-0000-000000000000",
+    p_wallet_entry: "00000000-0000-0000-0000-000000000000",
+    p_member_key: "probe",
+    p_quantity: 0,
+    p_checkout_reference: "probe",
+    p_payment_method: "CASH",
+    p_actor: "probe",
+    p_customer: null,
+  });
+  // 函式存在時 quantity=0 會先被驗證擋下（無副作用）；不存在則 PGRST202/42883。
+  return Boolean(probe.error && /ticket_purchase_quantity_invalid/.test(probe.error.message ?? ""));
+}
 
 function isMissingPurchaseSetup(error: { code?: string; message?: string } | null): boolean {
   return Boolean(
@@ -364,6 +590,23 @@ async function insertWalletEntry(db: Db, values: Record<string, unknown>) {
   if (!first.error || !isMissingRedemptionSetup(first.error)) return first;
   const { remaining_balance: _ignored, ...rest } = values;
   return db.from("ticket_wallet_entries").insert(rest).select(select).single();
+}
+
+/**
+ * 一次 insert 多筆 wallet entry（好運環遊獎勵 x2 發兩份）：
+ * 單一 insert 語句原子完成，兩份一起成功或一起失敗，不會只發一份。
+ */
+async function insertWalletEntries(db: Db, values: Record<string, unknown>[]) {
+  const select =
+    "id,member_key,ticket_definition_id,activity_id,status,remaining_uses,payment_reference,issued_by,created_at";
+  const first = await db.from("ticket_wallet_entries").insert(values).select(select);
+  if (!first.error || !isMissingRedemptionSetup(first.error)) return first;
+  const rest = values.map((row) => {
+    const copy = { ...row };
+    delete copy.remaining_balance;
+    return copy;
+  });
+  return db.from("ticket_wallet_entries").insert(rest).select(select);
 }
 
 function ticketFromRow(row: Record<string, unknown>): TicketDefinition {
@@ -481,8 +724,8 @@ export async function GET(req: Request) {
     if (memberKey.length > 120 || memberPhone.length > 40 || memberName.length > 120)
       return reply({ error: "會員姓名或電話太長" }, 400);
     const resolved = customerId
-      ? await memberKeysForCustomer(db, auth.orgId, customerId, { phone: memberPhone, name: memberName })
-      : { keys: [memberKey], resolved: true };
+      ? await memberKeysForCustomer(db, auth.orgId, customerId, { phone: memberPhone, name: memberName }, auth)
+      : { keys: [memberKey], resolved: true, customerId: null, linkCandidate: null, diagnostic: null };
     const memberKeys = resolved.keys;
     const wallet = await db
       .from("ticket_wallet_entries")
@@ -516,7 +759,11 @@ export async function GET(req: Request) {
         setupRequired: false,
         wallet: [],
         message:
-          "這位會員的資料和發券時填的姓名／電話對不起來，所以找不到票。請確認結帳選的會員電話，和活動抽獎／發送時填的電話是同一個號碼；如果會員資料還沒留電話，先到會員資料補上電話，再回來結帳選票。",
+          "系統在會員資料裡查不到這位客人，所以找不到他的票。請先跟客人確認當初抽獎／領票時填的電話，再確認結帳選的是電話正確的那筆會員紀錄；如果店裡有另一筆同一個人、電話正確的紀錄，改選那筆再回來選票。" +
+          (resolved.diagnostic
+            ? `（診斷碼 phone=${resolved.diagnostic.phone_hint_present ? 1 : 0} booking=${resolved.diagnostic.booking_hint_status} org=${resolved.diagnostic.org_match === null ? "?" : resolved.diagnostic.org_match ? 1 : 0} name=${resolved.diagnostic.name_match === null ? "?" : resolved.diagnostic.name_match ? 1 : 0} rows=${resolved.diagnostic.reverse_lookup_rows ?? "?"}）`
+            : ""),
+        diagnostic: resolved.diagnostic,
       });
     }
     const ticketIds = [...new Set((wallet.data ?? []).map((row) => row.ticket_definition_id))];
@@ -530,11 +777,23 @@ export async function GET(req: Request) {
       .select("max_purchase_quantity")
       .eq("organization_id", auth.orgId)
       .limit(1);
-    const coursePurchaseSetupRequired = isMissingPurchaseSetup(purchaseProbe.error);
+    const financeReady = await coursePurchaseFinanceReady(db);
+    const coursePurchaseSetupRequired =
+      isMissingPurchaseSetup(purchaseProbe.error) || !financeReady || !resolved.customerId;
     return reply({
       setupRequired: false,
       coursePurchaseSetupRequired,
-      coursePurchaseSetupMessage: coursePurchaseSetupRequired ? purchaseSetupMessage : "",
+      coursePurchaseSetupMessage: !coursePurchaseSetupRequired
+        ? ""
+        : !resolved.customerId && financeReady
+          ? "找不到這位會員的財務資料，買堂數金額無法寫入收款紀錄，先不要收款。請確認會員電話後再試。"
+          : purchaseSetupMessage,
+      linkPrompt: resolved.linkCandidate
+        ? {
+            ...resolved.linkCandidate,
+            canLink: DESIGN_ROLES.includes(auth.role),
+          }
+        : null,
       wallet: (wallet.data ?? []).map((row) => ({
         id: row.id,
         memberKey: row.member_key,
@@ -603,6 +862,70 @@ export async function POST(req: Request) {
       },
       409,
     );
+
+  if (x.action === "linkCustomer") {
+    // 員工以領票電話找到票、確認同一人後，把店內結帳紀錄與會員紀錄連結起來，
+    // 下次找票與財務分頁自動對到。限 OWNER/MANAGER（actionRoles 預設 DESIGN_ROLES）。
+    // 證據用既有 TRUSTED_MEMBER_RECORD＋MANAGER_REVIEW，不新增證據種類、不跑 SQL。
+    const sourceKey = String(x.customerId ?? "").trim();
+    const phone = String(x.memberPhone ?? "").trim();
+    const name = String(x.memberName ?? "").trim();
+    if (sourceKey.length < 8 || sourceKey.length > 120)
+      return reply({ error: "這筆結帳紀錄編號無法連結，請找主管處理。" }, 400);
+    if (canonicalPhone(phone).length < 8 || !name)
+      return reply({ error: "缺少領票電話或客人姓名，無法確認是否同一人，先不要連結。" }, 400);
+    if (!uuidPattern.test(auth.authUserId))
+      return reply({ error: "登入身分不完整，無法記錄連結確認人，請重新登入後再試。" }, 403);
+    // 伺服器重新以電話反查，不信任前端傳來的會員編號。
+    const resolved = await memberKeysForCustomer(
+      db, auth.orgId, sourceKey, { phone, name }, auth,
+    );
+    if (!resolved.linkCandidate || !resolved.customerId)
+      return reply({ error: "電話或姓名對不到唯一一位會員，為避免連錯人，先不要連結。" }, 409);
+    const financeCustomerId = resolved.customerId;
+    const existingBySource = await db
+      .from("booking_source_customer_links")
+      .select("finance_booking_customer_id")
+      .eq("organization_id", auth.orgId)
+      .eq("source_customer_key", sourceKey)
+      .eq("status", "ACTIVE")
+      .limit(2);
+    if (existingBySource.error) return reply({ error: "無法確認既有連結，先不要連結。" }, 503);
+    if (existingBySource.data?.length) {
+      return existingBySource.data[0]!.finance_booking_customer_id === financeCustomerId
+        ? reply({ linked: true, alreadyLinked: true, message: "已經連結好了，下次票會自動出現。" })
+        : reply({ error: "這筆紀錄已連結到另一位客人，為避免連錯人已擋下，請找主管處理。" }, 409);
+    }
+    const existingByFinance = await db
+      .from("booking_source_customer_links")
+      .select("source_customer_key")
+      .eq("organization_id", auth.orgId)
+      .eq("finance_booking_customer_id", financeCustomerId)
+      .eq("status", "ACTIVE")
+      .limit(2);
+    if (existingByFinance.error) return reply({ error: "無法確認既有連結，先不要連結。" }, 503);
+    if (existingByFinance.data?.length)
+      return reply({ error: "這位會員已連結到另一筆紀錄，為避免連錯人已擋下，請找主管處理。" }, 409);
+    const inserted = await db.from("booking_source_customer_links").insert({
+      organization_id: auth.orgId,
+      source_customer_key: sourceKey,
+      finance_booking_customer_id: financeCustomerId,
+      evidence_kind: "TRUSTED_MEMBER_RECORD",
+      reason: "員工以領票電話找到票並確認為同一位客人後連結",
+      confirmed_by_staff_id: auth.staffId,
+      confirmed_by_auth_user_id: auth.authUserId,
+      confirmed_at: new Date().toISOString(),
+      status: "ACTIVE",
+      link_origin: "MANAGER_REVIEW",
+    });
+    if (inserted.error) {
+      // 唯一索引擋下代表剛被連結（競態），不覆寫、不假裝成功。
+      if (inserted.error.code === "23505")
+        return reply({ error: "這筆紀錄剛被連結，為避免連錯人已擋下，請重新整理確認。" }, 409);
+      return reply({ error: "連結失敗，資料沒有寫入，請稍後再試或找主管處理。" }, 503);
+    }
+    return reply({ linked: true, message: "連結好了，下次這位客人的票會自動出現。" });
+  }
 
   if (x.action === "listCourses") {
     return listTicketCourses(db, auth);
@@ -957,13 +1280,38 @@ export async function POST(req: Request) {
     }
     const duplicate = await db
       .from("ticket_wallet_entries")
-      .select("id")
+      .select("id,ticket_definition_id,issued_by")
       .eq("organization_id", auth.orgId)
       .eq("activity_id", activityId)
       .eq("payment_reference", paymentReference)
-      .limit(1);
+      .limit(10);
     if (duplicate.error) return reply({ error: "抽獎失敗，請稍後再試" }, 503);
     if (duplicate.data?.length) {
+      // 好運環遊特殊格冪等回復：同一筆付款重送（例如網路中斷後重按）
+      // 不重抽、不重發，回傳已發結果與 x2 倍數，畫面可直接顯示。
+      const fortuneTag = duplicate.data
+        .map((row) => parseFortuneIssuedBy(row.issued_by))
+        .find(Boolean);
+      if (activity.gameType === "fortune_board" && fortuneTag) {
+        const existingTicketRow = await db
+          .from("ticket_definitions")
+          .select("*")
+          .eq("organization_id", auth.orgId)
+          .eq("id", duplicate.data[0].ticket_definition_id)
+          .maybeSingle();
+        if (!existingTicketRow.error && existingTicketRow.data) {
+          return reply({
+            alreadyDrawn: true,
+            ticket: ticketFromRow(existingTicketRow.data),
+            walletEntry: duplicate.data[0],
+            walletEntries: duplicate.data,
+            multiplier: fortuneTag.multiplier,
+            journey: null,
+            fortunePosition: fortuneTag.finalTileIndex,
+            gameType: activity.gameType,
+          });
+        }
+      }
       return reply({ error: "這筆付款已經抽過獎了，不能重複抽" }, 409);
     }
     const issued = await db
@@ -993,7 +1341,49 @@ export async function POST(req: Request) {
         409,
       );
     }
-    const inserted = await insertWalletEntry(db, {
+    // 好運環遊特殊格：獎品已依權重／庫存抽好，伺服器再規劃 journey
+    // 決定特殊格連鎖與獎勵 x2。x2 只在特殊格開啟、非儲值活動、且
+    // 該獎品庫存至少剩 2 張時才可能觸發；發兩份同一個資格的票券。
+    let journey: FortuneJourney | null = null;
+    let multiplier: 1 | 2 = 1;
+    const specials = activity.appearance?.gameStyle.fortuneSpecials;
+    if (activity.gameType === "fortune_board" && specials?.enabled) {
+      const definitionRows = await db
+        .from("ticket_definitions")
+        .select("id,name")
+        .eq("organization_id", auth.orgId)
+        .in("id", activity.prizes.map((item) => item.ticketId));
+      if (definitionRows.error) return reply({ error: "抽獎失敗，請稍後再試" }, 503);
+      const nameById = new Map(
+        (definitionRows.data ?? []).map((row) => [String(row.id), String(row.name ?? "")]),
+      );
+      const tiles = assignFortuneTiles(
+        activity.prizes.map((item) => ({
+          name: nameById.get(item.ticketId) ?? "",
+          weight: item.weight,
+        })),
+      );
+      const prizeIndex = activity.prizes.findIndex((item) => item.ticketId === prize.ticketId);
+      const remainingStock = prize.stock - (counts[prize.ticketId] ?? 0);
+      const fromIndex =
+        typeof x.fromIndex === "number" && Number.isInteger(x.fromIndex) &&
+        x.fromIndex >= 0 && x.fromIndex < 20
+          ? x.fromIndex
+          : 0;
+      journey = planFortuneJourney({
+        tiles,
+        prizeIndex,
+        fromIndex,
+        specials,
+        random: Math.random(),
+        allowDouble: !activity.topUpAmount && remainingStock >= 2,
+      });
+      multiplier = journey.multiplier;
+    }
+    const issuedBy = journey
+      ? fortuneIssuedBy(auth.actor, journey)
+      : auth.actor;
+    const walletValues = Array.from({ length: multiplier }, () => ({
       organization_id: auth.orgId,
       member_key: memberKey,
       ticket_definition_id: ticket.id,
@@ -1002,10 +1392,21 @@ export async function POST(req: Request) {
       remaining_uses: ticket.usageLimit,
       remaining_balance: ticket.kind === "stored_value" ? activity.topUpAmount : null,
       payment_reference: paymentReference,
-      issued_by: auth.actor,
+      issued_by: issuedBy,
+    }));
+    const inserted = await insertWalletEntries(db, walletValues);
+    if (inserted.error || !inserted.data?.length)
+      return reply({ error: "發票到會員票券包失敗" }, 503);
+    return reply({
+      alreadyDrawn: false,
+      ticket,
+      walletEntry: inserted.data[0],
+      walletEntries: inserted.data,
+      multiplier,
+      journey,
+      fortunePosition: journey?.finalTileIndex ?? null,
+      gameType: activity.gameType,
     });
-    if (inserted.error) return reply({ error: "發票到會員票券包失敗" }, 503);
-    return reply({ ticket, walletEntry: inserted.data, gameType: activity.gameType });
   }
 
   if (x.action === "directSend") {
@@ -1393,7 +1794,7 @@ export async function POST(req: Request) {
       const { keys } = await memberKeysForCustomer(db, auth.orgId, redeemCustomerId, {
         phone: redeemPhone,
         name: redeemName,
-      });
+      }, auth);
       if (!memberKeyMatches(keys, wallet.data.member_key))
         return reply({ error: "這張票不是這位會員的，不能使用。請確認結帳會員電話和發券時填的電話相同。" }, 403);
       memberKey = wallet.data.member_key;
@@ -1512,10 +1913,12 @@ export async function POST(req: Request) {
       .eq("id", walletEntryId)
       .maybeSingle();
     if (wallet.error || !wallet.data) return reply({ error: "找不到這張會員票券" }, 404);
+    let financeCustomerId: string | null = null;
     if (purchaseCustomerId) {
       const phone = typeof x.memberPhone === "string" ? x.memberPhone.trim() : "";
       const name = typeof x.memberName === "string" ? x.memberName.trim() : "";
-      const { keys } = await memberKeysForCustomer(db, auth.orgId, purchaseCustomerId, { phone, name });
+      const { keys, customerId: resolvedCustomerId } = await memberKeysForCustomer(db, auth.orgId, purchaseCustomerId, { phone, name }, auth);
+      financeCustomerId = resolvedCustomerId;
       if (!memberKeyMatches(keys, wallet.data.member_key))
         return reply({ error: "這張票不是這位會員的，不能使用。請確認結帳會員電話和發券時填的電話相同。" }, 403);
       memberKey = wallet.data.member_key;
@@ -1539,7 +1942,9 @@ export async function POST(req: Request) {
     });
     if (typeof quote === "string") return reply({ error: quote }, 400);
 
-    const purchased = await db.rpc("ticket_course_purchase", {
+    if (!financeCustomerId)
+      return reply({ setupRequired: true, error: "找不到這位會員的財務資料，買堂數金額無法寫入收款紀錄，本次沒有購買、沒有扣票。先不要收款，請確認會員電話後再試。" }, 409);
+    const purchased = await db.rpc("ticket_course_purchase_v2", {
       p_org: auth.orgId,
       p_wallet_entry: walletEntryId,
       p_member_key: memberKey,
@@ -1547,6 +1952,7 @@ export async function POST(req: Request) {
       p_checkout_reference: checkoutReference,
       p_payment_method: paymentMethod,
       p_actor: auth.actor,
+      p_customer: financeCustomerId,
     });
     if (purchased.error) {
       if (isMissingPurchaseSetup(purchased.error))
@@ -1560,6 +1966,10 @@ export async function POST(req: Request) {
         return reply({ error: "這張票剛被使用或狀態改變，本次沒有購買，請重新讀取" }, 409);
       if (msg.includes("ticket_purchase_member_mismatch"))
         return reply({ error: "這張票不是這位會員的，不能使用" }, 403);
+      if (msg.includes("ticket_purchase_location_ambiguous"))
+        return reply({ error: "這家店有多個門市，買堂數收款無法判斷門市，本次沒有購買、沒有扣票。先不要收款，請通知管理員。" }, 409);
+      if (msg.includes("ticket_purchase_customer_not_found"))
+        return reply({ error: "找不到這位會員的財務資料，本次沒有購買、沒有扣票。先不要收款。" }, 409);
       return reply({ error: "購買失敗，沒有扣票也沒有入帳，請稍後再試" }, 503);
     }
     return reply({

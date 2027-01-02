@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { parseMoneyInput } from "@/lib/commerce/money";
-import { PRODUCT_CATEGORY_SUGGESTIONS } from "@/lib/products/domain";
+import { PRODUCT_CATEGORY_SUGGESTIONS, normalizeFulfillmentType, type FulfillmentType } from "@/lib/products/domain";
 import { writeFormalProduct } from "@/lib/products/formal-product-client";
 import { normalizeShopProductImageUrl } from "@/lib/shop/product-image-url";
 import { shopListingWarnings } from "@/lib/shop/shop-listing";
@@ -32,6 +32,8 @@ export type ProductFormState = {
   isShopVisible: boolean;
   shopSort: string;
   shopBadge: string;
+  /** 實體／虛擬：虛擬免配送、免運費、只能銀行轉帳。 */
+  fulfillmentType: FulfillmentType;
   /** 商品規格 form rows; [] = no variants. Ids stay stable across renames. */
   shopVariants: ShopVariantGroupForm[];
 };
@@ -49,6 +51,7 @@ const emptyForm = (): ProductFormState => ({
   isShopVisible: false,
   shopSort: "0",
   shopBadge: "",
+  fulfillmentType: "physical",
   shopVariants: [],
 });
 
@@ -69,6 +72,7 @@ export function productFormFromRow(row: ProductWorkspaceRow): ProductFormState {
     isShopVisible: row.isShopVisible === true,
     shopSort: String(row.shopSort ?? 0),
     shopBadge: row.shopBadge ?? "",
+    fulfillmentType: normalizeFulfillmentType(row.fulfillmentType),
     shopVariants: shopVariantFormFromValue(row.shopVariants),
   };
 }
@@ -415,6 +419,34 @@ export function ProductFormModal({
               />
               在會員商城上架（客人可加入購物車）
             </label>
+            <div className="mb-2">
+              <p className="text-[13px] font-medium text-text">商品類型</p>
+              <div className="mt-1 flex flex-wrap gap-2" role="group" aria-label="商品類型">
+                {([
+                  ["physical", "實體商品（要配送、算運費）"],
+                  ["virtual", "虛擬商品（免配送、免運費）"],
+                ] as const).map(([value, label]) => (
+                  <label
+                    key={value}
+                    className={`flex min-h-11 items-center gap-2 rounded-full border px-3 text-[13px] text-text ${form.fulfillmentType === value ? "border-[#7a1f2b] bg-[#FBF4F3]" : "border-border bg-surface"}`}
+                  >
+                    <input
+                      type="radio"
+                      name="product-fulfillment-type"
+                      className="h-5 w-5"
+                      checked={form.fulfillmentType === value}
+                      onChange={() => setForm((prev) => ({ ...prev, fulfillmentType: value }))}
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-secondary-text">
+                {form.fulfillmentType === "virtual"
+                  ? "虛擬商品（例：福袋、票券）客人不用填地址、運費 0，只能銀行轉帳，不能貨到付款。庫存設定照常有效。"
+                  : "實體商品客人要選超商門市或填宅配地址，運費照配送設定計算。"}
+              </p>
+            </div>
             {form.isShopVisible
               ? (() => {
                   const warnings = shopListingWarnings({

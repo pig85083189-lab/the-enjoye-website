@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { ArrowRight } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
+import { TodayPrimaryButton } from "@/components/appointments/TodayPrimaryButton";
 import { Card } from "@/components/ui/Card";
 import type { CanonicalAppointmentStatus } from "@/lib/appointments/domain";
 import {
@@ -238,14 +239,14 @@ export function NextCustomerPanel({
       )}
 
       <div className="mt-5 flex flex-col gap-2 border-t border-border pt-4">
-        {hidePrimary ? null : primary.kind !== "none" ? (
-          <Link
-            href={primary.href}
-            className="inline-flex min-h-11 items-center justify-center rounded-2xl bg-primary px-5 text-[15px] font-medium text-white transition-colors hover:bg-[#b9686c]"
-          >
-            {primary.label}
-          </Link>
-        ) : null}
+        {hidePrimary ? null : (
+          <TodayPrimaryButton
+            appointment={appointment}
+            action={primary}
+            treatmentRemoteRead={treatmentRemoteRead}
+            className="min-h-11 px-5 text-[15px]"
+          />
+        )}
         <Link
           href={customerHref}
           className="inline-flex min-h-10 items-center justify-center gap-1 text-sm font-medium text-secondary-text transition-colors hover:text-primary"

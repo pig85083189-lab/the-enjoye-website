@@ -1,7 +1,8 @@
 import { canReadShopOrders } from "@/lib/staff-auth/operational-capabilities";
 import { shopDbError, shopResponse, shopScope } from "@/lib/shop/server";
 import { isShopVariantsMissingError } from "@/lib/products/shop-variants";
-import { isCouponScopeMissingError } from "@/lib/shop/domain";
+import { isCouponScopeMissingError, normalizeShopFulfillmentType } from "@/lib/shop/domain";
+import { isFulfillmentTypeMissingError } from "@/lib/products/domain";
 
 const STATUSES = ["pending_confirmation", "confirmed", "shipped", "completed", "cancelled"];
 
@@ -48,6 +49,7 @@ export async function GET(request: Request) {
     line_subtotal_minor: number; line_discount_minor: number;
     line_total_minor: number; is_designated_bag: boolean;
     variant_snapshot?: unknown;
+    fulfillment_type?: string | null;
   };
   type CustomerRow = { id: string; full_name: string | null; phone: string | null };
   const loadItems = async (): Promise<{ data: ItemRow[]; error: unknown }> => {
@@ -60,7 +62,12 @@ export async function GET(request: Request) {
         .select(select)
         .eq("organization_id", org)
         .in("order_id", orderIds);
-    let result = await query(`${columns},variant_snapshot`);
+    let result = await query(`${columns},variant_snapshot,fulfillment_type`);
+    // Before the fulfillment SQL runs the snapshot column does not exist;
+    // orders stay readable and every item reads as physical.
+    if (result.error && isFulfillmentTypeMissingError(result.error)) {
+      result = await query(`${columns},variant_snapshot`);
+    }
     // Before the variants SQL runs the snapshot column does not exist;
     // orders stay readable and simply show no variant line.
     if (result.error && isShopVariantsMissingError(result.error)) {
@@ -93,6 +100,7 @@ export async function GET(request: Request) {
       variant_snapshot: Array.isArray(item.variant_snapshot)
         ? item.variant_snapshot
         : [],
+      fulfillment_type: normalizeShopFulfillmentType(item.fulfillment_type),
     });
     itemsByOrder.set(item.order_id, list);
   }

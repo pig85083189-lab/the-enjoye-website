@@ -9,11 +9,15 @@ import { SENSITIVITY_LEVELS } from "@/types/treatment";
 import type { TreatmentAssessment } from "@/types/treatment";
 import type { AssessmentComparison, TreatmentTemplate } from "@/types/treatment-template";
 import { cn } from "@/lib/utils";
+import { ConsultationFields } from "@/features/treatments/steps/ConsultationFields";
+import type { ConsultationField } from "@/lib/consultation-settings";
 
 interface AssessmentStepProps {
   template: TreatmentTemplate;
   value: TreatmentAssessment;
   previousHints: PreviousTreatmentHints;
+  consultationFields?: ConsultationField[];
+  consultationError?: string;
   onChange: (next: TreatmentAssessment) => void;
   onBack: () => void;
   onNext: () => void;
@@ -30,6 +34,8 @@ export function AssessmentStep({
   template,
   value,
   previousHints,
+  consultationFields = [],
+  consultationError = "",
   onChange,
   onBack,
   onNext,
@@ -162,6 +168,17 @@ export function AssessmentStep({
           })}
         </div>
       </Card>
+
+      {consultationError ? <p role="alert" className="mt-4 rounded-2xl bg-primary-light/50 px-4 py-3 text-sm text-text">{consultationError}</p> : null}
+      {consultationFields.length > 0 ? (
+        <div className="mt-4">
+          <ConsultationFields
+            fields={consultationFields}
+            values={value.consultationAnswers ?? {}}
+            onChange={(id, answer) => onChange({ ...value, consultationAnswers: { ...(value.consultationAnswers ?? {}), [id]: answer } })}
+          />
+        </div>
+      ) : null}
 
       <StepFooter onBack={onBack} onNext={onNext} nextLabel="下一步：部位紀錄" />
     </div>

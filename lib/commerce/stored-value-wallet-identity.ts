@@ -74,7 +74,17 @@ export function resolveStoredValueWalletCustomer(input: {
   bookingCustomerId: string;
   bookingLineBound: boolean;
   link: StoredValueIdentityLink | null;
+  // 主管已在結帳以領票電話確認同一人並建立 ACTIVE 連結時，
+  // 讀取不再要求 LINE 綁定；連結本身就是身分證據。
+  staffConfirmedLink?: boolean;
 }): StoredValueWalletDecision {
+  if (input.staffConfirmedLink) {
+    if (input.link && input.link.walletCustomerId !== input.bookingCustomerId) {
+      if (!input.link.walletActive) return { ok: false, code: "WALLET_CUSTOMER_UNAVAILABLE" };
+      return { ok: true, walletCustomerId: input.link.walletCustomerId, via: "confirmed_link" };
+    }
+    return { ok: true, walletCustomerId: input.bookingCustomerId, via: "confirmed_link" };
+  }
   if (input.link) {
     if (input.link.walletCustomerId === input.bookingCustomerId) {
       return { ok: false, code: "WALLET_CUSTOMER_UNAVAILABLE" };

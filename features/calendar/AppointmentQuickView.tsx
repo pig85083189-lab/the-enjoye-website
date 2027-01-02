@@ -9,7 +9,6 @@ import {
   CircleCheck,
   Clock3,
   Pencil,
-  Play,
   Sparkles,
   UserRound,
   X,
@@ -41,6 +40,7 @@ import {
   lastServiceSummary,
 } from "@/lib/today/briefing";
 import { resolveTodayPrimaryAction } from "@/lib/today/today-actions";
+import { TodayPrimaryButton } from "@/components/appointments/TodayPrimaryButton";
 import { presentAppointmentStatusFromTreatment } from "@/lib/treatments/treatment-today";
 import { useTreatmentRemoteByAppointment } from "@/features/treatments/use-treatment-remote-read";
 import type { TreatmentDraft } from "@/types/treatment";
@@ -49,11 +49,8 @@ import {
   subscribeTreatmentDrafts,
 } from "@/lib/treatment-draft";
 import { cn, MEMBERSHIP_LABEL } from "@/lib/utils";
-import {
-  CALENDAR_ROSE_FILL,
-  CALENDAR_ROSE_HOVER,
-  WORKSPACE_RADIUS_CLASS,
-} from "./grid-shared";
+import { useOrganization } from "@/lib/tenant/OrganizationContext";
+import { WORKSPACE_RADIUS_CLASS } from "./grid-shared";
 
 const membershipTone = {
   vip: "vip" as const,
@@ -75,6 +72,7 @@ interface AppointmentQuickViewProps {
   onClose: () => void;
   onEdit: () => void;
   onRequestCancel: () => void;
+  onRequestNoShow?: () => void;
   onTransition: (status: CanonicalAppointmentStatus) => void;
 }
 
@@ -92,8 +90,10 @@ export function AppointmentQuickView({
   onClose,
   onEdit,
   onRequestCancel,
+  onRequestNoShow,
   onTransition,
 }: AppointmentQuickViewProps) {
+  const { membership: staffMembership } = useOrganization();
   useSyncExternalStore(subscribeCommerce, getCommerceRevision, () => "");
   useSyncExternalStore(
     subscribeTreatmentDrafts,
@@ -119,7 +119,6 @@ export function AppointmentQuickView({
     allowCheckout,
     paidAppointmentIds,
   });
-  const showRemoteCheckout = primary.kind === "checkout";
   const attention = collectAttentionNotes(
     item.organizationId,
     customer,
@@ -373,7 +372,7 @@ export function AppointmentQuickView({
         <div className="shrink-0 space-y-1.5 px-5 pt-1.5 pb-5">
           {readOnly && allowRemoteCancel && !canRemoteEdit ? (
             <p className="rounded-2xl bg-[#FAF7F5] px-3.5 py-2.5 text-center text-[12px] text-secondary-text">
-              遠端預約目前僅能取消
+              遠端預約目前僅能取消或標記未到
             </p>
           ) : null}
           {readOnly && !allowRemoteCancel && !canRemoteEdit ? (
@@ -381,34 +380,17 @@ export function AppointmentQuickView({
               行事曆遠端讀取試點為唯讀
             </p>
           ) : null}
-          {showRemoteCheckout ||
-          primary.kind === "start_treatment" ||
-          primary.kind === "continue_treatment" ||
-          primary.kind === "view_record" ? (
-            <Link
-              href={primary.href}
-              className={cn(
-                "inline-flex h-[50px] min-h-[50px] w-full items-center justify-center gap-1.5 rounded-full text-[15px] font-medium text-white transition-colors",
-                CALENDAR_ROSE_FILL,
-                CALENDAR_ROSE_HOVER,
+          {primary.kind !== "none" ? (
+            <TodayPrimaryButton
+              appointment={legacy}
+              action={primary}
+              treatmentRemoteRead={treatmentRemoteReadPilot}
+              canCancelStart={["OWNER", "MANAGER"].includes(
+                (staffMembership?.role ?? "").toUpperCase(),
               )}
-              onClick={() => {
-                if (
-                  actions.canTransition &&
-                  primary.kind === "start_treatment" &&
-                  item.status === "ARRIVED"
-                ) {
-                  try {
-                    onTransition("IN_SERVICE");
-                  } catch {
-                    /* still navigate to treatment */
-                  }
-                }
-              }}
-            >
-              <Play className="h-3.5 w-3.5 fill-current" aria-hidden />
-              {primary.label}
-            </Link>
+              isPaid={Boolean(paidAppointmentIds?.has(item.id))}
+              className="h-[50px] min-h-[50px] w-full rounded-full text-[15px]"
+            />
           ) : null}
           <div className="flex gap-2">
             {canEdit ? (
@@ -429,6 +411,16 @@ export function AppointmentQuickView({
               >
                 <CalendarX className="h-3.5 w-3.5" aria-hidden />
                 取消預約
+              </Button>
+            ) : null}
+            {canCancel && onRequestNoShow ? (
+              <Button
+                variant="outline"
+                className="h-10 min-h-10 flex-1 rounded-full text-[13px] text-[#B15B5B]"
+                onClick={onRequestNoShow}
+              >
+                <CalendarX className="h-3.5 w-3.5" aria-hidden />
+                標記未到
               </Button>
             ) : null}
           </div>
@@ -455,12 +447,14 @@ export function AppointmentQuickView({
 
 interface CancelConfirmProps {
   item: ScheduleAppointment;
+  mode?: "cancel" | "no-show";
   onClose: () => void;
   onConfirm: () => void | Promise<void>;
 }
 
 export function CancelAppointmentDialog({
   item,
+  mode = "cancel",
   onClose,
   onConfirm,
 }: CancelConfirmProps) {
@@ -482,7 +476,7 @@ export function CancelAppointmentDialog({
       />
       <div className="relative z-10 w-full max-w-md rounded-t-3xl border border-border bg-surface p-6 sm:rounded-3xl">
         <h2 id="cancel-apt-title" className="text-lg font-semibold text-text">
-          確定取消這筆預約？
+          {mode === "no-show" ? "確定標記這位客人未到？時段會釋放" : "確定取消這筆預約？"}
         </h2>
         <p className="mt-3 text-[15px] font-medium text-text">{item.customerName}</p>
         <p className="mt-1 text-sm text-secondary-text">
@@ -525,7 +519,7 @@ export function CancelAppointmentDialog({
               })();
             }}
           >
-            確認取消
+            {mode === "no-show" ? "確認標記未到" : "確認取消"}
           </Button>
         </div>
       </div>

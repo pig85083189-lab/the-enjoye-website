@@ -4,7 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 type Appt = {
   id: string; staffId: string; staffName: string; customerName: string;
   serviceName: string; startsAt: string; endsAt: string; status: string;
-  customerNote: string | null; approvalStatus: string | null; requestedAt: string;
+  customerNote: string | null; partySize?: number | null; partyIndex?: number | null;
+  companionServiceName?: string | null; companionStaffName?: string | null;
+  approvalStatus: string | null; requestedAt: string;
   overdue: boolean; rejectionReason: string | null;
 };
 type Notif = {
@@ -34,6 +36,21 @@ function when(a: Appt) {
     timeZone: "Asia/Taipei", hour: "2-digit", minute: "2-digit", hour12: false,
   });
   return `${f.format(new Date(a.startsAt))}–${e.format(new Date(a.endsAt))}`;
+}
+
+function partyBadge(a: Appt): string | null {
+  return a.partySize === 2 && (a.partyIndex === 1 || a.partyIndex === 2)
+    ? `同行2人・第${a.partyIndex}位` : null;
+}
+function companionLine(a: Appt): string | null {
+  if (!partyBadge(a)) return null;
+  const companion = [a.companionServiceName, a.companionStaffName]
+    .map((v) => (v ?? "").trim()).filter(Boolean).join("／");
+  return companion ? `同行另一位：${companion}` : null;
+}
+function partySuffix(a: Appt): string {
+  // Group bookings show the badge instead; legacy notes keep "N 人".
+  return !partyBadge(a) && a.partySize ? `・${a.partySize} 人` : "";
 }
 
 export function BookingApprovalCenter() {
@@ -90,12 +107,14 @@ export function BookingApprovalCenter() {
             <div className="flex flex-wrap items-center gap-2">
               <strong>{a.customerName || "客人"}</strong>
               <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900">待審核・時段保留</span>
+              {partyBadge(a) && <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-900">{partyBadge(a)}</span>}
               {a.overdue && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-800">逾時未審（超過 {data.remindMinutes} 分鐘）</span>}
               {!bound.has(a.staffId) && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs">員工未綁 LINE</span>}
               {notifFor(a.id).some((n) => n.kind === "MANAGER_NEW" && n.status === "ACCEPTED")
                 && <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs text-sky-900">已推播主管 LINE</span>}
             </div>
-            <p className="mt-2 text-sm">{when(a)}・{a.serviceName}・員工 {a.staffName}</p>
+            <p className="mt-2 text-sm">{when(a)}・{a.serviceName}{partySuffix(a)}・員工 {a.staffName}</p>
+            {companionLine(a) && <p className="mt-1 text-sm font-medium">{companionLine(a)}</p>}
             {a.customerNote && <p className="mt-1 text-sm opacity-80">備註：{a.customerNote}</p>}
             <div className="mt-3 flex gap-2">
               <button disabled={busy === a.id} onClick={() => void act({ action: "approve", appointmentId: a.id }, a.id)}
@@ -139,8 +158,11 @@ export function BookingApprovalCenter() {
               <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs">
                 {a.approvalStatus === "APPROVED" ? "已通過・預約成立" : "已拒絕・時段釋放"}
               </span>
+              {partyBadge(a) && <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-900">{partyBadge(a)}</span>}
             </div>
-            <p className="mt-2 text-sm">{when(a)}・{a.serviceName}・員工 {a.staffName}</p>
+            <p className="mt-2 text-sm">{when(a)}・{a.serviceName}{partySuffix(a)}・員工 {a.staffName}</p>
+            {companionLine(a) && <p className="mt-1 text-sm font-medium">{companionLine(a)}</p>}
+            {a.customerNote && <p className="mt-1 text-sm opacity-80">備註：{a.customerNote}</p>}
             {a.rejectionReason && <p className="mt-1 text-sm opacity-80">拒絕原因：{a.rejectionReason}</p>}
             {notifFor(a.id).map((n) => (
               <div key={n.id} className="mt-2 flex flex-wrap items-center gap-2 text-sm">

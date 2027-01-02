@@ -195,6 +195,29 @@ export function lookupServicePriceMinor(
   return DEFAULT_SERVICE_PRICE_MINOR;
 }
 
+
+// 雙/三鍵索引：預約/草稿/交易 customerId 可能是 app_id 或 db uuid，客人
+// id 只保留其中一種。同時以 id / remoteDbId / remoteAppId 索引，確保
+// 本機結帳路徑也帶得到客人電話姓名；同一鍵對到不同客人時移除該鍵
+// （歧義不配），避免帶錯人。與 remote pilot 路徑同一套規則。
+function customersByAnyId(customers: Customer[]): Map<string, Customer> {
+  const byId = new Map<string, Customer>();
+  const ambiguous = new Set<string>();
+  for (const item of customers) {
+    for (const key of [item.id, item.remoteDbId, item.remoteAppId]) {
+      if (!key) continue;
+      const existing = byId.get(key);
+      if (existing && existing !== item) {
+        byId.delete(key);
+        ambiguous.add(key);
+      } else if (!ambiguous.has(key)) {
+        byId.set(key, item);
+      }
+    }
+  }
+  return byId;
+}
+
 export function buildCheckoutWorkspaceItems(input: {
   appointments: ScheduleAppointment[];
   transactions: Transaction[];
@@ -206,7 +229,7 @@ export function buildCheckoutWorkspaceItems(input: {
   const locationOk = (locationId: string | undefined) =>
     !input.locationId || !locationId || locationId === input.locationId;
 
-  const customersById = new Map(input.customers.map((item) => [item.id, item]));
+  const customersById = customersByAnyId(input.customers);
   const paidByAppointment = new Map<string, Transaction>();
   const txRows: CheckoutWorkspaceItem[] = [];
 

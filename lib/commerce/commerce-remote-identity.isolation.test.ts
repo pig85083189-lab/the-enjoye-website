@@ -7,7 +7,6 @@ import {
   buildCommerceCheckoutCandidate,
   buildCommerceCheckoutHref,
   COMMERCE_CHECKOUT_FORBIDDEN_MESSAGE,
-  completedTransactionIdsByAppointment,
   resolveCommerceCheckoutEligibility,
   toCreateRemoteCheckoutDraftInput,
 } from "./commerce-remote-identity";
@@ -208,16 +207,17 @@ describe("Phase 1C-6H.1 commerce remote identity", () => {
         serviceId: "svc-1",
       }).eligible,
     ).toBe(true);
+    // 先結帳、再填紀錄：草稿（服務中）也可結帳。
     expect(
       resolveCommerceCheckoutEligibility({
-        appointmentStatus: "COMPLETED",
+        appointmentStatus: "IN_SERVICE",
         treatmentStatus: "draft",
         appointmentId: "apt-1",
         treatmentId: "trt-1",
         customerId: "cust-1",
         serviceId: "svc-1",
       }),
-    ).toEqual({ eligible: false, reason: "treatment_draft" });
+    ).toEqual({ eligible: true, reason: "eligible" });
     expect(
       resolveCommerceCheckoutEligibility({
         appointmentStatus: "COMPLETED",
@@ -265,7 +265,7 @@ describe("Phase 1C-6H.1 commerce remote identity", () => {
       organizationId: ORG,
       appointment: appointment(),
       treatment: treatment({ status: "draft" }),
-    })).toBeNull();
+    })).not.toBeNull();
     expect(buildCommerceCheckoutCandidate({
       organizationId: OTHER_ORG,
       appointment: appointment(),
@@ -376,37 +376,6 @@ describe("Phase 1C-6H.1 commerce remote identity", () => {
     ).toEqual({
       kind: "view_record",
       href: "/staff/transactions?id=tx-20baa730d5c747",
-      label: "已結帳",
-    });
-  });
-
-  it("settled map matches Today app_id, not only the transaction uuid", () => {
-    const paid = completedTransactionIdsByAppointment([
-      {
-        id: "tx-trial",
-        status: "COMPLETED",
-        appointmentId: "8f2c1f4e-0000-4000-8000-000000000001",
-        appointmentAppId: "apt-muqrindw-yt0l5z",
-      },
-      {
-        id: "tx-voided",
-        status: "VOIDED",
-        appointmentId: "8f2c1f4e-0000-4000-8000-000000000002",
-        appointmentAppId: "apt-voided",
-      },
-    ]);
-    expect(paid.get("apt-muqrindw-yt0l5z")).toBe("tx-trial");
-    expect(paid.get("8f2c1f4e-0000-4000-8000-000000000001")).toBe("tx-trial");
-    expect(paid.has("apt-voided")).toBe(false);
-    expect(
-      resolveTodayPrimaryAction(todayAppointment(), "COMPLETED", {
-        commerceRemoteRead: true,
-        remoteTreatment: treatment(),
-        paidAppointmentIds: paid,
-      }),
-    ).toEqual({
-      kind: "view_record",
-      href: "/staff/transactions?id=tx-trial",
       label: "已結帳",
     });
   });

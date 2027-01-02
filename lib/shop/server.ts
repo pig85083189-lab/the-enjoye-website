@@ -1,6 +1,12 @@
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { isShopNotEnabledError, SHOP_NOT_ENABLED_MESSAGE } from "./domain";
+import {
+  logShopDbError,
+  shopDbErrorUserMessage,
+  type ShopDbErrorContext,
+  type ShopDbErrorLike,
+} from "./error-logging";
 
 export type ShopDb = NonNullable<ReturnType<typeof createBeautyOsFinanceClient>>;
 
@@ -33,7 +39,12 @@ export async function shopScope(
     .select("id")
     .eq("app_id", organizationId)
     .maybeSingle();
-  if (org.error || !org.data) return shopReject("無法確認正式組織", 409);
+  if (org.error) {
+    return shopDbError(org.error, "無法確認正式組織", {
+      operation: "shop_scope.organizations",
+    });
+  }
+  if (!org.data) return shopReject("無法確認正式組織", 409);
   return {
     db,
     org: org.data.id as string,
@@ -42,11 +53,34 @@ export async function shopScope(
   };
 }
 
-export function shopDbError(error: { code?: string; message?: string } | null, fallback: string) {
-  if (isShopNotEnabledError(error)) {
-    return shopReject(SHOP_NOT_ENABLED_MESSAGE, 409, { shopNotEnabled: true });
+/**
+ * Every shop DB/RPC failure goes through here: log the de-identified
+ * original error (code/message/details/hint, order id prefix only) to
+ * the server log for Vercel, and return the plain-language fallback
+ * with the error code on screen so staff can screenshot-report it.
+ * Settle/cancel logic itself is unchanged; this only stops masking
+ * the real cause.
+ */
+export function shopDbError(
+  error: ShopDbErrorLike,
+  fallback: string,
+  context: ShopDbErrorContext = {},
+) {
+  const code = logShopDbError(error, context);
+  if (
+    isShopNotEnabledError(
+      error as { code?: string | null; message?: string | null } | null,
+    )
+  ) {
+    return shopReject(
+      shopDbErrorUserMessage(SHOP_NOT_ENABLED_MESSAGE, code),
+      409,
+      { shopNotEnabled: true, errorCode: code },
+    );
   }
-  return shopReject(fallback, 409);
+  return shopReject(shopDbErrorUserMessage(fallback, code), 409, {
+    errorCode: code,
+  });
 }
 
 export const isUuid = (value: unknown): value is string =>

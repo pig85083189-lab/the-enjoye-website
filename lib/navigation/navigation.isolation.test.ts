@@ -163,6 +163,7 @@ describe("role-aware visibility", () => {
     expect(ids).not.toContain("finance-reports");
     expect(ids).not.toContain("line");
     expect(ids).not.toContain("line-automations");
+    expect(ids).not.toContain("line-ai-customer-service");
   });
 
   it("shows Staff and Settings for OWNER", () => {
@@ -173,6 +174,10 @@ describe("role-aware visibility", () => {
     expect(ids).toContain("finance-reports");
     expect(ids).toContain("line");
     expect(ids).toContain("line-automations");
+    expect(ids).toContain("line-ai-customer-service");
+    expect(resolveActiveNavId("/staff/line/ai-customer-service")).toBe(
+      "line-ai-customer-service",
+    );
   });
 
   it("shows Staff to OWNER and MANAGER and hides it from other roles", () => {

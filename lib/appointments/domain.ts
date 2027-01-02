@@ -90,7 +90,7 @@ const TRANSITIONS: Record<CanonicalAppointmentStatus, CanonicalAppointmentStatus
   BOOKED: ["CONFIRMED", "CANCELLED", "NO_SHOW", "ARRIVED"],
   CONFIRMED: ["ARRIVED", "CANCELLED", "NO_SHOW"],
   ARRIVED: ["IN_SERVICE", "CANCELLED", "NO_SHOW"],
-  IN_SERVICE: ["COMPLETED"],
+  IN_SERVICE: ["COMPLETED", "ARRIVED"], // ARRIVED = 取消開始（誤按退回，主管限定）
   COMPLETED: [],
   CANCELLED: [],
   NO_SHOW: [],

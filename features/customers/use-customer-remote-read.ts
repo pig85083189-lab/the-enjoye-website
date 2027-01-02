@@ -15,7 +15,7 @@ export interface FinanceActivityRow { id: string; kind: string; label: string; a
 export type CustomerRemoteReadState<T> =
   | { status: "off" }
   | { status: "loading" }
-  | { status: "data"; value: T; storedValueBalanceMinor?: number; financeTransactions?: Transaction[]; financeActivity?: FinanceActivityRow[] }
+  | { status: "data"; value: T; storedValueBalanceMinor?: number | null; financeTransactions?: Transaction[]; financeActivity?: FinanceActivityRow[] }
   | { status: "empty" }
   | { status: "error"; message: string };
 
@@ -78,8 +78,10 @@ export function useCustomerRemoteDetail(
   customerId: string,
   enabled: boolean,
   source: "authenticated" | "stored-value" = "authenticated",
+  altCustomerIds?: string[],
 ): CustomerRemoteReadState<Customer> {
-  const requestKey = `detail:${source}:${organizationId}:${customerId}`;
+  const altKey = (altCustomerIds ?? []).join(",");
+  const requestKey = `detail:${source}:${organizationId}:${customerId}:${altKey}`;
   const [result, setResult] = useState<{
     key: string;
     state: Settled<Customer>;
@@ -92,11 +94,12 @@ export function useCustomerRemoteDetail(
     void (async () => {
       try {
         let row: Customer | undefined;
-        let storedValueBalanceMinor: number | undefined;
+        let storedValueBalanceMinor: number | null | undefined;
         let financeTransactions: Transaction[] | undefined;
         let financeActivity: FinanceActivityRow[] | undefined;
         if (source === "stored-value") {
           const params = new URLSearchParams({ organizationId, customerId });
+          if (altKey) params.set("altCustomerId", altKey);
           const response = await fetch(`/api/staff/stored-value/customer-detail?${params}`, {
             credentials: "same-origin",
             cache: "no-store",
@@ -108,14 +111,14 @@ export function useCustomerRemoteDetail(
           {
             const result = (await response.json()) as {
               customer?: Customer;
-              storedValueBalanceMinor?: number;
+              storedValueBalanceMinor?: number | null;
               financeTransactions?: Transaction[];
               financeActivity?: FinanceActivityRow[];
             };
             if (!result.customer || result.customer.id !== customerId || result.customer.organizationId !== organizationId) {
               throw new Error("客戶身分對應不一致（CUSTOMER_IDENTITY_MISMATCH）");
             }
-            if (!Number.isSafeInteger(result.storedValueBalanceMinor)) {
+            if (result.storedValueBalanceMinor !== null && !Number.isSafeInteger(result.storedValueBalanceMinor)) {
               throw new Error("Stored-value balance unavailable");
             }
             row = result.customer;
@@ -147,7 +150,7 @@ export function useCustomerRemoteDetail(
     return () => {
       cancelled = true;
     };
-  }, [enabled, organizationId, customerId, requestKey, source]);
+  }, [enabled, organizationId, customerId, requestKey, source, altKey]);
 
   if (!enabled) return { status: "off" };
   if (!result || result.key !== requestKey) return { status: "loading" };

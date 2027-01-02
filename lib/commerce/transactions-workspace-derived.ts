@@ -215,6 +215,7 @@ export interface TransactionQuickViewModel {
   cashierName: string;
   beauticianName: string;
   locationName: string;
+  orderNote?: string;
   voidedAt?: string;
   voidReason?: string;
   voidedBy?: string;
@@ -724,6 +725,7 @@ export function mapTransactionQuickView(
     cashierName: row.cashierName,
     beauticianName: row.beauticianName,
     locationName: row.locationName,
+    orderNote: tx.payments.find((payment) => payment.note?.trim())?.note?.trim() || undefined,
     voidedAt: tx.voidedAt,
     voidReason: tx.voidReason,
     voidedBy: tx.voidedBy,

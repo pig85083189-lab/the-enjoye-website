@@ -51,6 +51,7 @@ interface WalletTabProps {
   remoteTransactions?: Transaction[] | null;
   financeActivity?: FinanceActivityRow[];
   balanceMinorOverride?: number;
+  altCustomerIds?: string[];
 }
 
 export function WalletTab({
@@ -61,6 +62,7 @@ export function WalletTab({
   remoteTransactions = null,
   financeActivity,
   balanceMinorOverride,
+  altCustomerIds,
 }: WalletTabProps) {
   const router = useRouter();
   const { organization, currentLocation, locations, membership } = useOrganization();
@@ -84,6 +86,7 @@ export function WalletTab({
     if (balanceMinorOverride !== undefined) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ organizationId: organization.id, customerId });
+    if (altCustomerIds?.length) params.set("altCustomerId", altCustomerIds.join(","));
     void (async () => {
       try {
         const response = await fetch(`/api/staff/stored-value/balance?${params}`, {
@@ -142,24 +145,25 @@ export function WalletTab({
     purchases: Array<{ id: string; name_snapshot: string; session_count_snapshot: number; expires_at: string | null; status: string }>;
     balances: Array<{ customer_package_id: string; ledger_balance: number }>;
   } | null>(null);
-  const [remotePackagesError, setRemotePackagesError] = useState(false);
+  const [remotePackagesError, setRemotePackagesError] = useState<string | null>(null);
   useEffect(() => {
     if (!commerceRemoteRead) return;
     const controller = new AbortController();
     setRemotePackages(null);
-    setRemotePackagesError(false);
+    setRemotePackagesError(null);
     const params = new URLSearchParams({ organizationId: organization.id, customerId });
+    if (altCustomerIds?.length) params.set("altCustomerId", altCustomerIds.join(","));
     void (async () => {
       try {
         const response = await fetch("/api/staff/packages/overview?" + params, {
           credentials: "same-origin", cache: "no-store", signal: controller.signal,
         });
-        if (!response.ok) throw new Error("Package overview unavailable");
+        if (!response.ok) { const body = await response.json().catch(() => null) as { error?: string } | null; throw new Error(body?.error ?? `套票讀取失敗（HTTP_${response.status}）`); }
         const data = await response.json();
         if (!Array.isArray(data.definitions) || !Array.isArray(data.purchases) || !Array.isArray(data.balances)) throw new Error("Invalid package response");
         if (!controller.signal.aborted) setRemotePackages(data);
-      } catch {
-        if (!controller.signal.aborted) setRemotePackagesError(true);
+      } catch (err) {
+        if (!controller.signal.aborted) setRemotePackagesError(err instanceof Error ? err.message : "套票讀取失敗");
       }
     })();
     return () => controller.abort();
@@ -285,7 +289,7 @@ export function WalletTab({
         </div>
         {commerceRemoteRead ? (
           remotePackagesError ? (
-            <p className="text-sm text-secondary-text">目前無法讀取正式套票，請稍後重試</p>
+            <p className="text-sm text-secondary-text">套票明細讀取失敗：{remotePackagesError}</p>
           ) : !remotePackages ? (
             <p className="text-sm text-secondary-text">正在讀取正式套票…</p>
           ) : remotePackages.purchases.length === 0 ? (

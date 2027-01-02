@@ -77,13 +77,13 @@ describe("Production Treatment WRITE canary", () => {
   });
 
   it("keeps start-treatment visible on Today and Calendar while Appointment MUTATE is off", () => {
-    expect(shouldShowTodayPrimaryAction("start_treatment", true)).toBe(true);
+    expect(shouldShowTodayPrimaryAction("start_service", true)).toBe(true);
     const card = read("components/appointments/AppointmentCard.tsx");
     const panel = read("components/appointments/NextCustomerPanel.tsx");
     const quick = read("features/calendar/AppointmentQuickView.tsx");
     expect(card).toMatch(/shouldShowTodayPrimaryAction/);
     expect(panel).toMatch(/shouldShowTodayPrimaryAction/);
-    expect(quick).toMatch(/primary\.kind === "start_treatment"/);
+    expect(quick).toMatch(/TodayPrimaryButton/);
     expect(quick).toMatch(/actions\.canTransition &&/);
     expect(quick).not.toMatch(
       /actions\.canTransition && primary\.kind !== "none" \? \(/,

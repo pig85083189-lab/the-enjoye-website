@@ -219,19 +219,34 @@ async function loadTrialContext(draftId: string): Promise<TrialContext> {
   let componentsInvalid = false;
   let componentTried = false;
   if (isTrialPackage && service) {
-    const links = await admin
+    // 加購元件欄位（component_addon_id）SQL 未跑時退回舊查詢，不擋既有套餐
+    let links = await admin
       .from("trial_package_components")
-      .select("component_service_id,sort_order")
+      .select("component_service_id,component_addon_id,sort_order")
       .eq("organization_id", draft.organization_id)
       .eq("package_service_id", service.id)
       .order("sort_order");
     if (links.error) {
+      links = (await admin
+        .from("trial_package_components")
+        .select("component_service_id,sort_order")
+        .eq("organization_id", draft.organization_id)
+        .eq("package_service_id", service.id)
+        .order("sort_order")) as typeof links;
+    }
+    if (links.error) {
       console.error("[trial-price] package_components_failed");
       throw new TrialPriceError("體驗套餐目前無法使用，請稍後再試，先不要收款", 503);
     }
-    const componentIds = (links.data ?? []).map((row) =>
-      String(row.component_service_id),
-    );
+    const linkRows = (links.data ?? []) as Array<Record<string, unknown>>;
+    const componentIds = linkRows
+      .map((row) => row.component_service_id)
+      .filter(Boolean)
+      .map(String);
+    const addonIds = linkRows
+      .map((row) => row.component_addon_id)
+      .filter(Boolean)
+      .map(String);
     const componentRows = componentIds.length
       ? await admin
           .from("services")
@@ -243,20 +258,50 @@ async function loadTrialContext(draftId: string): Promise<TrialContext> {
       console.error("[trial-price] package_components_failed");
       throw new TrialPriceError("體驗套餐目前無法使用，請稍後再試，先不要收款", 503);
     }
+    const addonRows = addonIds.length
+      ? await admin
+          .from("booking_addons")
+          .select("id,name,is_active")
+          .eq("organization_id", draft.organization_id)
+          .in("id", addonIds)
+      : { data: [], error: null };
+    if (addonRows.error) {
+      console.error("[trial-price] package_components_failed");
+      throw new TrialPriceError("體驗套餐目前無法使用，請稍後再試，先不要收款", 503);
+    }
+    const triedAddonIds = Array.isArray(raw.tried_addon_ids)
+      ? raw.tried_addon_ids.map(String)
+      : [];
     const byId = new Map(
       (componentRows.data ?? []).map((row) => [String(row.id), row]),
     );
-    const ordered = componentIds
-      .map((id) => byId.get(id))
+    const addonById = new Map(
+      (addonRows.data ?? []).map((row) => [String(row.id), row]),
+    );
+    const ordered = linkRows
+      .map((row) =>
+        row.component_addon_id
+          ? addonById.get(String(row.component_addon_id))
+          : byId.get(String(row.component_service_id)),
+      )
       .filter((row): row is NonNullable<typeof row> => Boolean(row));
     componentNames = ordered.map((row) => String(row.name));
     const validCount = ordered.filter(
-      (row) => row.is_active && row.is_trial_package !== true,
+      (row) =>
+        row.is_active &&
+        ("is_trial_package" in row ? row.is_trial_package !== true : true),
     ).length;
-    componentsInvalid = validCount < 2 || ordered.length !== componentIds.length;
-    triedComponentNames = ordered
-      .filter((row) => triedIds.includes(String(row.id)))
-      .map((row) => String(row.name));
+    componentsInvalid = validCount < 2 || ordered.length !== linkRows.length;
+    triedComponentNames = [
+      ...componentIds
+        .map((id) => byId.get(id))
+        .filter((row) => row && triedIds.includes(String(row.id)))
+        .map((row) => String(row!.name)),
+      ...addonIds
+        .map((id) => addonById.get(id))
+        .filter((row) => row && triedAddonIds.includes(String(row.id)))
+        .map((row) => String(row!.name)),
+    ];
     componentTried = triedComponentNames.length > 0;
   }
   const status = buildTrialPriceStatus({
@@ -752,9 +797,9 @@ async function loadPackageSummaries(
   packageRows: PackageServiceRow[],
 ): Promise<TrialPackageSummary[]> {
   if (packageRows.length === 0) return [];
-  const links = await admin
+  let links = await admin
     .from("trial_package_components")
-    .select("package_service_id,component_service_id,sort_order")
+    .select("package_service_id,component_service_id,component_addon_id,sort_order")
     .eq("organization_id", organizationDbId)
     .in(
       "package_service_id",
@@ -762,11 +807,31 @@ async function loadPackageSummaries(
     )
     .order("sort_order");
   if (links.error) {
+    // 加購元件 SQL 未跑：退回舊欄位，既有套餐照常顯示
+    links = (await admin
+      .from("trial_package_components")
+      .select("package_service_id,component_service_id,sort_order")
+      .eq("organization_id", organizationDbId)
+      .in(
+        "package_service_id",
+        packageRows.map((row) => row.id),
+      )
+      .order("sort_order")) as typeof links;
+  }
+  if (links.error) {
     console.error("[trial-price] package_list_failed");
     throw new TrialPriceError("體驗套餐讀取失敗，請稍後再試", 503);
   }
+  const linkRows = (links.data ?? []) as Array<Record<string, unknown>>;
   const componentIds = Array.from(
-    new Set((links.data ?? []).map((row) => String(row.component_service_id))),
+    new Set(
+      linkRows.map((row) => row.component_service_id).filter(Boolean).map(String),
+    ),
+  );
+  const addonIds = Array.from(
+    new Set(
+      linkRows.map((row) => row.component_addon_id).filter(Boolean).map(String),
+    ),
   );
   const componentRows = componentIds.length
     ? await admin
@@ -781,8 +846,22 @@ async function loadPackageSummaries(
     console.error("[trial-price] package_list_failed");
     throw new TrialPriceError("體驗套餐讀取失敗，請稍後再試", 503);
   }
+  const addonRows = addonIds.length
+    ? await admin
+        .from("booking_addons")
+        .select("id,name,duration_minutes,price_twd,is_active")
+        .eq("organization_id", organizationDbId)
+        .in("id", addonIds)
+    : { data: [], error: null };
+  if (addonRows.error) {
+    console.error("[trial-price] package_list_failed");
+    throw new TrialPriceError("體驗套餐讀取失敗，請稍後再試", 503);
+  }
   const byId = new Map(
     (componentRows.data ?? []).map((row) => [String(row.id), row]),
+  );
+  const addonById = new Map(
+    (addonRows.data ?? []).map((row) => [String(row.id), row]),
   );
   return packageRows.map((pkg) => ({
     serviceId: pkg.app_id,
@@ -793,18 +872,42 @@ async function loadPackageSummaries(
     trialPriceMinor:
       typeof pkg.trial_price_minor === "number" ? pkg.trial_price_minor : null,
     isActive: pkg.is_active,
-    components: (links.data ?? [])
+    components: linkRows
       .filter((row) => String(row.package_service_id) === pkg.id)
-      .map((row) => byId.get(String(row.component_service_id)))
-      .filter((row): row is NonNullable<typeof row> => Boolean(row))
-      .map((row) => ({
-        serviceId: String(row.app_id),
-        name: String(row.name),
-        durationMinutes: num(row.duration_minutes),
-        priceMinor: typeof row.price_minor === "number" ? row.price_minor : null,
-        isActive: row.is_active === true,
-        isTrialPackage: row.is_trial_package === true,
-      })),
+      .flatMap((row): TrialPackageSummary["components"] => {
+        if (row.component_addon_id) {
+          const addon = addonById.get(String(row.component_addon_id));
+          return addon
+            ? [
+                {
+                  serviceId: `addon:${String(addon.id)}`,
+                  kind: "addon" as const,
+                  name: `加購｜${String(addon.name)}`,
+                  durationMinutes: num(addon.duration_minutes),
+                  priceMinor:
+                    typeof addon.price_twd === "number" ? addon.price_twd : null,
+                  isActive: addon.is_active === true,
+                  isTrialPackage: false as boolean,
+                },
+              ]
+            : [];
+        }
+        const row2 = byId.get(String(row.component_service_id));
+        return row2
+          ? [
+              {
+                serviceId: String(row2.app_id),
+                kind: "service" as const,
+                name: String(row2.name),
+                durationMinutes: num(row2.duration_minutes),
+                priceMinor:
+                  typeof row2.price_minor === "number" ? row2.price_minor : null,
+                isActive: row2.is_active === true,
+                isTrialPackage: row2.is_trial_package === true,
+              },
+            ]
+          : [];
+      }),
   }));
 }
 
@@ -887,33 +990,62 @@ export async function saveTrialPackage(
     input.organizationAppId,
     "只有店主或店長可以管理體驗套餐",
   );
-  const componentAppIds = input.componentServiceIds.map((id) => id.trim());
-  const components = await admin
-    .from("services")
-    .select("id,app_id,name,is_active,is_trial_package")
-    .eq("organization_id", organizationDbId)
-    .in("app_id", componentAppIds);
+  // 包含課程可為主要課程（services.app_id）或加購課程（addon:<booking_addons.id>）
+  const componentRefs = input.componentServiceIds.map((id) => id.trim());
+  const serviceAppIds = componentRefs.filter((ref) => !ref.startsWith("addon:"));
+  const addonRefIds = componentRefs
+    .filter((ref) => ref.startsWith("addon:"))
+    .map((ref) => ref.slice("addon:".length));
+  const components = serviceAppIds.length
+    ? await admin
+        .from("services")
+        .select("id,app_id,name,is_active,is_trial_package")
+        .eq("organization_id", organizationDbId)
+        .in("app_id", serviceAppIds)
+    : { data: [], error: null };
   if (components.error) {
+    console.error("[trial-price] package_components_read_failed");
+    throw new TrialPriceError("體驗套餐儲存失敗，請稍後再試", 503);
+  }
+  const addonComponents = addonRefIds.length
+    ? await admin
+        .from("booking_addons")
+        .select("id,name,is_active")
+        .eq("organization_id", organizationDbId)
+        .in("id", addonRefIds)
+    : { data: [], error: null };
+  if (addonComponents.error) {
     console.error("[trial-price] package_components_read_failed");
     throw new TrialPriceError("體驗套餐儲存失敗，請稍後再試", 503);
   }
   const componentByAppId = new Map(
     (components.data ?? []).map((row) => [String(row.app_id), row]),
   );
-  const orderedComponents = componentAppIds.map((appId) =>
-    componentByAppId.get(appId),
+  const addonById = new Map(
+    (addonComponents.data ?? []).map((row) => [String(row.id), row]),
+  );
+  const orderedRefs = componentRefs.map((ref) =>
+    ref.startsWith("addon:")
+      ? { kind: "addon" as const, row: addonById.get(ref.slice(6)) }
+      : { kind: "service" as const, row: componentByAppId.get(ref) },
   );
   if (
-    orderedComponents.some(
-      (row) => !row || row.is_active !== true || row.is_trial_package === true,
+    orderedRefs.some(
+      ({ kind, row }) =>
+        !row ||
+        row.is_active !== true ||
+        (kind === "service" &&
+          (row as { is_trial_package?: boolean }).is_trial_package === true),
     )
   ) {
     throw new TrialPriceError(
-      "包含課程必須是兩堂啟用中的主課程（不能選體驗套餐或已停售課程），請重新選 A、B",
+      "包含課程必須是兩堂啟用中的課程（主要或加購，不能選體驗套餐或已停售課程），請重新選 A、B",
       400,
     );
   }
-  const componentDbIds = orderedComponents.map((row) => String(row!.id));
+  const componentDbIds = orderedRefs
+    .filter(({ kind }) => kind === "service")
+    .map(({ row }) => String(row!.id));
   const fields = {
     name,
     duration_minutes: input.durationMinutes,
@@ -924,11 +1056,29 @@ export async function saveTrialPackage(
     is_trial_package: true,
     updated_at: new Date().toISOString(),
   };
+  // SQL 未跑前不送 component_addon_id 欄位，既有主課程套餐儲存不受影響；
+  // 選了加購但欄位不存在時在下方 probe 直接擋下並提示跑 SQL。
+  const hasAddonComponent = orderedRefs.some(({ kind }) => kind === "addon");
+  if (hasAddonComponent) {
+    const probe = await admin
+      .from("trial_package_components")
+      .select("component_addon_id")
+      .limit(1);
+    if (probe.error) {
+      throw new TrialPriceError(
+        "加購課程加入體驗套餐的修復 SQL 尚未執行（Booking 專案），請先通知主管跑 SQL 再儲存，先不要建立這個套餐",
+        503,
+      );
+    }
+  }
   const linkRows = (packageDbId: string) =>
-    componentDbIds.map((componentDbId, index) => ({
+    orderedRefs.map(({ kind, row }, index) => ({
       organization_id: organizationDbId,
       package_service_id: packageDbId,
-      component_service_id: componentDbId,
+      component_service_id: kind === "service" ? String(row!.id) : null,
+      ...(hasAddonComponent
+        ? { component_addon_id: kind === "addon" ? String(row!.id) : null }
+        : {}),
       sort_order: index,
     }));
 
@@ -958,7 +1108,7 @@ export async function saveTrialPackage(
     const linked = await admin
       .from("trial_package_components")
       .insert(linkRows(packageRow.id))
-      .select("component_service_id");
+      .select("sort_order");
     if (linked.error || (linked.data ?? []).length !== 2) {
       console.error("[trial-price] package_link_failed");
       await admin.from("services").delete().eq("id", packageRow.id);
@@ -992,12 +1142,20 @@ export async function saveTrialPackage(
   if (componentDbIds.includes(before.id)) {
     throw new TrialPriceError("包含課程不能選套餐本身，請重新選 A、B", 400);
   }
-  const beforeLinks = await admin
+  let beforeLinks = await admin
     .from("trial_package_components")
-    .select("component_service_id,sort_order")
+    .select("component_service_id,component_addon_id,sort_order")
     .eq("organization_id", organizationDbId)
     .eq("package_service_id", before.id)
     .order("sort_order");
+  if (beforeLinks.error) {
+    beforeLinks = (await admin
+      .from("trial_package_components")
+      .select("component_service_id,sort_order")
+      .eq("organization_id", organizationDbId)
+      .eq("package_service_id", before.id)
+      .order("sort_order")) as typeof beforeLinks;
+  }
   if (beforeLinks.error) {
     console.error("[trial-price] package_read_failed");
     throw new TrialPriceError("體驗套餐儲存失敗，請稍後再試", 503);
@@ -1027,14 +1185,23 @@ export async function saveTrialPackage(
       const restoredLinks = await admin
         .from("trial_package_components")
         .insert(
-          (beforeLinks.data ?? []).map((row) => ({
+          (beforeLinks.data ?? []).map((row: Record<string, unknown>) => ({
             organization_id: organizationDbId,
             package_service_id: before.id,
-            component_service_id: String(row.component_service_id),
+            component_service_id: row.component_service_id
+              ? String(row.component_service_id)
+              : null,
+            ...(row.component_addon_id !== undefined
+              ? {
+                  component_addon_id: row.component_addon_id
+                    ? String(row.component_addon_id)
+                    : null,
+                }
+              : {}),
             sort_order: num(row.sort_order),
           })),
         )
-        .select("component_service_id");
+        .select("sort_order");
       restoredLinksOk =
         !restoredLinks.error &&
         (restoredLinks.data ?? []).length === (beforeLinks.data ?? []).length;
@@ -1063,7 +1230,7 @@ export async function saveTrialPackage(
       const linked = await admin
         .from("trial_package_components")
         .insert(linkRows(before.id))
-        .select("component_service_id");
+        .select("sort_order");
       if (linked.error || (linked.data ?? []).length !== 2) savedRow = null;
     }
   }

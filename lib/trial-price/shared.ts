@@ -35,8 +35,9 @@ export interface TrialPackageSummary {
   trialPriceMinor: number | null;
   isActive: boolean;
   components: Array<{
-    /** services.app_id */
+    /** 主要課程為 services.app_id；加購課程為 addon:<booking_addons.id> */
     serviceId: string;
+    kind: "service" | "addon";
     name: string;
     durationMinutes: number;
     priceMinor: number | null;
@@ -62,7 +63,7 @@ export function trialPriceReason(input: {
       : "這堂課尚未開啟體驗價，只能原價結帳。";
   }
   if (input.isTrialPackage && input.componentsInvalid) {
-    return "這個體驗套餐包含的課程設定不完整（需要兩堂啟用中的主課程），請先到服務項目→體驗套餐修正，只能原價結帳。";
+    return "這個體驗套餐包含的課程設定不完整（需要兩堂啟用中的課程（主要或加購）），請先到服務項目→體驗套餐修正，只能原價結帳。";
   }
   if (input.alreadyTried) {
     const tried = (input.triedComponentNames ?? []).filter(Boolean);
@@ -137,7 +138,7 @@ export function trialPriceErrorMessage(raw: string, code?: string | null): strin
     return "目前登入帳號在這家店沒有可結帳的員工身分或角色，請確認登入帳號與分店範圍，或請主管檢查員工設定，先不要收款。";
   }
   if (raw.includes("trial_package_components_invalid")) {
-    return "這個體驗套餐包含的課程設定不完整（需要兩堂啟用中的主課程），請先到服務項目→體驗套餐修正，只能原價結帳，先不要收款。";
+    return "這個體驗套餐包含的課程設定不完整（需要兩堂啟用中的課程（主要或加購）），請先到服務項目→體驗套餐修正，只能原價結帳，先不要收款。";
   }
   if (raw.includes("trial_price_quota_exhausted")) {
     return "體驗次數已用完，只能原價結帳，先不要收款。";

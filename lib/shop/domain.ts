@@ -13,7 +13,15 @@ export type ShopOrderStatus =
   | "cancelled";
 export type ShopPaymentMethod = "cod" | "transfer";
 export type ShopPaymentStatus = "unpaid" | "paid" | "refunded";
-export type ShopDeliveryMethod = "convenience" | "home";
+/** none = 純虛擬訂單免配送（不填地址、運費 0）。 */
+export type ShopDeliveryMethod = "convenience" | "home" | "none";
+export type ShopFulfillmentType = "physical" | "virtual";
+export const normalizeShopFulfillmentType = (value: unknown): ShopFulfillmentType =>
+  value === "virtual" ? "virtual" : "physical";
+export const SHOP_FULFILLMENT_TYPE_LABEL: Record<ShopFulfillmentType, string> = {
+  physical: "實體商品",
+  virtual: "虛擬商品",
+};
 export type ShopOrderAction = "confirm" | "ship" | "complete" | "cancel" | "settle";
 
 export const SHOP_ORDER_STATUS_LABEL: Record<ShopOrderStatus, string> = {
@@ -32,6 +40,7 @@ export const SHOP_PAYMENT_METHOD_LABEL: Record<ShopPaymentMethod, string> = {
 export const SHOP_DELIVERY_METHOD_LABEL: Record<ShopDeliveryMethod, string> = {
   convenience: "超商取貨",
   home: "宅配到府",
+  none: "免配送（虛擬商品）",
 };
 
 /** Coupon discount mirror of shop_quote_internal (NT$ integers). */
@@ -60,6 +69,10 @@ export function shippingFeeMinor(input: {
   subtotalMinor: number;
   discountMinor: number;
 }): { feeMinor: number; amountToFreeShippingMinor: number | null } {
+  // 純虛擬免配送：運費恆 0，也不顯示免運門檻進度。
+  if (input.deliveryMethod === "none") {
+    return { feeMinor: 0, amountToFreeShippingMinor: null };
+  }
   const discounted = Math.max(0, input.subtotalMinor - input.discountMinor);
   const base =
     input.deliveryMethod === "home" ? input.homeFeeMinor : input.convenienceFeeMinor;
@@ -78,6 +91,8 @@ export interface ShopOrderGuardState {
   paymentMethod: ShopPaymentMethod;
   paymentStatus: ShopPaymentStatus;
   transactionId: string | null;
+  /** none = 純虛擬免配送：不能出貨，確認收款後可直接完成。缺省當實體。 */
+  deliveryMethod?: ShopDeliveryMethod | string | null;
 }
 
 /**
@@ -108,6 +123,7 @@ export function shopOrderActionBlockReason(
     return order.status === "pending_confirmation" ? null : "訂單已確認過了";
   }
   if (action === "ship") {
+    if (order.deliveryMethod === "none") return "虛擬商品免配送，不用出貨；確認收款後直接完成訂單";
     if (order.status === "pending_confirmation") return "請先確認訂單再出貨";
     if (order.status !== "confirmed") return "訂單目前狀態不能出貨";
     if (order.paymentMethod === "transfer" && order.paymentStatus !== "paid") {
@@ -116,6 +132,15 @@ export function shopOrderActionBlockReason(
     return null;
   }
   // complete
+  if (order.deliveryMethod === "none") {
+    // 純虛擬：確認訂單＋確認收款後直接完成，不經出貨。
+    if (order.status === "pending_confirmation") return "請先確認訂單";
+    if (order.status !== "confirmed") return "訂單目前狀態不能完成";
+    if (order.paymentStatus !== "paid" && !order.transactionId) {
+      return "虛擬商品請先確認收款，收款後就能直接完成訂單（不用出貨）";
+    }
+    return null;
+  }
   if (order.status !== "shipped") return "訂單出貨後才能完成";
   return null;
 }

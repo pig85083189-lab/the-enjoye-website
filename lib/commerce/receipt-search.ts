@@ -106,7 +106,7 @@ export async function readReceiptSearch(scope: Scope, f: Filter, options: {after
     f.method ? "tender:transaction_payments!inner()" : "",
     f.type ? "category:transaction_items!inner()" : "",
     "lines:transaction_items(type,name_snapshot,quantity,line_total_minor)",
-    "payments:transaction_payments(method,amount_minor)",
+    "payments:transaction_payments(method,amount_minor,note)",
   ].filter(Boolean).join(",");
   let query = scope.db.from("transactions").select(columns)
     .eq("organization_id", scope.organizationId).eq("member.organization_id", scope.organizationId)
@@ -141,7 +141,7 @@ type EvidenceReceipt = {
   checkout_draft_id?: string | null;
   member: { full_name: string | null; app_id?: string | null } | null;
   lines?: { type?: string | null; name_snapshot: string; quantity: number; line_total_minor: number }[];
-  payments?: { method: string; amount_minor: number }[];
+  payments?: { method: string; amount_minor: number; note?: string | null }[];
 };
 type WalletProof = { transaction_id: string; effect_key: string; amount_delta_minor: number };
 

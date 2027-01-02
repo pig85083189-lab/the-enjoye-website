@@ -6,8 +6,13 @@ import {
   READ_LINE_WEBHOOK_CHANNEL_SECRET_CIPHER_RPC,
 } from "@/lib/line/line-command";
 import {
-  createLineCustomerBindServerProof, hashLineBindCode, verifyLineWebhookSignature,
+  createLineCustomerBindServerProof, hashLineBindCode, normalizeLineBindCode,
+  verifyLineWebhookSignature,
 } from "@/lib/line/line-bind";
+import { extractLineAiWebhookEvents } from "@/lib/line/ai-customer-service/domain";
+import {
+  handleLineAiWebhookMessage, loadLineAiSettings,
+} from "@/lib/line/ai-customer-service/server";
 import { extractLinePostbackEvents } from "@/lib/booking-approval/domain";
 import { handleManagerLinePostback } from "@/lib/booking-approval/server";
 import { handleCustomerReminderPostback } from "@/lib/line/automations/appointment-reminder-confirm-server";
@@ -112,6 +117,56 @@ export async function POST(
       }
     }
     return json(200, { ok: true, bound: false });
+  }
+  // LINE AI 客服: customer messages that are not bind codes. Only runs when
+  // the backend switch is on (default off = previous behaviour untouched).
+  // Signature is verified and each event claimed once before any reply, so
+  // redelivery never double-replies. Bind-code messages keep the bind flow.
+  const aiEvents = extractLineAiWebhookEvents(payloadJson).filter(
+    (e) => e.userId && !(e.messageType === "text" && normalizeLineBindCode(e.text)),
+  );
+  const hasBindCandidate = extractLineAiWebhookEvents(payloadJson).some(
+    (e) => e.messageType === "text" && normalizeLineBindCode(e.text),
+  );
+  if (aiEvents.length) {
+    // Same signature gate the bind flow applied to text messages before:
+    // unauthenticated payloads are rejected whether AI is on or off.
+    if (!opened?.ok || !verifyLineWebhookSignature({
+      rawBody, channelSecret: opened.plaintext, signature,
+    })) {
+      return json(403, { ok: false });
+    }
+    const aiSettings = await loadLineAiSettings(organizationId);
+    if (aiSettings.ready && aiSettings.settings.enabled) {
+      for (const event of aiEvents) {
+        if (event.eventId) {
+          const claimed = await supabase.rpc(CLAIM_LINE_WEBHOOK_EVENT_RPC, {
+            p_organization_id: organizationId,
+            p_public_token: token,
+            p_event_id: event.eventId,
+          });
+          const row = claimed.data && typeof claimed.data === "object" ? claimed.data : {};
+          if ((row as { duplicate?: unknown }).duplicate === true) continue;
+        } else if (event.isRedelivery) {
+          continue;
+        }
+        const aiResult = await handleLineAiWebhookMessage({
+          organizationId,
+          lineUserId: event.userId!,
+          replyToken: event.replyToken,
+          text: event.text,
+          messageType: event.messageType,
+        });
+        // De-identified outcome only (no message text / user id) so a
+        // silent no-reply can be diagnosed from runtime logs.
+        console.info("line-ai outcome", aiResult.outcome);
+      }
+      if (!hasBindCandidate) return json(200, { ok: true, bound: false });
+    } else if (!hasBindCandidate) {
+      // AI off and nothing to bind: acknowledge without claiming the event,
+      // exactly as before this feature existed.
+      return json(200, { ok: true, bound: false });
+    }
   }
   const result = await processLineWebhookBind({
     organizationId,

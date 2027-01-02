@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { ArrowRight } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
-import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { Button } from "@/components/ui/Button";
+import { TodayPrimaryButton } from "@/components/appointments/TodayPrimaryButton";
+import { appointmentCancelUserMessage } from "@/lib/appointments/appointment-write-cancel-ui-error";
 import type { CanonicalAppointmentStatus } from "@/lib/appointments/domain";
 import {
   getCommerceRevision,
@@ -34,6 +36,10 @@ interface AppointmentCardProps {
   commerceRemoteRead?: boolean;
   allowCheckout?: boolean;
   paidAppointmentIds?: ReadonlyMap<string, string>;
+  canCancelStart?: boolean;
+  /** Same gate as calendar 標記未到 (role + cancellable status), resolved by TodayDashboard. */
+  canMarkNoShow?: boolean;
+  onMarkNoShow?: () => Promise<void>;
 }
 
 const membershipTone = {
@@ -51,7 +57,13 @@ export function AppointmentCard({
   commerceRemoteRead = false,
   allowCheckout,
   paidAppointmentIds,
+  canCancelStart = false,
+  canMarkNoShow = false,
+  onMarkNoShow,
 }: AppointmentCardProps) {
+  const [confirmingNoShow, setConfirmingNoShow] = useState(false);
+  const [markingNoShow, setMarkingNoShow] = useState(false);
+  const [noShowMessage, setNoShowMessage] = useState("");
   useSyncExternalStore(subscribeCommerce, getCommerceRevision, () => "");
   useSyncExternalStore(
     subscribeTreatmentDrafts,
@@ -73,6 +85,8 @@ export function AppointmentCard({
   });
   const hidePrimary = !shouldShowTodayPrimaryAction(primary.kind, readOnly);
   const customerHref = `/staff/customers/${appointment.customerId}`;
+  const isPaid = Boolean(paidAppointmentIds?.has(appointment.id));
+  const recordPending = isPaid && remoteTreatment?.status !== "completed";
 
   return (
     <Card
@@ -135,6 +149,15 @@ export function AppointmentCard({
 
           <div className="flex flex-wrap items-center gap-1.5">
             <StatusBadge status={appointment.status} />
+            {recordPending ? (
+              <span className="inline-flex items-center rounded-full bg-[#F6E3C8] px-2 py-0.5 text-[11px] font-medium text-[#8A5A1D]">
+                待填紀錄
+              </span>
+            ) : isPaid ? (
+              <span className="inline-flex items-center rounded-full bg-[#E8F3EC] px-2 py-0.5 text-[11px] font-medium text-[#4F7A5C]">
+                已結帳
+              </span>
+            ) : null}
             {appointment.notes.map((note) => (
               <span
                 key={note}
@@ -147,12 +170,75 @@ export function AppointmentCard({
         </div>
 
         <div className="flex flex-col gap-1.5 sm:min-w-[7.5rem] sm:items-stretch">
-          {hidePrimary ? null : primary.kind !== "none" ? (
-            <Link href={primary.href} className="block">
-              <Button fullWidth className="min-h-10 px-4 text-sm">
-                {primary.label}
+          {hidePrimary ? null : (
+            <TodayPrimaryButton
+              appointment={appointment}
+              action={primary}
+              treatmentRemoteRead={treatmentRemoteRead}
+              canCancelStart={canCancelStart}
+              isPaid={isPaid}
+            />
+          )}
+          {canMarkNoShow && onMarkNoShow && !isInProgress && !isCompleted ? (
+            confirmingNoShow ? (
+              <div className="rounded-2xl bg-[#FAF7F5] px-3 py-2.5 text-center">
+                <p className="text-xs text-secondary-text">
+                  確定標記這位客人未到？時段會釋放
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <Button
+                    variant="outline"
+                    className="min-h-9 flex-1 px-3 text-xs"
+                    disabled={markingNoShow}
+                    onClick={() => setConfirmingNoShow(false)}
+                  >
+                    先不要
+                  </Button>
+                  <Button
+                    className="min-h-9 flex-1 px-3 text-xs"
+                    disabled={markingNoShow}
+                    onClick={async () => {
+                      if (markingNoShow) return;
+                      setMarkingNoShow(true);
+                      setNoShowMessage("");
+                      try {
+                        await onMarkNoShow();
+                        setConfirmingNoShow(false);
+                        setNoShowMessage("已標記未到，時段已釋放。");
+                      } catch (err) {
+                        setNoShowMessage(
+                          appointmentCancelUserMessage(err).replaceAll(
+                            "取消",
+                            "標記未到",
+                          ),
+                        );
+                      } finally {
+                        setMarkingNoShow(false);
+                      }
+                    }}
+                  >
+                    {markingNoShow ? "標記中…" : "確認標記未到"}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button
+                variant="outline"
+                fullWidth
+                className="min-h-9 px-3 text-xs text-[#B15B5B]"
+                onClick={() => {
+                  setNoShowMessage("");
+                  setConfirmingNoShow(true);
+                }}
+              >
+                標記未到
               </Button>
-            </Link>
+            )
+          ) : null}
+          {noShowMessage ? (
+            <p className="text-xs text-red-700" role="alert">
+              {noShowMessage}
+            </p>
           ) : null}
           <Link
             href={customerHref}
