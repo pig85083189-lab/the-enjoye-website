@@ -245,6 +245,7 @@ export function CalendarPage({
   const [cancelTarget, setCancelTarget] = useState<ScheduleAppointment | null>(
     null,
   );
+  const [cancelMode, setCancelMode] = useState<"cancel" | "no-show">("cancel");
   const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
   const remoteWrite = useCalendarRemoteWrite(appointmentRemoteWritePilot);
   const createSurface = resolveCalendarCreateSurface({
@@ -1171,6 +1172,13 @@ export function CalendarPage({
             }}
             onRequestCancel={() => {
               if (allowRemoteCancel || !calendarRemoteReadPilot) {
+                setCancelMode("cancel");
+                setCancelTarget(selected);
+              }
+            }}
+            onRequestNoShow={() => {
+              if (allowRemoteCancel || !calendarRemoteReadPilot) {
+                setCancelMode("no-show");
                 setCancelTarget(selected);
               }
             }}
@@ -1256,6 +1264,13 @@ export function CalendarPage({
             }}
             onRequestCancel={() => {
               if (allowRemoteCancel || !calendarRemoteReadPilot) {
+                setCancelMode("cancel");
+                setCancelTarget(selected);
+              }
+            }}
+            onRequestNoShow={() => {
+              if (allowRemoteCancel || !calendarRemoteReadPilot) {
+                setCancelMode("no-show");
                 setCancelTarget(selected);
               }
             }}
@@ -1276,6 +1291,7 @@ export function CalendarPage({
       {cancelItem && (allowRemoteCancel || cancelSurface.localCancel) ? (
         <CancelAppointmentDialog
           item={cancelItem}
+          mode={cancelMode}
           onClose={() => setCancelTarget(null)}
           onConfirm={async () => {
             if (allowRemoteCancel) {
@@ -1286,6 +1302,9 @@ export function CalendarPage({
                 customerId: cancelItem.customerId ?? undefined,
                 locationId: cancelItem.locationId,
                 startAt: cancelItem.startAt,
+                status: cancelMode === "no-show" ? "NO_SHOW" : "CANCELLED",
+                statusReason:
+                  cancelMode === "no-show" ? "客人未到" : undefined,
               });
               setCancelTarget(null);
               setSelectedId(null);
@@ -1297,7 +1316,7 @@ export function CalendarPage({
             transitionAppointmentStatus(
               organization.id,
               cancelItem.id,
-              "CANCELLED",
+              cancelMode === "no-show" ? "NO_SHOW" : "CANCELLED",
               membership?.userId,
             );
             setCancelTarget(null);

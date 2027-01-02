@@ -71,6 +71,7 @@ interface AppointmentQuickViewProps {
   onClose: () => void;
   onEdit: () => void;
   onRequestCancel: () => void;
+  onRequestNoShow?: () => void;
   onTransition: (status: CanonicalAppointmentStatus) => void;
 }
 
@@ -88,6 +89,7 @@ export function AppointmentQuickView({
   onClose,
   onEdit,
   onRequestCancel,
+  onRequestNoShow,
   onTransition,
 }: AppointmentQuickViewProps) {
   useSyncExternalStore(subscribeCommerce, getCommerceRevision, () => "");
@@ -368,7 +370,7 @@ export function AppointmentQuickView({
         <div className="shrink-0 space-y-1.5 px-5 pt-1.5 pb-5">
           {readOnly && allowRemoteCancel && !canRemoteEdit ? (
             <p className="rounded-2xl bg-[#FAF7F5] px-3.5 py-2.5 text-center text-[12px] text-secondary-text">
-              遠端預約目前僅能取消
+              遠端預約目前僅能取消或標記未到
             </p>
           ) : null}
           {readOnly && !allowRemoteCancel && !canRemoteEdit ? (
@@ -405,6 +407,16 @@ export function AppointmentQuickView({
                 取消預約
               </Button>
             ) : null}
+            {canCancel && onRequestNoShow ? (
+              <Button
+                variant="outline"
+                className="h-10 min-h-10 flex-1 rounded-full text-[13px] text-[#B15B5B]"
+                onClick={onRequestNoShow}
+              >
+                <CalendarX className="h-3.5 w-3.5" aria-hidden />
+                標記未到
+              </Button>
+            ) : null}
           </div>
           {item.customerId ? (
             <Link
@@ -429,12 +441,14 @@ export function AppointmentQuickView({
 
 interface CancelConfirmProps {
   item: ScheduleAppointment;
+  mode?: "cancel" | "no-show";
   onClose: () => void;
   onConfirm: () => void | Promise<void>;
 }
 
 export function CancelAppointmentDialog({
   item,
+  mode = "cancel",
   onClose,
   onConfirm,
 }: CancelConfirmProps) {
@@ -456,7 +470,7 @@ export function CancelAppointmentDialog({
       />
       <div className="relative z-10 w-full max-w-md rounded-t-3xl border border-border bg-surface p-6 sm:rounded-3xl">
         <h2 id="cancel-apt-title" className="text-lg font-semibold text-text">
-          確定取消這筆預約？
+          {mode === "no-show" ? "確定標記這位客人未到？時段會釋放" : "確定取消這筆預約？"}
         </h2>
         <p className="mt-3 text-[15px] font-medium text-text">{item.customerName}</p>
         <p className="mt-1 text-sm text-secondary-text">
@@ -499,7 +513,7 @@ export function CancelAppointmentDialog({
               })();
             }}
           >
-            確認取消
+            {mode === "no-show" ? "確認標記未到" : "確認取消"}
           </Button>
         </div>
       </div>
