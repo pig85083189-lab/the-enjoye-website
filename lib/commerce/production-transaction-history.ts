@@ -16,7 +16,7 @@ type Receipt = {
   items: { id: string; type: TransactionItemSnapshot["type"]; reference_id: string | null;
     name_snapshot: string; quantity: number; unit_price_minor: number; line_subtotal_minor: number;
     discount_amount_minor: number; line_total_minor: number; sort_order: number }[];
-  payments: { id: string; method: PaymentMethod; amount_minor: number; paid_at: string }[];
+  payments: { id: string; method: PaymentMethod; amount_minor: number; paid_at: string; note?: string | null }[];
 };
 type WalletEntry = {
   id: string; transaction_id: string | null; reverses_entry_id: string | null;
@@ -58,7 +58,7 @@ async function receipts(scope: Scope, finance=false) {
     "id,app_id,location_id,customer_id,checkout_draft_id,appointment_id,transaction_number,status,currency,subtotal_minor,discount_total_minor,total_minor,created_by_staff_id,completed_at,voided_at,void_reason,voided_by,package_redemption," +
     "customer:customers!transactions_customer_id_fkey(id,app_id,full_name,phone),draft:checkout_drafts!transactions_checkout_draft_id_fkey(app_id,appointment_id)," +
     "items:transaction_items(id,type,reference_id,name_snapshot,quantity,unit_price_minor,line_subtotal_minor,discount_amount_minor,line_total_minor,sort_order)," +
-    "payments:transaction_payments(id,method,amount_minor,paid_at)" +
+    "payments:transaction_payments(id,method,amount_minor,paid_at,note)" +
     (finance ? ",refund:package_purchase_refunds(stage)" : "")
   ).eq("organization_id",scope.organizationId).eq("customer.organization_id",scope.organizationId).in("location_id",scope.locations.map(location => location.id))
     .order("completed_at",{ascending:false}).order("id").range(from,to));
@@ -175,7 +175,7 @@ export async function getProductionTransactionHistory(organizationId: string, bo
         discountAmount:i.discount_amount_minor,lineTotal:i.line_total_minor,
       })),
       discounts:[],
-      payments:row.payments.map(p=>({id:p.id,method:p.method,amount:p.amount_minor,paidAt:p.paid_at})),
+      payments:row.payments.map(p=>({id:p.id,method:p.method,amount:p.amount_minor,paidAt:p.paid_at,note:p.note?.trim()?p.note.trim():undefined})),
     };
   }
   const transactions = [
