@@ -267,6 +267,39 @@ async function memberKeysForCustomer(
     }
   }
 
+  if (!customer) {
+    // 身分對不到 Finance 會員時，用結帳帶入的電話反查（同組織範圍）。
+    // 只接受電話正規化後完全相同、且唯一一筆；多筆或查不到維持未解析，
+    // 不亂配別人的票。結帳有帶姓名且與查到姓名不同時視為不同人，也不配。
+    const hintPhone = canonicalPhone(hints.phone);
+    if (hintPhone.length >= 8) {
+      const byPhone = await db
+        .from("customers").select(select)
+        .eq("organization_id", orgId)
+        .in("phone", phoneVariants(hints.phone)).limit(5);
+      let rows = (!byPhone.error && byPhone.data ? byPhone.data : []) as CustomerRow[];
+      rows = rows.filter((row) => canonicalPhone(row.phone) === hintPhone);
+      if (!rows.length) {
+        // 會員資料電話可能存了分隔符號格式，用末 8 碼粗查後再正規化精確比對。
+        const rough = await db
+          .from("customers").select(select)
+          .eq("organization_id", orgId)
+          .ilike("phone", `%${hintPhone.slice(-8)}%`).limit(20);
+        if (!rough.error && rough.data) {
+          rows = (rough.data as CustomerRow[]).filter(
+            (row) => canonicalPhone(row.phone) === hintPhone,
+          );
+        }
+      }
+      const unique = [...new Map(rows.map((row) => [row.id, row])).values()];
+      if (unique.length === 1) {
+        const hintName = hints.name?.trim() ?? "";
+        const foundName = String(unique[0]!.full_name ?? "").trim();
+        if (!hintName || !foundName || hintName === foundName) customer = unique[0]!;
+      }
+    }
+  }
+
   if (customer) {
     keys.add(customer.id);
     if (customer.app_id) keys.add(customer.app_id);
@@ -558,7 +591,7 @@ export async function GET(req: Request) {
         setupRequired: false,
         wallet: [],
         message:
-          "這位會員的資料和發券時填的姓名／電話對不起來，所以找不到票。請確認結帳選的會員電話，和活動抽獎／發送時填的電話是同一個號碼；如果會員資料還沒留電話，先到會員資料補上電話，再回來結帳選票。",
+          "系統在會員資料裡查不到這位客人，所以找不到他的票。請先跟客人確認當初抽獎／領票時填的電話，再確認結帳選的是電話正確的那筆會員紀錄；如果店裡有另一筆同一個人、電話正確的紀錄，改選那筆再回來選票。",
       });
     }
     const ticketIds = [...new Set((wallet.data ?? []).map((row) => row.ticket_definition_id))];
