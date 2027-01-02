@@ -141,6 +141,46 @@ export async function POST(request: Request) {
   return NextResponse.json({ id: data.id }, { status: 201, headers: { "Cache-Control": "no-store" } });
 }
 
+/** Toggle whether a package plan is on sale. Does not touch price, sessions or checkout. */
+export async function PATCH(request: Request) {
+  const origin = request.headers.get("origin");
+  const requestUrl = new URL(request.url);
+  const forwardedHost = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const expectedOrigin = forwardedHost ? `${requestUrl.protocol}//${forwardedHost}` : requestUrl.origin;
+  if (!origin || origin !== expectedOrigin) return fail(403, "無效請求來源");
+  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return fail(415, "請使用 JSON");
+  let body: Record<string, unknown>;
+  try {
+    const raw: unknown = await request.json();
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return fail(400, "資料格式錯誤");
+    body = raw as Record<string, unknown>;
+  } catch { return fail(400, "資料格式錯誤"); }
+  const { organizationId, definitionId, isActive, revision } = body;
+  if (typeof organizationId !== "string" || !organizationId || organizationId.length > 120 ||
+      typeof definitionId !== "string" || !UUID.test(definitionId) ||
+      typeof isActive !== "boolean" ||
+      typeof revision !== "string" || !Number.isFinite(Date.parse(revision))) {
+    return fail(400, "套票版本無效，請重新讀取後再試");
+  }
+  const identity = await getAuthenticatedStaffMembership({ organizationId });
+  if (identity.status === "unauthenticated") return fail(401, "請先登入");
+  if (identity.status !== "ok" || !identity.membership.isActive ||
+      !["OWNER", "MANAGER"].includes(identity.membership.role)) return fail(403, "只有主管或店長可管理套票方案");
+  const db = createBeautyOsFinanceClient();
+  if (!db) return fail(503, "正式資料庫未設定");
+  const { data: org, error: orgError } = await db.from("organizations").select("id")
+    .eq("app_id", organizationId).limit(2);
+  if (orgError || org?.length !== 1) return fail(409, "無法確認店家");
+  const { data, error } = await db.from("package_definitions")
+    .update({ is_active: isActive, updated_at: new Date().toISOString() })
+    .eq("organization_id", org[0]!.id).eq("id", definitionId)
+    .eq("is_active", !isActive).eq("updated_at", revision)
+    .select("id,is_active,updated_at").single();
+  if (error || !data?.id) return fail(409, "狀態未變更，方案可能已被修改，請重新讀取後再試");
+  return NextResponse.json({ id: data.id, isActive: data.is_active, updatedAt: data.updated_at },
+    { headers: { "Cache-Control": "no-store" } });
+}
+
 /** Administrative catalogue only; independent of customer purchase and ledger reads. */
 export async function GET(request: Request) {
   const organizationId = new URL(request.url).searchParams.get("organizationId")?.trim() ?? "";
