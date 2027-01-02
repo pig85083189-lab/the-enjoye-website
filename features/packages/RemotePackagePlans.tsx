@@ -26,6 +26,8 @@ export function RemotePackagePlans({ organizationId }: { organizationId: string 
   const [addonUnits,setAddonUnits]=useState<Record<string,string>>({});
   const [mainUnits,setMainUnits]=useState<Record<string,string>>({});
   const [editing,setEditing]=useState<Definition|null>(null);
+  const [togglingId,setTogglingId]=useState("");
+  const [toggleError,setToggleError]=useState<Record<string,string>>({});
   const eligible=addons.filter(a=>a.all_services||a.serviceIds.some(id=>selected.includes(id)));
   function reset(){setName("");setSelected([]);setPrice("");setDays("");setSeparate(false);setMainUnits({});setAddonUnits({});setEditing(null);}
   function edit(plan:Definition){
@@ -50,6 +52,22 @@ export function RemotePackagePlans({ organizationId }: { organizationId: string 
     finally { setLoading(false); }
   }
   useEffect(() => { void load(); }, [organizationId]);
+  async function toggleActive(plan:Definition) {
+    setTogglingId(plan.id);
+    setToggleError(prev=>({...prev,[plan.id]:""}));
+    try {
+      const response = await fetch("/api/staff/packages/definitions", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ organizationId, definitionId: plan.id, isActive: !plan.is_active, revision: plan.updated_at }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "狀態變更失敗");
+      setDefinitions(prev=>prev.map(d=>d.id===plan.id?{...d,is_active:data.isActive,updated_at:data.updatedAt}:d));
+      if (editing?.id===plan.id && !data.isActive) reset();
+    } catch (err) {
+      setToggleError(prev=>({...prev,[plan.id]:err instanceof Error ? err.message : "狀態變更失敗"}));
+    } finally { setTogglingId(""); }
+  }
   async function save() {
     if (!catalogReady) return;
     if (!name.trim() || !selected.length || !Number.isSafeInteger(Number(sessions)) || Number(sessions) < 1 ||
@@ -124,6 +142,8 @@ export function RemotePackagePlans({ organizationId }: { organizationId: string 
           <p className="text-sm text-secondary-text">{d.session_count} 堂 · {formatTwd(d.price_minor)} · {d.is_active ? "販售中" : "停售"}</p>
           {d.component_plan?.map(item=><p className="text-xs text-secondary-text" key={item.kind+item.id}>{item.name} · {item.units} {item.kind==="SERVICE"?"堂":"次"}</p>)}
           {advanced&&d.is_active&&d.component_plan?.length&&<Button onClick={()=>edit(d)}>編輯套票方案</Button>}
+          <Button onClick={()=>void toggleActive(d)} disabled={togglingId===d.id}>{togglingId===d.id?"處理中…":d.is_active?"停售":"恢復販售"}</Button>
+          {toggleError[d.id]?<p role="alert" className="text-sm text-[#B07A4A]">{toggleError[d.id]}</p>:null}
           <p className="text-xs text-secondary-text">{(d.included_services ?? []).map(item => services.find(s => s.id === item.serviceId)?.name ?? "未知療程").join("、")}</p>
         </div>)}
     </Card>
