@@ -20,6 +20,10 @@ export type CheckoutTicketChoice = {
   memberKey: string;
   ticket: TicketDefinition;
   quote: RedemptionQuote;
+  /** 員工在票券框輸入的領票電話（結帳紀錄沒電話時的備援找票）；
+   * 核銷時要一起送，伺服器才驗得到這張票屬於這位客人。只用於找票
+   * 核銷，不寫回客人資料。 */
+  lookupPhone?: string;
 };
 
 /**
@@ -104,11 +108,20 @@ export function CheckoutTicketPicker({
   const [paymentReference, setPaymentReference] = useState("");
   const [purchasing, setPurchasing] = useState(false);
   const [purchaseMessage, setPurchaseMessage] = useState("");
+  // 備援找票：結帳紀錄沒帶電話、客人又不在預約客人資料裡時（診斷碼
+  // phone=0 booking=not_found），員工輸入客人領票電話重新查票。
+  const [lookupPhoneInput, setLookupPhoneInput] = useState(memberPhone);
+  const [appliedLookupPhone, setAppliedLookupPhone] = useState("");
+  const effectivePhone = appliedLookupPhone || memberPhone;
   const kindsKey = kinds.join(",");
   const linesKey = JSON.stringify(lines);
 
   useEffect(() => {
     setPurchaseMessage("");
+    setLookupPhoneInput(memberPhone);
+    setAppliedLookupPhone("");
+    // memberPhone 隨結帳客人切換，輸入框預填已知電話
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerId]);
 
   useEffect(() => {
@@ -122,7 +135,7 @@ export function CheckoutTicketPicker({
     setWallet(null);
     setMessage("讀取票券…");
     const params = new URLSearchParams({ customerId });
-    if (memberPhone) params.set("memberPhone", memberPhone);
+    if (effectivePhone) params.set("memberPhone", effectivePhone);
     if (memberName) params.set("memberName", memberName);
     fetch("/api/staff/tickets?" + params.toString(), {
       cache: "no-store",
@@ -160,7 +173,7 @@ export function CheckoutTicketPicker({
     return () => controller.abort();
     // onChange 由父層傳入，不列入相依避免重複讀取
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customerId, memberPhone, memberName, kindsKey, reloadNonce]);
+  }, [customerId, effectivePhone, memberName, kindsKey, reloadNonce]);
 
   const parsedLines = useMemo<RedemptionLine[]>(
     () => JSON.parse(linesKey) as RedemptionLine[],
@@ -247,7 +260,7 @@ export function CheckoutTicketPicker({
           action: "purchaseCourseSessions",
           walletEntryId: selected.entry.id,
           customerId,
-          memberPhone,
+          memberPhone: effectivePhone,
           memberName,
           quantity: purchaseQuote.quantity,
           paymentMethod: options?.paymentMethod || paymentMethod,
@@ -356,6 +369,7 @@ export function CheckoutTicketPicker({
       memberKey: selected.entry.memberKey,
       ticket: selected.entry.ticket,
       quote: selected.quote,
+      lookupPhone: appliedLookupPhone || undefined,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, linesKey, wallet, courseMode, isCoursePriceTicket, todayTicketBlockedReason]);
@@ -377,9 +391,43 @@ export function CheckoutTicketPicker({
           {message || "讀取票券…"}
         </p>
       ) : options.length === 0 ? (
-        <p role="status" className="text-sm">
-          {message || "無可用票券。"}
-        </p>
+        <>
+          <p role="status" className="text-sm">
+            {message || "無可用票券。"}
+          </p>
+          <div className="flex items-end gap-2">
+            <label className="block flex-1 text-sm">
+              輸入領票電話找票
+              <input
+                type="tel"
+                inputMode="tel"
+                autoComplete="off"
+                placeholder="客人領票時填的電話"
+                className="mt-1 min-h-10 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
+                value={lookupPhoneInput}
+                disabled={disabled}
+                onChange={(event) => setLookupPhoneInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    setAppliedLookupPhone(lookupPhoneInput.trim());
+                  }
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              disabled={disabled || lookupPhoneInput.trim().length < 8}
+              className="min-h-10 shrink-0 rounded-lg bg-[#a35d6a] px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
+              onClick={() => setAppliedLookupPhone(lookupPhoneInput.trim())}
+            >
+              找票
+            </button>
+          </div>
+          <p className="text-xs text-[#6E6666]">
+            電話只用來找這位客人的票，不會寫回客人資料。
+          </p>
+        </>
       ) : (
         <>
           <label className="block text-sm">
