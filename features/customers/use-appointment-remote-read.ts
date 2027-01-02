@@ -6,6 +6,7 @@ import { useAppointmentRemoteWriteRevision } from "@/lib/appointments/use-appoin
 import type { ScheduleAppointment } from "@/lib/appointments/domain";
 import type { IdentitySupabaseClient } from "@/lib/persistence/authenticated-identity-catalog";
 import { createBrowserClientOrNull } from "@/lib/supabase/client";
+import { readWithLinkedCustomerKey } from "@/lib/customers/resolve-booking-customer-client";
 
 export type AppointmentRemoteReadState =
   | { status: "off" }
@@ -42,10 +43,8 @@ export function useCustomerRemoteAppointments(
         if (!client) {
           throw new Error("Authenticated Supabase client is unavailable");
         }
-        const rows = await listRemotePilotAppointmentsByCustomer(
-          organizationId,
-          customerId,
-          client,
+        const rows = await readWithLinkedCustomerKey(customerId, (key) =>
+          listRemotePilotAppointmentsByCustomer(organizationId, key, client),
         );
         if (cancelled) return;
         setResult({
