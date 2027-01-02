@@ -78,8 +78,10 @@ export function useCustomerRemoteDetail(
   customerId: string,
   enabled: boolean,
   source: "authenticated" | "stored-value" = "authenticated",
+  altCustomerIds?: string[],
 ): CustomerRemoteReadState<Customer> {
-  const requestKey = `detail:${source}:${organizationId}:${customerId}`;
+  const altKey = (altCustomerIds ?? []).join(",");
+  const requestKey = `detail:${source}:${organizationId}:${customerId}:${altKey}`;
   const [result, setResult] = useState<{
     key: string;
     state: Settled<Customer>;
@@ -97,6 +99,7 @@ export function useCustomerRemoteDetail(
         let financeActivity: FinanceActivityRow[] | undefined;
         if (source === "stored-value") {
           const params = new URLSearchParams({ organizationId, customerId });
+          if (altKey) params.set("altCustomerId", altKey);
           const response = await fetch(`/api/staff/stored-value/customer-detail?${params}`, {
             credentials: "same-origin",
             cache: "no-store",
@@ -147,7 +150,7 @@ export function useCustomerRemoteDetail(
     return () => {
       cancelled = true;
     };
-  }, [enabled, organizationId, customerId, requestKey, source]);
+  }, [enabled, organizationId, customerId, requestKey, source, altKey]);
 
   if (!enabled) return { status: "off" };
   if (!result || result.key !== requestKey) return { status: "loading" };

@@ -90,6 +90,7 @@ export async function resolveFinanceCustomer(
   db: FinanceDb,
   organizationId: string,
   customerId: string,
+  extraKeys: string[] = [],
 ): Promise<FinanceCustomerResolution> {
   const org = await resolveFinanceOrganization(db, organizationId);
   if (!org) {
@@ -101,12 +102,15 @@ export async function resolveFinanceCustomer(
     };
   }
   const { orgId, orgAppId } = org;
-  const keys = new Set<string>([customerId]);
+  const keys = new Set<string>([customerId, ...extraKeys.filter((k) => k && k !== customerId)]);
   const financeIds = new Set<string>();
   let primaryFinanceId: string | null = null;
   let directRows = 0;
   let linkRows = 0;
   let pairRows = 0;
+  let lineRows = 0;
+  let walletRows = 0;
+  let variantRows = 0;
 
   // Expand keys until stable (bounded): direct finance record, source link
   // both directions, LINE identity both directions, booking key variants.
@@ -214,10 +218,49 @@ export async function resolveFinanceCustomer(
       if (!primaryFinanceId) primaryFinanceId = pair.finance_customer_id;
     }
 
+
+    // LINE identity bridge, mirroring the stored-value balance read: a
+    // first-time LINE member may have no source link or identity pair yet,
+    // but the same verified LINE subject owns exactly one booking customer
+    // and exactly one finance customer. Same guards as balance: unique
+    // owners both sides, no legacy binding / pair / source link / challenge
+    // competing, finance customer ACTIVE, no wallet identity row.
+    if (financeIds.size === 0) {
+      const bridged = await lineHashBridge(db, orgId, orgAppId, keyList);
+      lineRows += bridged.rows;
+      if (bridged.financeId) {
+        financeIds.add(bridged.financeId);
+        keys.add(bridged.financeId);
+        if (!primaryFinanceId) primaryFinanceId = bridged.financeId;
+      }
+    }
+
+    // Wallet identity bridge: an ACTIVE wallet identity may point a booking
+    // customer id straight at the wallet finance customer.
+    if (uuidKeys.length) {
+      const { data: walletLinks, error: walletError } = await db
+        .from("customer_wallet_identities")
+        .select("booking_customer_id,wallet_customer_id")
+        .eq("organization_id", orgId)
+        .eq("status", "ACTIVE")
+        .in("booking_customer_id", uuidKeys)
+        .limit(5);
+      if (walletError) {
+        return { ok: false, status: 503, code: "CUSTOMER_WALLET_FAILED", message: "無法確認儲值錢包對應" };
+      }
+      walletRows += walletLinks?.length ?? 0;
+      for (const row of walletLinks ?? []) {
+        financeIds.add(row.wallet_customer_id);
+        keys.add(row.wallet_customer_id);
+        if (!primaryFinanceId) primaryFinanceId = row.wallet_customer_id;
+      }
+    }
+
     // Booking key variants: the link may store the app_id variant while an
     // entry point carries the uuid variant (or the reverse).
     for (const key of keyList) {
       for (const variant of await bookingKeyVariants(orgAppId, key)) {
+        if (!keys.has(variant)) variantRows += 1;
         keys.add(variant);
       }
     }
@@ -230,7 +273,7 @@ export async function resolveFinanceCustomer(
       ok: false,
       status: 404,
       code: "CUSTOMER_DETAIL_NOT_LINKED",
-      message: `這位客人尚未與會員紀錄連結，請主管在結帳票券區輸入領票電話完成連結後再試（診斷碼 key=${financeUuidPattern.test(customerId) ? "uuid" : customerId.startsWith("cust-") ? "cust" : "other"} org=${financeUuidPattern.test(organizationId) ? "uuid" : "app"} direct=${directRows} links=${linkRows} pairs=${pairRows}）`,
+      message: `這位客人尚未與會員紀錄連結，請主管在結帳票券區輸入領票電話完成連結後再試（診斷碼 key=${financeUuidPattern.test(customerId) ? "uuid" : customerId.startsWith("cust-") ? "cust" : "other"} org=${financeUuidPattern.test(organizationId) ? "uuid" : "app"} direct=${directRows} links=${linkRows} pairs=${pairRows} line=${lineRows} wallet=${walletRows} variants=${variantRows} alt=${extraKeys.length}）`,
     };
   }
   // Prefer a wallet identity as primary when one exists among linked ids.
@@ -251,4 +294,100 @@ export async function resolveFinanceCustomer(
     primaryFinanceId: primaryFinanceId ?? [...financeIds][0]!,
     keys: [...keys],
   };
+}
+
+/**
+ * Balance-read LINE bridge: booking customer (by app_id or uuid key) with a
+ * verified member_line_customer_links row whose subject hash owns exactly
+ * one verified finance customer, with no competing legacy binding, identity
+ * pair, source link, challenge, or wallet identity. Read-only; never links.
+ */
+async function lineHashBridge(
+  db: FinanceDb,
+  orgId: string,
+  orgAppId: string,
+  keyList: string[],
+): Promise<{ financeId: string | null; rows: number }> {
+  try {
+    const booking = createServiceRoleClient();
+    if (!booking) return { financeId: null, rows: 0 };
+    const { data: bookingOrg } = await booking
+      .from("organizations").select("id").eq("app_id", orgAppId).limit(2);
+    if (bookingOrg?.length !== 1) return { financeId: null, rows: 0 };
+    const bookingOrgId = bookingOrg[0]!.id;
+    const uuidKeys = keyList.filter((k) => financeUuidPattern.test(k));
+    const candidates = new Map<string, { id: string; status: string }>();
+    const queries = [
+      booking.from("customers").select("id,status")
+        .eq("organization_id", bookingOrgId).in("app_id", keyList).limit(5),
+      ...(uuidKeys.length
+        ? [booking.from("customers").select("id,status")
+            .eq("organization_id", bookingOrgId).in("id", uuidKeys).limit(5)]
+        : []),
+    ];
+    for (const query of queries) {
+      const { data, error } = await query;
+      if (error) return { financeId: null, rows: 0 };
+      for (const row of data ?? []) candidates.set(row.id, row);
+    }
+    const active = [...candidates.values()].filter((r) => r.status === "ACTIVE");
+    if (active.length !== 1) return { financeId: null, rows: 0 };
+    const bookingCustomerId = active[0]!.id;
+    const { data: line, error: lineError } = await booking
+      .from("member_line_customer_links")
+      .select("line_subject_hash,verified_at")
+      .eq("organization_id", bookingOrgId)
+      .eq("customer_id", bookingCustomerId).limit(2);
+    if (lineError || line?.length !== 1 || !line[0]!.verified_at) {
+      return { financeId: null, rows: line?.length ?? 0 };
+    }
+    const hash = line[0]!.line_subject_hash;
+    const [bookingOwners, financeOwners, legacy, bookingPairs, sourceLinks, challenges] =
+      await Promise.all([
+        booking.from("member_line_customer_links").select("customer_id")
+          .eq("organization_id", bookingOrgId).eq("line_subject_hash", hash).limit(2),
+        db.from("member_line_customer_links").select("customer_id,verified_at")
+          .eq("organization_id", orgId).eq("line_subject_hash", hash).limit(2),
+        db.from("line_customer_bindings").select("id")
+          .eq("organization_id", orgAppId).eq("line_user_id_hash", hash).limit(2),
+        db.from("member_booking_finance_identity_links").select("id")
+          .eq("organization_id", orgId).eq("booking_customer_id", bookingCustomerId).limit(2),
+        db.from("booking_source_customer_links").select("id")
+          .eq("organization_id", orgId).in("source_customer_key", keyList).limit(2),
+        db.from("member_finance_binding_challenges").select("id")
+          .eq("organization_id", orgId).eq("line_subject_hash", hash).limit(2),
+      ]);
+    if (bookingOwners.error || financeOwners.error || legacy.error ||
+        bookingPairs.error || sourceLinks.error || challenges.error) {
+      return { financeId: null, rows: 1 };
+    }
+    if (bookingOwners.data?.length !== 1 ||
+        bookingOwners.data[0]!.customer_id !== bookingCustomerId ||
+        financeOwners.data?.length !== 1 || !financeOwners.data[0]!.verified_at ||
+        (legacy.data?.length ?? 0) !== 0 || (bookingPairs.data?.length ?? 0) !== 0 ||
+        (sourceLinks.data?.length ?? 0) !== 0 || (challenges.data?.length ?? 0) !== 0) {
+      return { financeId: null, rows: 1 };
+    }
+    const financeId = financeOwners.data[0]!.customer_id;
+    const [financeCustomer, otherPairs, walletIdentity] = await Promise.all([
+      db.from("customers").select("id,status")
+        .eq("organization_id", orgId).eq("id", financeId).maybeSingle(),
+      db.from("member_booking_finance_identity_links").select("id")
+        .eq("organization_id", orgId).eq("finance_customer_id", financeId).limit(2),
+      db.from("customer_wallet_identities").select("id")
+        .eq("organization_id", orgId)
+        .or(`booking_customer_id.eq.${financeId},wallet_customer_id.eq.${financeId}`).limit(2),
+    ]);
+    if (financeCustomer.error || otherPairs.error || walletIdentity.error) {
+      return { financeId: null, rows: 1 };
+    }
+    if (financeCustomer.data?.status !== "ACTIVE" ||
+        (otherPairs.data?.length ?? 0) !== 0 ||
+        (walletIdentity.data?.length ?? 0) !== 0) {
+      return { financeId: null, rows: 1 };
+    }
+    return { financeId, rows: 1 };
+  } catch {
+    return { financeId: null, rows: 0 };
+  }
 }

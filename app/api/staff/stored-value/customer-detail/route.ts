@@ -18,6 +18,10 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const organizationId = params.get("organizationId")?.trim() ?? "";
   const customerId = params.get("customerId")?.trim() ?? "";
+  const altCustomerIds = (params.get("altCustomerId") ?? "")
+    .split(",").map((v) => v.trim())
+    .filter((v) => v && v.length <= 120 && /^[A-Za-z0-9._-]+$/.test(v))
+    .slice(0, 4);
   if (!organizationId || organizationId.length > 120 || !customerId || customerId.length > 120 || !/^[A-Za-z0-9._-]+$/.test(customerId) || !/^[A-Za-z0-9._-]+$/.test(organizationId)) {
     return fail(400, "無效的顧客查詢");
   }
@@ -32,7 +36,7 @@ export async function GET(request: Request) {
   if (!db) return fail(503, "儲值資料來源無法使用");
 
   const CUSTOMER_COLUMNS = "id,organization_id,app_id,full_name,phone,email,birthday,gender,line_user_id,source,membership_tier,is_vip,primary_staff_id,status,notes,created_at,updated_at";
-  const resolved = await resolveFinanceCustomer(db, organizationId, customerId);
+  const resolved = await resolveFinanceCustomer(db, organizationId, customerId, altCustomerIds);
   if (!resolved.ok) {
     return fail(resolved.status, resolved.message,
       resolved.code === "CUSTOMER_ORG_NOT_FOUND" ? "CUSTOMER_DETAIL_ORG_NOT_FOUND" : resolved.code);

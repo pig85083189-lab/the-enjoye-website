@@ -11,6 +11,10 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const organizationId = params.get("organizationId")?.trim() ?? "";
   const customerId = params.get("customerId")?.trim() ?? "";
+  const altCustomerIds = (params.get("altCustomerId") ?? "")
+    .split(",").map((v) => v.trim())
+    .filter((v) => v && v.length <= 120 && /^[A-Za-z0-9._-]+$/.test(v))
+    .slice(0, 4);
   if (customerId.length > 120) return fail(400, "無效的顧客");
   if (!organizationId || organizationId.length > 120) return fail(400, "無效的店家");
   const identity = await getAuthenticatedStaffMembership({ organizationId });
@@ -21,7 +25,7 @@ export async function GET(request: Request) {
   let orgId: string;
   const financeCustomerIds = new Set<string>();
   if (customerId) {
-    const resolved = await resolveFinanceCustomer(db, organizationId, customerId);
+    const resolved = await resolveFinanceCustomer(db, organizationId, customerId, altCustomerIds);
     if (!resolved.ok) return NextResponse.json({ error: `套票明細讀取失敗：${resolved.message}`, code: resolved.code }, { status: resolved.status, headers });
     orgId = resolved.orgId;
     for (const id of resolved.financeIds) financeCustomerIds.add(id);

@@ -103,6 +103,10 @@ export function CustomerProfilePage({
     useRemoteCustomer,
     fromStoredValue ? "stored-value" : "authenticated",
   );
+  const altCustomerIds = [
+    remote.status === "data" ? remote.value.remoteDbId : undefined,
+    remote.status === "data" ? remote.value.remoteAppId : undefined,
+  ].filter((v): v is string => Boolean(v) && v !== customerId);
   // Finance history must also load when entering from the normal customer list.
   // This read-only endpoint checks the staff membership and exact finance customer identity.
   const financeHistory = useCustomerRemoteDetail(
@@ -110,6 +114,7 @@ export function CustomerProfilePage({
     customerId,
     isClient && !fromStoredValue,
     "stored-value",
+    altCustomerIds,
   );
   const customer = useRemoteCustomer
     ? remote.status === "data"
@@ -586,6 +591,9 @@ function Customer360Workspace({
             {tab === "wallet" && walletSection !== "vouchers" ? (
               <WalletTab
                 customerId={customer.id}
+                altCustomerIds={[customer.remoteDbId, customer.remoteAppId].filter(
+                  (v): v is string => Boolean(v) && v !== customer.id,
+                )}
                 section={walletSection}
                 onOpenTransactions={() => onSelectTab("transactions")}
                 commerceRemoteRead

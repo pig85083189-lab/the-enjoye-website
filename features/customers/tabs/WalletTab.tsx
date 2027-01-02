@@ -51,6 +51,7 @@ interface WalletTabProps {
   remoteTransactions?: Transaction[] | null;
   financeActivity?: FinanceActivityRow[];
   balanceMinorOverride?: number;
+  altCustomerIds?: string[];
 }
 
 export function WalletTab({
@@ -61,6 +62,7 @@ export function WalletTab({
   remoteTransactions = null,
   financeActivity,
   balanceMinorOverride,
+  altCustomerIds,
 }: WalletTabProps) {
   const router = useRouter();
   const { organization, currentLocation, locations, membership } = useOrganization();
@@ -84,6 +86,7 @@ export function WalletTab({
     if (balanceMinorOverride !== undefined) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ organizationId: organization.id, customerId });
+    if (altCustomerIds?.length) params.set("altCustomerId", altCustomerIds.join(","));
     void (async () => {
       try {
         const response = await fetch(`/api/staff/stored-value/balance?${params}`, {
@@ -149,6 +152,7 @@ export function WalletTab({
     setRemotePackages(null);
     setRemotePackagesError(null);
     const params = new URLSearchParams({ organizationId: organization.id, customerId });
+    if (altCustomerIds?.length) params.set("altCustomerId", altCustomerIds.join(","));
     void (async () => {
       try {
         const response = await fetch("/api/staff/packages/overview?" + params, {
