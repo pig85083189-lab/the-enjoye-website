@@ -39,7 +39,17 @@ import {
   getAppointmentStatusRaw,
   subscribeAppointments,
 } from "@/lib/appointment-store";
-import { listTodayAppointments } from "@/lib/appointments/store";
+import {
+  listTodayAppointments,
+  transitionAppointmentStatus,
+} from "@/lib/appointments/store";
+import {
+  isCalendarRemoteCancelEligible,
+  resolveCalendarCancelSurface,
+} from "@/lib/appointments/appointment-write-cancel-surface";
+import { submitCalendarRemoteAppointmentCancel } from "@/features/calendar/use-calendar-remote-cancel";
+import { useCalendarRemoteWrite } from "@/features/calendar/use-calendar-remote-write";
+import { emitAppointmentRemoteWriteRefresh } from "@/lib/appointments/appointment-write-refresh";
 import { todayBucket } from "@/lib/appointments/domain";
 import { applyRosterStaffDisplayNames } from "@/lib/staff-auth/roster-display-name";
 import { listMemberships } from "@/lib/tenant/organization-store";
@@ -58,10 +68,14 @@ export function TodayDashboard({
   todayRemoteReadPilot = false,
   treatmentRemoteReadPilot = false,
   commerceRemoteReadPilot = false,
+  appointmentRemoteWritePilot = false,
+  appointmentRemoteMutatePilot = false,
 }: {
   todayRemoteReadPilot?: boolean;
   treatmentRemoteReadPilot?: boolean;
   commerceRemoteReadPilot?: boolean;
+  appointmentRemoteWritePilot?: boolean;
+  appointmentRemoteMutatePilot?: boolean;
 }) {
   const sessionRaw = useSyncExternalStore(subscribeAuth, getSessionRaw, () => null);
   const session = parseSession(sessionRaw);
@@ -71,6 +85,21 @@ export function TodayDashboard({
   const day = now ?? new Date();
   const [filter, setFilter] = useState<TimelineFilter>("all");
   const checkoutAllowed = canCheckout(membership);
+  // 標記未到沿用行事曆同一套把關：遠端 mutate 開啟才寫遠端，
+  // 遠端讀取中不退回本機 transition，純本機才走本機。
+  const remoteWrite = useCalendarRemoteWrite(appointmentRemoteWritePilot);
+  const cancelSurface = resolveCalendarCancelSurface({
+    calendarRemoteReadPilot: todayRemoteReadPilot,
+    appointmentRemoteWritePilot,
+    appointmentRemoteMutatePilot,
+    authenticatedOwner: remoteWrite.canCancel,
+  });
+  const canMarkNoShowRole = [
+    "OWNER",
+    "MANAGER",
+    "STAFF",
+    "RECEPTIONIST",
+  ].includes((membership?.role ?? "").toUpperCase());
   const locationId = currentLocation?.id ?? "";
   const remoteState = useTodayRemoteAppointments({
     organizationId: organization.id,
@@ -143,6 +172,7 @@ export function TodayDashboard({
   const canonicalById = new Map(
     activeSchedule.map((item) => [item.id, item.status] as const),
   );
+  const scheduleById = new Map(activeSchedule.map((item) => [item.id, item]));
 
   const liveAppointments = activeSchedule.map((item) => {
     const view = scheduleAppointmentToTodayView(item, todayRemoteReadPilot);
@@ -396,6 +426,67 @@ export function TodayDashboard({
                     canCancelStart={["OWNER", "MANAGER"].includes(
                       (membership?.role ?? "").toUpperCase(),
                     )}
+                    canMarkNoShow={(() => {
+                      const item = scheduleById.get(appointment.id);
+                      if (!item || !canMarkNoShowRole) return false;
+                      if (
+                        !["BOOKED", "CONFIRMED", "ARRIVED"].includes(item.status)
+                      ) {
+                        return false;
+                      }
+                      return (
+                        cancelSurface.localCancel ||
+                        isCalendarRemoteCancelEligible({
+                          remoteCancelAvailable:
+                            cancelSurface.remoteCancelAvailable,
+                          appointmentId: item.id,
+                          status: item.status,
+                          updatedAt: item.updatedAt,
+                        })
+                      );
+                    })()}
+                    onMarkNoShow={async () => {
+                      const item = scheduleById.get(appointment.id);
+                      if (!item) throw new Error("找不到這筆預約，無法標記未到");
+                      if (
+                        isCalendarRemoteCancelEligible({
+                          remoteCancelAvailable:
+                            cancelSurface.remoteCancelAvailable,
+                          appointmentId: item.id,
+                          status: item.status,
+                          updatedAt: item.updatedAt,
+                        })
+                      ) {
+                        await submitCalendarRemoteAppointmentCancel({
+                          organizationId: organization.id,
+                          appointmentId: item.id,
+                          expectedUpdatedAt: item.updatedAt,
+                          customerId: item.customerId || undefined,
+                          locationId: item.locationId,
+                          startAt: item.startAt,
+                          status: "NO_SHOW",
+                          statusReason: "客人未到",
+                        });
+                      } else if (cancelSurface.localCancel) {
+                        transitionAppointmentStatus(
+                          organization.id,
+                          item.id,
+                          "NO_SHOW",
+                          membership?.userId,
+                        );
+                      } else {
+                        throw new Error("目前無法標記未到");
+                      }
+                      // Same invalidation signal cancel-start emits: Today
+                      // remote list refetches, card moves to 取消／未到
+                      // grey area and 待服務 count drops without a reload.
+                      emitAppointmentRemoteWriteRefresh({
+                        organizationId: organization.id,
+                        customerId: item.customerId || undefined,
+                        locationId: item.locationId,
+                        startAt: item.startAt,
+                      });
+                    }}
                   />
                 </div>
               );
