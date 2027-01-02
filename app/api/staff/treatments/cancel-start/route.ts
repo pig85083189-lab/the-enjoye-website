@@ -119,6 +119,17 @@ export async function POST(request: Request) {
       return fail(409, "療程紀錄已填寫，不能取消開始");
     }
 
+    // 結帳草稿以 treatment_id 引用療程草稿（FK），先清未完成結帳草稿
+    // 才能刪療程；已完成結帳草稿已在上方擋下，不會走到這裡。
+    const clearedDrafts = await booking
+      .from("checkout_drafts")
+      .delete()
+      .eq("organization_id", organizationDbId)
+      .eq("treatment_id", treatment.id as string)
+      .neq("status", "COMPLETED")
+      .select("id");
+    if (clearedDrafts.error) throw clearedDrafts.error;
+
     const deleted = await booking
       .from("treatments")
       .delete()
@@ -133,7 +144,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true }, { headers });
   } catch (error) {
     console.error("[cancel-start] failed", error);
-    return fail(503, "取消開始失敗，請稍後再試");
+    return fail(503, "取消開始失敗：" + (error instanceof Error ? error.message : "系統錯誤"));
   }
 }
 
