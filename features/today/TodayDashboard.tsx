@@ -6,6 +6,7 @@ import {
   Check,
   CirclePlay,
   Clock3,
+  User,
 } from "lucide-react";
 import { AppointmentCard } from "@/components/appointments/AppointmentCard";
 import {
@@ -54,7 +55,10 @@ import { todayBucket } from "@/lib/appointments/domain";
 import { applyRosterStaffDisplayNames } from "@/lib/staff-auth/roster-display-name";
 import { listMemberships } from "@/lib/tenant/organization-store";
 import { getSessionRaw, parseSession, subscribeAuth } from "@/lib/auth";
-import { taipeiBusinessYmdFromInstant } from "@/lib/calendar/calendar-appointment-time";
+import {
+  calendarAppointmentHm,
+  taipeiBusinessYmdFromInstant,
+} from "@/lib/calendar/calendar-appointment-time";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { PLATFORM_NAME } from "@/lib/tenant/constants";
 import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
@@ -494,16 +498,98 @@ export function TodayDashboard({
           </div>
 
           {mutedSchedule.length > 0 ? (
-            <div className="mt-6 space-y-2">
-              <h3 className="text-sm font-medium text-secondary-text">
-                取消 / 未到
-              </h3>
-              {mutedSchedule.map((item) => (
-                <p key={item.id} className="text-sm text-secondary-text">
-                  {item.customerName} · {item.serviceName} ·{" "}
-                  {item.status === "NO_SHOW" ? "未到" : "已取消"}
-                </p>
-              ))}
+            <div className="mt-7">
+              <div className="mb-3.5 flex items-center gap-2.5">
+                <h3 className="text-[15px] font-bold tracking-wide text-[#6d574b] sm:text-base">
+                  取消 / 未到
+                </h3>
+                <span className="rounded-full border border-[#ead9cb] bg-[#f3e9e0] px-2.5 py-0.5 text-xs font-bold leading-5 text-[#9a7d6c]">
+                  {mutedSchedule.length} 筆
+                </span>
+              </div>
+              <div className="relative space-y-3.5 pl-7 sm:pl-8">
+                <div
+                  className="absolute bottom-4 left-[0.5rem] top-4 w-0.5 rounded-full bg-[#e9dccd] sm:left-[0.65rem]"
+                  aria-hidden
+                />
+                {[...mutedSchedule]
+                  .sort((a, b) => a.startAt.localeCompare(b.startAt))
+                  .map((item) => {
+                    const isNoShow = item.status === "NO_SHOW";
+                    return (
+                      <div key={item.id} className="relative">
+                        <span
+                          className={cn(
+                            "absolute -left-7 top-5 flex h-[18px] w-[18px] items-center justify-center rounded-full border-2 bg-[#fffdfb] sm:-left-[1.875rem]",
+                            isNoShow
+                              ? "border-[#d98a83]"
+                              : "border-[#c9bcb0]",
+                          )}
+                          aria-hidden
+                        >
+                          <span
+                            className={cn(
+                              "h-[9px] w-[9px] rounded-full",
+                              isNoShow ? "bg-[#c94f46]" : "bg-[#a99a8d]",
+                            )}
+                          />
+                        </span>
+                        <article className="rounded-2xl border border-[#e6ddd4] bg-[#f2ede8] px-4 py-3.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full border border-[#e0d2c2] bg-[#fffdfb] px-3 py-0.5 text-sm font-bold leading-6 tabular-nums text-[#7a5c4d]">
+                              {calendarAppointmentHm(
+                                item.startAt,
+                                todayRemoteReadPilot,
+                              )}
+                            </span>
+                            <span className="min-w-0 break-words text-[15px] font-bold tracking-wide text-[#57453b] sm:text-base">
+                              {item.customerName}
+                            </span>
+                            <span
+                              className={cn(
+                                "shrink-0 rounded-full px-2.5 py-1 text-xs font-bold leading-none tracking-wide",
+                                isNoShow
+                                  ? "bg-[#f9e2de] text-[#b2443c]"
+                                  : "bg-[#e8e1da] text-[#7d726a]",
+                              )}
+                            >
+                              {isNoShow ? "未到" : "已取消"}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 break-words text-sm leading-relaxed text-[#7d6a5e]">
+                            {item.serviceName}
+                          </p>
+                          {item.durationMinutes > 0 || item.staffName ? (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-[#9a8578]">
+                              {item.durationMinutes > 0 ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Clock3
+                                    className="h-3.5 w-3.5 shrink-0"
+                                    strokeWidth={2}
+                                    aria-hidden
+                                  />
+                                  {item.durationMinutes} 分鐘
+                                </span>
+                              ) : null}
+                              {item.staffName ? (
+                                <span className="inline-flex min-w-0 items-center gap-1.5">
+                                  <User
+                                    className="h-3.5 w-3.5 shrink-0"
+                                    strokeWidth={2}
+                                    aria-hidden
+                                  />
+                                  <span className="break-words">
+                                    美容師 {item.staffName}
+                                  </span>
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </article>
+                      </div>
+                    );
+                  })}
+              </div>
             </div>
           ) : null}
           </TodayRemoteReadErrorBoundary>
