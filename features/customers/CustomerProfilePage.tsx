@@ -117,7 +117,7 @@ export function CustomerProfilePage({
       : null
     : localCustomer;
   const financeStoredValueBalanceMinor =
-    fromStoredValue && remote.status === "data" ? remote.storedValueBalanceMinor : undefined;
+    fromStoredValue && remote.status === "data" ? (remote.storedValueBalanceMinor ?? undefined) : undefined;
   const initialTab = searchParams.get("tab");
   const initialSection = searchParams.get("section");
   const [tab, setTab] = useState<Customer360TabId>(

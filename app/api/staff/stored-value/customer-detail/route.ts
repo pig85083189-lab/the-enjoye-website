@@ -122,23 +122,23 @@ export async function GET(request: Request) {
     .eq("customer_id", customerRow.id)
     .limit(1);
   if (accountError) return fail(503, "無法確認儲值顧客");
-  if (!account?.length) return fail(404, "此客戶尚未建立儲值帳戶", "CUSTOMER_NO_STORED_VALUE_ACCOUNT");
+  // 尚未建立儲值帳戶不是錯誤：套票與交易仍要顯示，餘額回 null。
+  const accountId = account?.[0]?.id ?? null;
 
   // Finance ledger, not the legacy local CRM wallet, is the balance truth.
   const { data: entries, error: ledgerError } = await db
     .from("stored_value_ledger_entries")
     .select("amount_delta_minor")
     .eq("organization_id", organization[0]!.id)
-    .eq("account_id", account[0]!.id)
+    .eq("account_id", accountId)
     .limit(10001);
   if (ledgerError || !entries || entries.length === 10001) {
     return fail(503, "無法確認正式儲值餘額");
   }
-  const storedValueBalanceMinor = entries.reduce(
-    (sum, entry) => sum + Number(entry.amount_delta_minor),
-    0,
-  );
-  if (!Number.isSafeInteger(storedValueBalanceMinor)) {
+  const storedValueBalanceMinor = accountId
+    ? entries.reduce((sum, entry) => sum + Number(entry.amount_delta_minor), 0)
+    : null;
+  if (storedValueBalanceMinor !== null && !Number.isSafeInteger(storedValueBalanceMinor)) {
     return fail(503, "正式儲值餘額格式異常");
   }
 
@@ -147,7 +147,7 @@ export async function GET(request: Request) {
     .from("stored_value_ledger_entries")
     .select("transaction_id,amount_delta_minor,created_at")
     .eq("organization_id", organization[0]!.id)
-    .eq("account_id", account[0]!.id)
+    .eq("account_id", accountId)
     .eq("type", "PAYMENT")
     .not("transaction_id", "is", null)
     .order("created_at", { ascending: false })
@@ -186,7 +186,7 @@ export async function GET(request: Request) {
     .from("stored_value_ledger_entries")
     .select("id,type,amount_delta_minor,transaction_id,reason,created_at")
     .eq("organization_id", organization[0]!.id)
-    .eq("account_id", account[0]!.id)
+    .eq("account_id", accountId)
     .order("created_at", { ascending: false })
     .limit(500);
   if (walletHistoryError) return fail(503, "無法讀取儲值異動紀錄");
