@@ -17,7 +17,7 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const organizationId = params.get("organizationId")?.trim() ?? "";
   const customerId = params.get("customerId")?.trim() ?? "";
-  if (!organizationId || organizationId.length > 120 || !customerId || customerId.length > 120) {
+  if (!organizationId || organizationId.length > 120 || !customerId || customerId.length > 120 || !/^[A-Za-z0-9._-]+$/.test(customerId) || !/^[A-Za-z0-9._-]+$/.test(organizationId)) {
     return fail(400, "無效的顧客查詢");
   }
 
@@ -30,52 +30,62 @@ export async function GET(request: Request) {
   const db = createBeautyOsFinanceClient();
   if (!db) return fail(503, "儲值資料來源無法使用");
 
-  const { data: organization, error: orgError } = await db
-    .from("organizations")
-    .select("id")
-    .eq("app_id", organizationId)
-    .limit(2);
-  if (orgError) return fail(503, "無法讀取店家資料");
-  if (organization?.length !== 1) return fail(404, "找不到目前店家");
+  const isUuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+  // Organization may arrive as app_id or Finance uuid depending on entry point.
+  let orgQuery = db.from("organizations").select("id,app_id");
+  orgQuery = isUuid(organizationId) ? orgQuery.eq("id", organizationId) : orgQuery.eq("app_id", organizationId);
+  const { data: organization, error: orgError } = await orgQuery.limit(2);
+  if (orgError) return fail(503, "無法讀取店家資料", "CUSTOMER_DETAIL_ORG_FAILED");
+  if (organization?.length !== 1) return fail(404, "找不到目前店家，請重新整理後再試", "CUSTOMER_DETAIL_ORG_NOT_FOUND");
+  const orgAppId = organization[0]!.app_id ?? organizationId;
 
-  const { data: customers, error: customerError } = await db
-    .from("customers")
-    .select("id,organization_id,app_id,full_name,phone,email,birthday,gender,line_user_id,source,membership_tier,is_vip,primary_staff_id,status,notes,created_at,updated_at")
-    .eq("organization_id", organization[0]!.id)
-    .eq("app_id", customerId)
-    .limit(2);
-  if (customerError) return fail(503, "無法讀取顧客資料");
-  let resolvedCustomers = customers;
-  let linkedBookingFinanceId: string | null = null;
-  // Normal customer management may use the booking-system UUID rather than
-  // the finance customer's app_id. Resolve only an active source link whose
-  // evidence is LINE-verified or manager-reviewed (staff confirmed the same
-  // person by the ticket phone at checkout). Never match by name/phone here.
-  if (!customers?.length) {
-    const { data: links, error: linkError } = await db
+  const CUSTOMER_COLUMNS = "id,organization_id,app_id,full_name,phone,email,birthday,gender,line_user_id,source,membership_tier,is_vip,primary_staff_id,status,notes,created_at,updated_at";
+  // Identity resolution matches packages/overview and ticket lookup: the same
+  // person may be reached by Finance app_id, Finance uuid, checkout/booking
+  // source key, or LINE identity. Collect every linked finance id; never
+  // match by name/phone here.
+  const financeIds = new Set<string>();
+  let primaryFinanceId: string | null = null;
+  {
+    let q = db.from("customers").select(CUSTOMER_COLUMNS).eq("organization_id", organization[0]!.id);
+    q = isUuid(customerId) ? q.eq("id", customerId) : q.eq("app_id", customerId);
+    const { data: direct, error } = await q.limit(2);
+    if (error) return fail(503, "無法讀取顧客資料", "CUSTOMER_DETAIL_READ_FAILED");
+    if (direct?.length === 1) { primaryFinanceId = direct[0]!.id; financeIds.add(direct[0]!.id); }
+    if (direct && direct.length > 1) return fail(409, "顧客紀錄重複，請主管確認後再試", "CUSTOMER_DETAIL_AMBIGUOUS");
+  }
+  {
+    // Manager-reviewed / LINE-verified source link, both directions.
+    const { data: links, error } = await db
       .from("booking_source_customer_links")
-      .select("finance_booking_customer_id")
+      .select("finance_booking_customer_id,source_customer_key")
       .eq("organization_id", organization[0]!.id)
-      .eq("source_customer_key", customerId)
       .eq("status", "ACTIVE")
       .in("evidence_kind", ["LINE_VERIFIED_SESSION", "CUSTOMER_PRESENT", "TRUSTED_MEMBER_RECORD"])
       .is("revoked_at", null)
-      .limit(2);
-    if (linkError) return fail(503, "無法確認預約顧客對應");
-    // The booking-facing customer can point to a non-wallet finance profile.
-    // Prefer the independently confirmed, non-revoked LINE member identity
-    // when available. Never match customers by name or phone.
-    const { data: identityPairs, error: pairError } = await db
+      .or(isUuid(customerId)
+        ? `source_customer_key.eq.${customerId},finance_booking_customer_id.eq.${customerId}`
+        : `source_customer_key.eq.${customerId}`)
+      .limit(5);
+    if (error) return fail(503, "無法確認顧客連結", "CUSTOMER_DETAIL_LINK_FAILED");
+    for (const link of links ?? []) {
+      financeIds.add(link.finance_booking_customer_id);
+      if (!primaryFinanceId) primaryFinanceId = link.finance_booking_customer_id;
+    }
+  }
+  {
+    // LINE member identity, both directions; wallet identity preferred.
+    const { data: pairs, error } = await db
       .from("member_booking_finance_identity_links")
-      .select("finance_customer_id,finance_confirmation_id")
+      .select("finance_customer_id,finance_confirmation_id,booking_customer_id")
       .eq("organization_id", organization[0]!.id)
-      .eq("booking_customer_id", customerId)
       .is("revoked_at", null)
-      .limit(2);
-    if (pairError) return fail(503, "無法確認 LINE 會員對應");
-    let resolvedFinanceCustomerId: string | null = null;
-    if (identityPairs?.length === 1) {
-      const pair = identityPairs[0]!;
+      .or(isUuid(customerId)
+        ? `booking_customer_id.eq.${customerId},finance_customer_id.eq.${customerId}`
+        : `booking_customer_id.eq.${customerId}`)
+      .limit(5);
+    if (error) return fail(503, "無法確認 LINE 會員對應", "CUSTOMER_DETAIL_IDENTITY_FAILED");
+    for (const pair of pairs ?? []) {
       const { data: confirmed, error: confirmationError } = await db
         .from("member_finance_binding_challenges")
         .select("id")
@@ -85,33 +95,31 @@ export async function GET(request: Request) {
         .eq("status", "CONFIRMED")
         .not("confirmed_at", "is", null)
         .maybeSingle();
-      if (confirmationError) return fail(503, "無法確認會員綁定");
-      if (confirmed) {
-        const { data: wallets, error: walletError } = await db
-          .from("customer_wallet_identities")
-          .select("wallet_customer_id")
-          .eq("organization_id", organization[0]!.id)
-          .eq("wallet_customer_id", pair.finance_customer_id)
-          .eq("status", "ACTIVE")
-          .limit(2);
-        if (walletError) return fail(503, "無法確認儲值身分");
-        if (wallets?.length === 1) resolvedFinanceCustomerId = pair.finance_customer_id;
-      }
+      if (confirmationError) return fail(503, "無法確認會員綁定", "CUSTOMER_DETAIL_IDENTITY_FAILED");
+      if (!confirmed) continue;
+      financeIds.add(pair.finance_customer_id);
+      const { data: wallets, error: walletError } = await db
+        .from("customer_wallet_identities")
+        .select("wallet_customer_id")
+        .eq("organization_id", organization[0]!.id)
+        .eq("wallet_customer_id", pair.finance_customer_id)
+        .eq("status", "ACTIVE")
+        .limit(2);
+      if (walletError) return fail(503, "無法確認儲值身分", "CUSTOMER_DETAIL_IDENTITY_FAILED");
+      if (wallets?.length === 1) primaryFinanceId = pair.finance_customer_id;
+      else if (!primaryFinanceId) primaryFinanceId = pair.finance_customer_id;
     }
-    if (links?.length === 1 && resolvedFinanceCustomerId) linkedBookingFinanceId = links[0]!.finance_booking_customer_id;
-    if (!resolvedFinanceCustomerId && links?.length !== 1) return fail(404, "找不到此客戶");
-    const { data: mapped, error: mappedError } = await db
-      .from("customers")
-      .select("id,organization_id,app_id,full_name,phone,email,birthday,gender,line_user_id,source,membership_tier,is_vip,primary_staff_id,status,notes,created_at,updated_at")
-      .eq("organization_id", organization[0]!.id)
-      .eq("id", resolvedFinanceCustomerId ?? links![0]!.finance_booking_customer_id)
-      .limit(2);
-    if (mappedError) return fail(503, "無法讀取對應顧客");
-    if (mapped?.length !== 1) return fail(404, "找不到此客戶");
-    resolvedCustomers = mapped;
   }
-  if (resolvedCustomers?.length !== 1) return fail(404, "找不到此客戶");
-
+  if (!primaryFinanceId || financeIds.size === 0) {
+    return fail(404, "這位客人尚未與會員紀錄連結，請主管在結帳票券區輸入領票電話完成連結後再試", "CUSTOMER_DETAIL_NOT_LINKED");
+  }
+  const { data: resolvedCustomers, error: mappedError } = await db
+    .from("customers").select(CUSTOMER_COLUMNS)
+    .eq("organization_id", organization[0]!.id)
+    .eq("id", primaryFinanceId).limit(2);
+  if (mappedError) return fail(503, "無法讀取對應顧客", "CUSTOMER_DETAIL_READ_FAILED");
+  if (resolvedCustomers?.length !== 1) return fail(404, "連結指向的顧客紀錄不存在，請主管確認連結", "CUSTOMER_DETAIL_LINK_TARGET_MISSING");
+  const linkedFinanceIds = [...financeIds];
   const customerRow = dbCustomerFromUnknown(resolvedCustomers[0] as Record<string, unknown>);
   // This endpoint is deliberately restricted to customers in stored-value
   // management; other customer profiles continue using their existing path.
@@ -119,18 +127,19 @@ export async function GET(request: Request) {
     .from("stored_value_accounts")
     .select("id")
     .eq("organization_id", organization[0]!.id)
-    .eq("customer_id", customerRow.id)
-    .limit(1);
-  if (accountError) return fail(503, "無法確認儲值顧客");
+    .in("customer_id", linkedFinanceIds)
+    .limit(5);
+  if (accountError) return fail(503, "無法確認儲值顧客", "CUSTOMER_DETAIL_ACCOUNT_FAILED");
   // 尚未建立儲值帳戶不是錯誤：套票與交易仍要顯示，餘額回 null。
-  const accountId = account?.[0]?.id ?? null;
+  const accountIds = (account ?? []).map((row) => row.id);
+  const accountId = accountIds[0] ?? null;
 
   // Finance ledger, not the legacy local CRM wallet, is the balance truth.
   const { data: entries, error: ledgerError } = await db
     .from("stored_value_ledger_entries")
     .select("amount_delta_minor")
     .eq("organization_id", organization[0]!.id)
-    .eq("account_id", accountId)
+    .in("account_id", accountIds.length ? accountIds : ["00000000-0000-0000-0000-000000000000"])
     .limit(10001);
   if (ledgerError || !entries || entries.length === 10001) {
     return fail(503, "無法確認正式儲值餘額");
@@ -147,7 +156,7 @@ export async function GET(request: Request) {
     .from("stored_value_ledger_entries")
     .select("transaction_id,amount_delta_minor,created_at")
     .eq("organization_id", organization[0]!.id)
-    .eq("account_id", accountId)
+    .in("account_id", accountIds.length ? accountIds : ["00000000-0000-0000-0000-000000000000"])
     .eq("type", "PAYMENT")
     .not("transaction_id", "is", null)
     .order("created_at", { ascending: false })
@@ -158,7 +167,7 @@ export async function GET(request: Request) {
     ? await db.from("transactions")
         .select("id,location_id,transaction_number,status,subtotal_minor,discount_total_minor,total_minor,currency,created_by_staff_id,completed_at")
         .eq("organization_id", organization[0]!.id)
-        .eq("customer_id", customerRow.id)
+        .in("customer_id", linkedFinanceIds)
         .eq("status", "COMPLETED")
         .in("id", transactionIds)
     : { data: [], error: null };
@@ -186,11 +195,11 @@ export async function GET(request: Request) {
     .from("stored_value_ledger_entries")
     .select("id,type,amount_delta_minor,transaction_id,reason,created_at")
     .eq("organization_id", organization[0]!.id)
-    .eq("account_id", accountId)
+    .in("account_id", accountIds.length ? accountIds : ["00000000-0000-0000-0000-000000000000"])
     .order("created_at", { ascending: false })
     .limit(500);
   if (walletHistoryError) return fail(503, "無法讀取儲值異動紀錄");
-  const packageCustomerIds = [...new Set([customerRow.id, ...(linkedBookingFinanceId ? [linkedBookingFinanceId] : [])])];
+  const packageCustomerIds = linkedFinanceIds;
   const {data: packages,error: packageError} = await db.from("customer_packages")
     .select("id,customer_id,name_snapshot,session_count_snapshot,purchase_transaction_id")
     .eq("organization_id",organization[0]!.id).in("customer_id",packageCustomerIds);
@@ -239,7 +248,7 @@ export async function GET(request: Request) {
   return NextResponse.json({
     financeActivity,
     financeTransactions,
-    customer: { ...customerFromRemoteRow(organizationId, customerRow), id: customerId },
+    customer: { ...customerFromRemoteRow(orgAppId, customerRow), id: customerId, organizationId },
     storedValueBalanceMinor,
   }, { headers });
 }
