@@ -21,12 +21,13 @@ export async function GET(request: Request) {
   if (orgError || org?.length !== 1) return fail(404, "找不到店家");
   const orgId = org[0]!.id;
   let financeCustomerId: string | null = null;
+  const financeCustomerIds = new Set<string>();
   if (customerId) {
     const { data: direct, error: directError } = await db.from("customers").select("id")
       .eq("organization_id", orgId).eq("app_id", customerId).limit(2);
     if (directError) return fail(503, "無法確認顧客");
-    if (direct?.length === 1) financeCustomerId = direct[0]!.id;
-    if (!financeCustomerId) {
+    if (direct?.length === 1) { financeCustomerId = direct[0]!.id; financeCustomerIds.add(direct[0]!.id); }
+    {
       const { data: pairs, error: pairError } = await db.from("member_booking_finance_identity_links")
         .select("finance_customer_id,finance_confirmation_id")
         .eq("organization_id", orgId).eq("booking_customer_id", customerId)
@@ -39,16 +40,16 @@ export async function GET(request: Request) {
           .eq("confirmed_customer_id", pair.finance_customer_id)
           .eq("status", "CONFIRMED").not("confirmed_at", "is", null).maybeSingle();
         if (confirmError) return fail(503, "無法驗證會員身分");
-        if (confirmed) financeCustomerId = pair.finance_customer_id;
+        if (confirmed) { financeCustomerId = pair.finance_customer_id; financeCustomerIds.add(pair.finance_customer_id); }
       }
     }
-    if (!financeCustomerId) {
+    {
       const { data: links, error: linkError } = await db.from("booking_source_customer_links")
         .select("finance_booking_customer_id").eq("organization_id", orgId)
         .eq("source_customer_key", customerId).eq("status", "ACTIVE")
         .in("evidence_kind", ["LINE_VERIFIED_SESSION", "CUSTOMER_PRESENT", "TRUSTED_MEMBER_RECORD"]).is("revoked_at", null).limit(2);
       if (linkError) return fail(503, "無法確認顧客對應");
-      if (links?.length === 1) financeCustomerId = links[0]!.finance_booking_customer_id;
+      if (links?.length === 1) { financeCustomerId = links[0]!.finance_booking_customer_id; financeCustomerIds.add(links[0]!.finance_booking_customer_id); }
     }
     if (!financeCustomerId) return fail(404, "找不到已驗證顧客");
   }
@@ -57,20 +58,19 @@ export async function GET(request: Request) {
       ?db.from("package_definitions").select("id,app_id,name,description,included_services,session_count,price_minor,currency,validity_days,is_active,component_plan")
       :db.from("package_definitions").select("id,app_id,name,description,included_services,session_count,price_minor,currency,validity_days,is_active"))
       .eq("organization_id",orgId).order("created_at",{ascending:false}).limit(500),
-    db.from("customer_packages").select("id,customer_id,package_definition_id,name_snapshot,session_count_snapshot,price_snapshot_minor,included_service_ids_snapshot,purchased_at,expires_at,status").eq("organization_id", orgId).match(financeCustomerId ? { customer_id: financeCustomerId } : {}).order("purchased_at", { ascending: false }).limit(1000),
+    db.from("customer_packages").select("id,customer_id,package_definition_id,name_snapshot,session_count_snapshot,price_snapshot_minor,included_service_ids_snapshot,purchased_at,expires_at,status").eq("organization_id", orgId).in("customer_id", financeCustomerIds.size ? [...financeCustomerIds] : ["00000000-0000-0000-0000-000000000000"]).order("purchased_at", { ascending: false }).limit(1000),
   ]);
-  if (definitionError || purchaseError) return fail(503, "無法讀取正式套票");
+  if (purchaseError) return fail(503, "套票紀錄讀取失敗（PACKAGE_PURCHASES_FAILED）");
   const ids = (purchases ?? []).map(row => row.id);
   let balances: Array<{ customer_package_id: string; ledger_balance: number }> = [];
   if (ids.length) {
     const { data, error } = await db.from("package_ledger_balances").select("customer_package_id,ledger_balance").eq("organization_id", orgId).in("customer_package_id", ids);
-    if (error) return fail(503, "無法讀取套票堂數");
-    balances = data ?? [];
+    if (error) balances = []; else balances = data ?? [];
   }
   const { data: services, error: serviceError } = await db.from("services")
     .select("id,app_id,name,is_active")
     .eq("organization_id", orgId)
     .order("name", { ascending: true }).limit(500);
-  if (serviceError) return fail(503, "無法確認指定療程");
-  return NextResponse.json({ definitions: definitions ?? [], purchases: purchases ?? [], balances, services: services ?? [] }, { headers });
+  
+  return NextResponse.json({ definitions: definitionError ? [] : (definitions ?? []), purchases: purchases ?? [], balances, services: serviceError ? [] : (services ?? []) }, { headers });
 }
