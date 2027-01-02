@@ -177,21 +177,25 @@ export async function resolveFinanceCustomer(
 
     // Confirmed LINE identity pair, both directions (separate queries, same reason as links).
     const pairSelect = "finance_customer_id,finance_confirmation_id,booking_customer_id";
-    const pairQueries = [
-      db.from("member_booking_finance_identity_links").select(pairSelect)
-        .eq("organization_id", orgId).is("revoked_at", null)
-        .in("booking_customer_id", keyList).limit(10),
-      ...(uuidKeys.length
-        ? [db.from("member_booking_finance_identity_links").select(pairSelect)
+    // booking_customer_id / finance_customer_id are uuid columns: only uuid
+    // keys may go into these .in() lists. Alt keys (cust-* app ids) in a uuid
+    // list make Postgres reject the whole query (invalid uuid), which the
+    // balance read never hits because it only ever queries by a single uuid.
+    const pairQueries = uuidKeys.length
+      ? [
+          db.from("member_booking_finance_identity_links").select(pairSelect)
             .eq("organization_id", orgId).is("revoked_at", null)
-            .in("finance_customer_id", uuidKeys).limit(10)]
-        : []),
-    ];
+            .in("booking_customer_id", uuidKeys).limit(10),
+          db.from("member_booking_finance_identity_links").select(pairSelect)
+            .eq("organization_id", orgId).is("revoked_at", null)
+            .in("finance_customer_id", uuidKeys).limit(10),
+        ]
+      : [];
     const pairs: Array<{ finance_customer_id: string; finance_confirmation_id: string; booking_customer_id: string | null }> = [];
     for (const query of pairQueries) {
       const { data, error: pairError } = await query;
       if (pairError) {
-        return { ok: false, status: 503, code: "CUSTOMER_IDENTITY_FAILED", message: "無法確認 LINE 會員對應" };
+        return { ok: false, status: 503, code: "CUSTOMER_IDENTITY_FAILED", message: `無法確認 LINE 會員對應（診斷碼 pair_query=booking_or_finance uuid_keys=${uuidKeys.length} keys=${keyList.length}）` };
       }
       for (const row of data ?? []) {
         if (!pairs.some((x) => x.finance_customer_id === row.finance_customer_id && x.booking_customer_id === row.booking_customer_id)) pairs.push(row);
