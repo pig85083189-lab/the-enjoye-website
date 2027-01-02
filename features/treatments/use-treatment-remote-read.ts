@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { ScheduleAppointment } from "@/lib/appointments/domain";
 import type { IdentitySupabaseClient } from "@/lib/persistence/authenticated-identity-catalog";
 import { createBrowserClientOrNull } from "@/lib/supabase/client";
+import { readWithLinkedCustomerKey } from "@/lib/customers/resolve-booking-customer-client";
 import {
   getRemotePilotTreatment,
   getRemotePilotTreatmentByAppointment,
@@ -114,11 +115,13 @@ export function useTreatmentRemoteListByCustomer(
       try {
         const client = readClient();
         if (!client) throw new Error("Authenticated Supabase client is unavailable");
-        const rows = await listRemotePilotTreatmentsByCustomer(
-          organizationId,
-          customerId,
-          client,
-          treatmentReadPilotEnv(),
+        const rows = await readWithLinkedCustomerKey(customerId, (key) =>
+          listRemotePilotTreatmentsByCustomer(
+            organizationId,
+            key,
+            client,
+            treatmentReadPilotEnv(),
+          ),
         );
         if (cancelled) return;
         setResult({

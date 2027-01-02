@@ -19,6 +19,7 @@ import {
 } from "@/lib/appointments/domain";
 import { formatTaipeiAppointmentDisplay } from "@/lib/persistence/appointment-time";
 import { useOrganization } from "@/lib/tenant/OrganizationContext";
+import { CUSTOMER_NOT_LINKED_MESSAGE, isUnmappedCustomerError } from "@/lib/customers/resolve-booking-customer-client";
 
 function AppointmentRemoteReadErrorFallback({ message }: { message: string }) {
   return (
@@ -37,7 +38,9 @@ class AppointmentRemoteReadErrorBoundary extends Component<
 
   static getDerivedStateFromError(error: unknown): { message: string } {
     return {
-      message: error instanceof Error ? error.message : "Remote appointment read failed",
+      message: isUnmappedCustomerError(error)
+        ? CUSTOMER_NOT_LINKED_MESSAGE
+        : "預約紀錄讀取失敗，請重新整理後再試。",
     };
   }
 
