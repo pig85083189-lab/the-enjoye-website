@@ -195,6 +195,8 @@ export function customerFromRemoteRow(
     // LINE 客人 app_id 可能為 null：用 db uuid 當 id，與預約 customerId
     // （identity catalog 同樣以 uuid 代替）對得起來，結帳才帶得到電話。
     id: row.app_id || row.id,
+    remoteDbId: row.id,
+    remoteAppId: row.app_id ?? null,
     organizationId: organizationAppId,
     name: row.full_name,
     phone: row.phone ?? "",

@@ -46,8 +46,16 @@ export class CustomerRemoteAdapter {
   async getById(query: OrgEntityQuery): Promise<Customer | undefined> {
     const orgDbId = this.mapper.resolveOrganizationDbId(query.organizationId);
     const row = await this.store.getCustomerByAppId(orgDbId, query.id);
-    if (!row) return undefined;
-    return customerFromRemoteRow(query.organizationId, row);
+    if (row) return customerFromRemoteRow(query.organizationId, row);
+    // 雙鍵對照：預約 customerId 可能是 db uuid、客人 id 可能是 app_id
+    // （或反之）。同組織內以 app_id / uuid 任一鍵唯一命中才回傳，
+    // 多筆命中視為歧義不回傳，避免帶錯客人的電話。
+    const rows = await this.store.listCustomers(orgDbId);
+    const matches = rows.filter(
+      (item) => item.id === query.id || (item.app_id != null && item.app_id === query.id),
+    );
+    if (matches.length !== 1) return undefined;
+    return customerFromRemoteRow(query.organizationId, matches[0]!);
   }
 
   async findByPhone(query: OrgQuery & { phone: string }): Promise<Customer[]> {

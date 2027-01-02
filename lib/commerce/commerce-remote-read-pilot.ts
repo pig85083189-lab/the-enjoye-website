@@ -126,7 +126,24 @@ export async function listRemoteCommerceCheckoutCandidates(
   ]);
 
   const appointmentById = new Map(appointments.map((item) => [item.id, item]));
-  const customerById = new Map(customers.map((item) => [item.id, item]));
+  // 雙鍵索引：預約 customerId 可能是 app_id 或 db uuid，客人 id 只保留
+  // 其中一種（app_id || uuid）。同時以 id / remoteDbId / remoteAppId 索引，
+  // 確保結帳 candidate 帶得到客人電話姓名；同一鍵對到不同客人時移除
+  // 該鍵（歧義不配），避免帶錯人。
+  const customerById = new Map<string, (typeof customers)[number]>();
+  const ambiguousCustomerKeys = new Set<string>();
+  for (const item of customers) {
+    for (const key of [item.id, item.remoteDbId, item.remoteAppId]) {
+      if (!key) continue;
+      const existing = customerById.get(key);
+      if (existing && existing !== item) {
+        customerById.delete(key);
+        ambiguousCustomerKeys.add(key);
+      } else if (!ambiguousCustomerKeys.has(key)) {
+        customerById.set(key, item);
+      }
+    }
+  }
   const serviceById = new Map(services.map((item) => [item.id, item]));
   const candidates: CommerceCheckoutCandidate[] = [];
 

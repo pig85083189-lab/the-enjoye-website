@@ -62,6 +62,10 @@ export interface CustomerAlert {
 
 export interface Customer {
   id: string;
+  /** Remote customers row db uuid（與 app_id 雙鍵對照用，結帳找票帶電話）。 */
+  remoteDbId?: string;
+  /** Remote customers row app_id（LINE 客人可能為 null）。 */
+  remoteAppId?: string | null;
   /** Tenant boundary — required for SaaS isolation */
   organizationId: string;
   name: string;

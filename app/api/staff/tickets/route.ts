@@ -267,20 +267,40 @@ async function bookingCustomerHints(
 ): Promise<{ phone: string; name: string } | null> {
   try {
     const resolved = await resolveBookingOrgId(db, auth);
-    if (!resolved) return null;
+    if (!resolved) {
+      // 只記錄原因代碼，不記錄客人個資，方便之後定位組織對應失敗。
+      console.warn("[tickets] bookingCustomerHints: booking_org_unresolved");
+      return null;
+    }
     const { booking, orgDbId } = resolved;
     const select = "id,app_id,full_name,phone";
+    // 雙鍵都查：customerId 可能是 app_id 或 db uuid，兩欄都對照後合併
+    // 去重；id 欄是 uuid 型別，非 uuid 值查了會被資料庫拒絕，故僅在
+    // uuid 格式時查 id 欄。合併後必須剛好一筆才用，多筆視為歧義不配。
     const byAppId = await booking
       .from("customers").select(select)
       .eq("organization_id", orgDbId).eq("app_id", customerId).limit(2);
-    let rows = (!byAppId.error && byAppId.data ? byAppId.data : []) as Record<string, unknown>[];
-    if (!rows.length && uuidPattern.test(customerId)) {
+    const found = new Map<string, Record<string, unknown>>();
+    for (const row of (!byAppId.error && byAppId.data ? byAppId.data : []) as Record<string, unknown>[]) {
+      found.set(String(row.id), row);
+    }
+    if (uuidPattern.test(customerId)) {
       const byId = await booking
         .from("customers").select(select)
         .eq("organization_id", orgDbId).eq("id", customerId).limit(2);
-      rows = (!byId.error && byId.data ? byId.data : []) as Record<string, unknown>[];
+      for (const row of (!byId.error && byId.data ? byId.data : []) as Record<string, unknown>[]) {
+        found.set(String(row.id), row);
+      }
     }
-    if (rows.length !== 1) return null;
+    const rows = [...found.values()];
+    if (rows.length !== 1) {
+      console.warn(
+        rows.length === 0
+          ? "[tickets] bookingCustomerHints: customer_not_found_in_booking_org"
+          : "[tickets] bookingCustomerHints: ambiguous_customer_match",
+      );
+      return null;
+    }
     const phone = typeof rows[0]!.phone === "string" ? rows[0]!.phone.trim() : "";
     if (canonicalPhone(phone).length < 8) return null;
     return {
