@@ -104,6 +104,9 @@ export async function resolveFinanceCustomer(
   const keys = new Set<string>([customerId]);
   const financeIds = new Set<string>();
   let primaryFinanceId: string | null = null;
+  let directRows = 0;
+  let linkRows = 0;
+  let pairRows = 0;
 
   // Expand keys until stable (bounded): direct finance record, source link
   // both directions, LINE identity both directions, booking key variants.
@@ -124,6 +127,7 @@ export async function resolveFinanceCustomer(
       if (error) {
         return { ok: false, status: 503, code: "CUSTOMER_READ_FAILED", message: "無法讀取顧客資料" };
       }
+      directRows += data?.length ?? 0;
       for (const row of data ?? []) {
         financeIds.add(row.id);
         keys.add(row.id);
@@ -133,47 +137,64 @@ export async function resolveFinanceCustomer(
     }
 
     // Manager-reviewed / LINE-verified source link, both directions.
-    const linkOr = [
-      `source_customer_key.in.(${keyList.map((key) => `"${key}"`).join(",")})`,
+    // Separate .in() queries instead of one .or() filter: the balance read
+    // that succeeds uses plain .eq() on source_customer_key, and an .or()
+    // in-list can silently miss keys whose spelling needs quoting.
+    const linkSelect = "finance_booking_customer_id,source_customer_key";
+    const linkQueries = [
+      db.from("booking_source_customer_links").select(linkSelect)
+        .eq("organization_id", orgId).eq("status", "ACTIVE")
+        .in("evidence_kind", ["LINE_VERIFIED_SESSION", "CUSTOMER_PRESENT", "TRUSTED_MEMBER_RECORD"])
+        .is("revoked_at", null).in("source_customer_key", keyList).limit(10),
       ...(uuidKeys.length
-        ? [`finance_booking_customer_id.in.(${uuidKeys.join(",")})`]
+        ? [db.from("booking_source_customer_links").select(linkSelect)
+            .eq("organization_id", orgId).eq("status", "ACTIVE")
+            .in("evidence_kind", ["LINE_VERIFIED_SESSION", "CUSTOMER_PRESENT", "TRUSTED_MEMBER_RECORD"])
+            .is("revoked_at", null).in("finance_booking_customer_id", uuidKeys).limit(10)]
         : []),
-    ].join(",");
-    const { data: links, error: linkError } = await db
-      .from("booking_source_customer_links")
-      .select("finance_booking_customer_id,source_customer_key")
-      .eq("organization_id", orgId)
-      .eq("status", "ACTIVE")
-      .in("evidence_kind", ["LINE_VERIFIED_SESSION", "CUSTOMER_PRESENT", "TRUSTED_MEMBER_RECORD"])
-      .is("revoked_at", null)
-      .or(linkOr)
-      .limit(10);
-    if (linkError) {
-      return { ok: false, status: 503, code: "CUSTOMER_LINK_FAILED", message: "無法確認顧客連結" };
+    ];
+    const links: Array<{ finance_booking_customer_id: string; source_customer_key: string | null }> = [];
+    for (const query of linkQueries) {
+      const { data, error: linkError } = await query;
+      if (linkError) {
+        return { ok: false, status: 503, code: "CUSTOMER_LINK_FAILED", message: "無法確認顧客連結" };
+      }
+      for (const row of data ?? []) {
+        if (!links.some((l) => l.finance_booking_customer_id === row.finance_booking_customer_id && l.source_customer_key === row.source_customer_key)) links.push(row);
+      }
     }
-    for (const link of links ?? []) {
+    linkRows += links.length;
+    for (const link of links) {
       financeIds.add(link.finance_booking_customer_id);
       keys.add(link.finance_booking_customer_id);
       if (link.source_customer_key) keys.add(link.source_customer_key);
       if (!primaryFinanceId) primaryFinanceId = link.finance_booking_customer_id;
     }
 
-    // Confirmed LINE identity pair, both directions.
-    const pairOr = [
-      `booking_customer_id.in.(${keyList.map((key) => `"${key}"`).join(",")})`,
-      ...(uuidKeys.length ? [`finance_customer_id.in.(${uuidKeys.join(",")})`] : []),
-    ].join(",");
-    const { data: pairs, error: pairError } = await db
-      .from("member_booking_finance_identity_links")
-      .select("finance_customer_id,finance_confirmation_id,booking_customer_id")
-      .eq("organization_id", orgId)
-      .is("revoked_at", null)
-      .or(pairOr)
-      .limit(10);
-    if (pairError) {
-      return { ok: false, status: 503, code: "CUSTOMER_IDENTITY_FAILED", message: "無法確認 LINE 會員對應" };
+    // Confirmed LINE identity pair, both directions (separate queries, same reason as links).
+    const pairSelect = "finance_customer_id,finance_confirmation_id,booking_customer_id";
+    const pairQueries = [
+      db.from("member_booking_finance_identity_links").select(pairSelect)
+        .eq("organization_id", orgId).is("revoked_at", null)
+        .in("booking_customer_id", keyList).limit(10),
+      ...(uuidKeys.length
+        ? [db.from("member_booking_finance_identity_links").select(pairSelect)
+            .eq("organization_id", orgId).is("revoked_at", null)
+            .in("finance_customer_id", uuidKeys).limit(10)]
+        : []),
+    ];
+    const pairs: Array<{ finance_customer_id: string; finance_confirmation_id: string; booking_customer_id: string | null }> = [];
+    for (const query of pairQueries) {
+      const { data, error: pairError } = await query;
+      if (pairError) {
+        return { ok: false, status: 503, code: "CUSTOMER_IDENTITY_FAILED", message: "無法確認 LINE 會員對應" };
+      }
+      for (const row of data ?? []) {
+        if (!pairs.some((x) => x.finance_customer_id === row.finance_customer_id && x.booking_customer_id === row.booking_customer_id)) pairs.push(row);
+      }
     }
-    for (const pair of pairs ?? []) {
+    pairRows += pairs.length;
+    for (const pair of pairs) {
       const { data: confirmed, error: confirmationError } = await db
         .from("member_finance_binding_challenges")
         .select("id")
@@ -209,7 +230,7 @@ export async function resolveFinanceCustomer(
       ok: false,
       status: 404,
       code: "CUSTOMER_DETAIL_NOT_LINKED",
-      message: "這位客人尚未與會員紀錄連結，請主管在結帳票券區輸入領票電話完成連結後再試",
+      message: `這位客人尚未與會員紀錄連結，請主管在結帳票券區輸入領票電話完成連結後再試（診斷碼 key=${financeUuidPattern.test(customerId) ? "uuid" : customerId.startsWith("cust-") ? "cust" : "other"} org=${financeUuidPattern.test(organizationId) ? "uuid" : "app"} direct=${directRows} links=${linkRows} pairs=${pairRows}）`,
     };
   }
   // Prefer a wallet identity as primary when one exists among linked ids.
