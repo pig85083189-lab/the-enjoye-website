@@ -69,14 +69,20 @@ async function authorizedOrg(db: Db, roles: string[] = DESIGN_ROLES) {
     return null;
   }
   const key = auth.membership.organizationId;
-  if (uuidPattern.test(key)) return { orgId: key, actor: auth.membership.userId, organizationKey: key };
+  const actorInfo = {
+    actor: auth.membership.userId,
+    staffId: auth.membership.userId,
+    authUserId: auth.membership.authUserId ?? "",
+    role: auth.membership.role as string,
+  };
+  if (uuidPattern.test(key)) return { orgId: key, organizationKey: key, ...actorInfo };
   const found = await db
     .from("organizations")
     .select("id")
     .eq("app_id", key)
     .maybeSingle();
   if (found.error || !found.data) return null;
-  return { orgId: found.data.id as string, actor: auth.membership.userId, organizationKey: key };
+  return { orgId: found.data.id as string, organizationKey: key, ...actorInfo };
 }
 
 
@@ -215,6 +221,12 @@ function canonicalPhone(raw: unknown): string {
   return digits;
 }
 
+function maskedPhone(raw: unknown): string {
+  const phone = canonicalPhone(raw);
+  if (phone.length < 7) return "***";
+  return `${phone.slice(0, 4)}-xxx-${phone.slice(-3)}`;
+}
+
 /** member_key 是否屬於這位會員：編號／姓名完全相同，或電話去掉格式後相同。 */
 function memberKeyMatches(keys: string[], memberKey: string): boolean {
   const target = String(memberKey ?? "").trim();
@@ -326,6 +338,7 @@ async function memberKeysForCustomer(
   keys: string[];
   resolved: boolean;
   customerId: string | null;
+  linkCandidate: { name: string; maskedPhone: string } | null;
   diagnostic: {
     phone_hint_present: boolean;
     booking_hint_status: BookingHintStatus;
@@ -347,6 +360,7 @@ async function memberKeysForCustomer(
   if (hints.name?.trim()) keys.add(hints.name.trim());
 
   type CustomerRow = { id: string; app_id: string | null; full_name: string | null; phone: string | null };
+  let linkCandidate: { name: string; maskedPhone: string } | null = null;
   const select = "id,app_id,full_name,phone";
   let customer: CustomerRow | null = null;
 
@@ -361,8 +375,8 @@ async function memberKeysForCustomer(
       .eq("organization_id", orgId).eq("id", customerId).limit(2);
     if (!byId.error && byId.data?.length === 1) customer = byId.data[0] as CustomerRow;
   }
-  if (!customer && uuidPattern.test(customerId)) {
-    // 預約來源的會員 key，透過對應表找到 Finance 會員（與套票查詢同一套對應）。
+  if (!customer && customerId.trim().length >= 8 && customerId.trim().length <= 120) {
+    // 預約／店內來源的會員 key（不一定是 uuid），透過對應表找到 Finance 會員。
     const link = await db
       .from("booking_source_customer_links")
       .select("finance_booking_customer_id")
@@ -422,6 +436,29 @@ async function memberKeysForCustomer(
         const foundName = String(unique[0]!.full_name ?? "").trim();
         diagnostic.name_match = !hintName || !foundName ? null : hintName === foundName;
         if (!hintName || !foundName || hintName === foundName) customer = unique[0]!;
+        // 自動連結候選：電話唯一、姓名完全一致、結帳編號不是這位會員本身，
+        // 且尚無 ACTIVE 連結時，才讓前端顯示確認卡（寫入時伺服器再驗一次）。
+        if (
+          customer &&
+          hintName &&
+          foundName &&
+          hintName === foundName &&
+          customerId !== customer.id &&
+          customerId !== customer.app_id &&
+          customerId.trim().length >= 8 &&
+          customerId.trim().length <= 120
+        ) {
+          const existing = await db
+            .from("booking_source_customer_links")
+            .select("id")
+            .eq("organization_id", orgId)
+            .eq("source_customer_key", customerId)
+            .eq("status", "ACTIVE")
+            .limit(2);
+          if (!existing.error && !existing.data?.length) {
+            linkCandidate = { name: foundName, maskedPhone: maskedPhone(customer.phone) };
+          }
+        }
       }
     }
   }
@@ -437,7 +474,7 @@ async function memberKeysForCustomer(
     const orgRow = await db.from("organizations").select("id").eq("app_id", "org-the-enjoye").maybeSingle();
     diagnostic.org_match = orgRow.data ? String(orgRow.data.id) === orgId : null;
   } catch { diagnostic.org_match = null; }
-  return { keys: [...keys].filter(Boolean), resolved: Boolean(customer), customerId: customer?.id ?? null, diagnostic };
+  return { keys: [...keys].filter(Boolean), resolved: Boolean(customer), customerId: customer?.id ?? null, linkCandidate, diagnostic };
 }
 
 function isMissingRedemptionSetup(error: { code?: string; message?: string } | null): boolean {
@@ -688,7 +725,7 @@ export async function GET(req: Request) {
       return reply({ error: "會員姓名或電話太長" }, 400);
     const resolved = customerId
       ? await memberKeysForCustomer(db, auth.orgId, customerId, { phone: memberPhone, name: memberName }, auth)
-      : { keys: [memberKey], resolved: true, customerId: null, diagnostic: null };
+      : { keys: [memberKey], resolved: true, customerId: null, linkCandidate: null, diagnostic: null };
     const memberKeys = resolved.keys;
     const wallet = await db
       .from("ticket_wallet_entries")
@@ -751,6 +788,12 @@ export async function GET(req: Request) {
         : !resolved.customerId && financeReady
           ? "找不到這位會員的財務資料，買堂數金額無法寫入收款紀錄，先不要收款。請確認會員電話後再試。"
           : purchaseSetupMessage,
+      linkPrompt: resolved.linkCandidate
+        ? {
+            ...resolved.linkCandidate,
+            canLink: DESIGN_ROLES.includes(auth.role),
+          }
+        : null,
       wallet: (wallet.data ?? []).map((row) => ({
         id: row.id,
         memberKey: row.member_key,
@@ -819,6 +862,70 @@ export async function POST(req: Request) {
       },
       409,
     );
+
+  if (x.action === "linkCustomer") {
+    // 員工以領票電話找到票、確認同一人後，把店內結帳紀錄與會員紀錄連結起來，
+    // 下次找票與財務分頁自動對到。限 OWNER/MANAGER（actionRoles 預設 DESIGN_ROLES）。
+    // 證據用既有 TRUSTED_MEMBER_RECORD＋MANAGER_REVIEW，不新增證據種類、不跑 SQL。
+    const sourceKey = String(x.customerId ?? "").trim();
+    const phone = String(x.memberPhone ?? "").trim();
+    const name = String(x.memberName ?? "").trim();
+    if (sourceKey.length < 8 || sourceKey.length > 120)
+      return reply({ error: "這筆結帳紀錄編號無法連結，請找主管處理。" }, 400);
+    if (canonicalPhone(phone).length < 8 || !name)
+      return reply({ error: "缺少領票電話或客人姓名，無法確認是否同一人，先不要連結。" }, 400);
+    if (!uuidPattern.test(auth.authUserId))
+      return reply({ error: "登入身分不完整，無法記錄連結確認人，請重新登入後再試。" }, 403);
+    // 伺服器重新以電話反查，不信任前端傳來的會員編號。
+    const resolved = await memberKeysForCustomer(
+      db, auth.orgId, sourceKey, { phone, name }, auth,
+    );
+    if (!resolved.linkCandidate || !resolved.customerId)
+      return reply({ error: "電話或姓名對不到唯一一位會員，為避免連錯人，先不要連結。" }, 409);
+    const financeCustomerId = resolved.customerId;
+    const existingBySource = await db
+      .from("booking_source_customer_links")
+      .select("finance_booking_customer_id")
+      .eq("organization_id", auth.orgId)
+      .eq("source_customer_key", sourceKey)
+      .eq("status", "ACTIVE")
+      .limit(2);
+    if (existingBySource.error) return reply({ error: "無法確認既有連結，先不要連結。" }, 503);
+    if (existingBySource.data?.length) {
+      return existingBySource.data[0]!.finance_booking_customer_id === financeCustomerId
+        ? reply({ linked: true, alreadyLinked: true, message: "已經連結好了，下次票會自動出現。" })
+        : reply({ error: "這筆紀錄已連結到另一位客人，為避免連錯人已擋下，請找主管處理。" }, 409);
+    }
+    const existingByFinance = await db
+      .from("booking_source_customer_links")
+      .select("source_customer_key")
+      .eq("organization_id", auth.orgId)
+      .eq("finance_booking_customer_id", financeCustomerId)
+      .eq("status", "ACTIVE")
+      .limit(2);
+    if (existingByFinance.error) return reply({ error: "無法確認既有連結，先不要連結。" }, 503);
+    if (existingByFinance.data?.length)
+      return reply({ error: "這位會員已連結到另一筆紀錄，為避免連錯人已擋下，請找主管處理。" }, 409);
+    const inserted = await db.from("booking_source_customer_links").insert({
+      organization_id: auth.orgId,
+      source_customer_key: sourceKey,
+      finance_booking_customer_id: financeCustomerId,
+      evidence_kind: "TRUSTED_MEMBER_RECORD",
+      reason: "員工以領票電話找到票並確認為同一位客人後連結",
+      confirmed_by_staff_id: auth.staffId,
+      confirmed_by_auth_user_id: auth.authUserId,
+      confirmed_at: new Date().toISOString(),
+      status: "ACTIVE",
+      link_origin: "MANAGER_REVIEW",
+    });
+    if (inserted.error) {
+      // 唯一索引擋下代表剛被連結（競態），不覆寫、不假裝成功。
+      if (inserted.error.code === "23505")
+        return reply({ error: "這筆紀錄剛被連結，為避免連錯人已擋下，請重新整理確認。" }, 409);
+      return reply({ error: "連結失敗，資料沒有寫入，請稍後再試或找主管處理。" }, 503);
+    }
+    return reply({ linked: true, message: "連結好了，下次這位客人的票會自動出現。" });
+  }
 
   if (x.action === "listCourses") {
     return listTicketCourses(db, auth);

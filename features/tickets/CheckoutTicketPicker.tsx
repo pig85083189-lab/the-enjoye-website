@@ -112,6 +112,14 @@ export function CheckoutTicketPicker({
   // phone=0 booking=not_found），員工輸入客人領票電話重新查票。
   const [lookupPhoneInput, setLookupPhoneInput] = useState(memberPhone);
   const [appliedLookupPhone, setAppliedLookupPhone] = useState("");
+  // 自動連結確認卡：打領票電話找到票、電話唯一且姓名一致時伺服器才給。
+  const [linkPrompt, setLinkPrompt] = useState<{
+    name: string;
+    maskedPhone: string;
+    canLink: boolean;
+  } | null>(null);
+  const [linkState, setLinkState] = useState<"idle" | "linking" | "linked" | "dismissed">("idle");
+  const [linkMessage, setLinkMessage] = useState("");
   const effectivePhone = appliedLookupPhone || memberPhone;
   const kindsKey = kinds.join(",");
   const linesKey = JSON.stringify(lines);
@@ -120,6 +128,9 @@ export function CheckoutTicketPicker({
     setPurchaseMessage("");
     setLookupPhoneInput(memberPhone);
     setAppliedLookupPhone("");
+    setLinkPrompt(null);
+    setLinkState("idle");
+    setLinkMessage("");
     // memberPhone 隨結帳客人切換，輸入框預填已知電話
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerId]);
@@ -159,6 +170,15 @@ export function CheckoutTicketPicker({
           typeof data.coursePurchaseSetupMessage === "string"
             ? data.coursePurchaseSetupMessage
             : "",
+        );
+        setLinkPrompt(
+          data.linkPrompt && typeof data.linkPrompt === "object"
+            ? {
+                name: String(data.linkPrompt.name ?? ""),
+                maskedPhone: String(data.linkPrompt.maskedPhone ?? ""),
+                canLink: data.linkPrompt.canLink === true,
+              }
+            : null,
         );
         const rows = (Array.isArray(data.wallet) ? data.wallet : []) as WalletEntry[];
         setWallet(rows.filter((row) => kindsKey.split(",").includes(row.ticket.kind)));
@@ -374,6 +394,39 @@ export function CheckoutTicketPicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, linesKey, wallet, courseMode, isCoursePriceTicket, todayTicketBlockedReason]);
 
+  const confirmLink = async () => {
+    setLinkState("linking");
+    setLinkMessage("");
+    try {
+      const response = await fetch("/api/staff/tickets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({
+          action: "linkCustomer",
+          customerId,
+          memberPhone: appliedLookupPhone,
+          memberName,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setLinkState("idle");
+        setLinkMessage(data.error || "連結失敗，資料沒有寫入，請稍後再試。");
+        return;
+      }
+      setLinkState("linked");
+      setLinkMessage(
+        typeof data.message === "string" && data.message
+          ? data.message
+          : "連結好了，下次這位客人的票會自動出現。",
+      );
+    } catch {
+      setLinkState("idle");
+      setLinkMessage("連結失敗，資料沒有寫入，請確認網路後再試。");
+    }
+  };
+
   if (!customerId) return null;
 
   return (
@@ -430,6 +483,51 @@ export function CheckoutTicketPicker({
         </>
       ) : (
         <>
+          {appliedLookupPhone && linkPrompt && linkState !== "dismissed" ? (
+            <div className="space-y-2 rounded-lg border border-[#d9c39a] bg-white/70 p-3">
+              {linkState === "linked" ? (
+                <p role="status" className="text-sm font-medium">
+                  {linkMessage}
+                </p>
+              ) : (
+                <>
+                  <p className="text-sm font-semibold">這是同一位客人嗎？</p>
+                  <p className="text-sm">
+                    會員紀錄：{linkPrompt.name}（{linkPrompt.maskedPhone}）。連結後下次結帳票會自動出現，不用再打電話找票。
+                  </p>
+                  {linkPrompt.canLink ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={disabled || linkState === "linking"}
+                        className="min-h-10 rounded-lg bg-[#a35d6a] px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
+                        onClick={confirmLink}
+                      >
+                        {linkState === "linking" ? "連結中…" : "是同一人，連結起來"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled || linkState === "linking"}
+                        className="min-h-10 rounded-lg border border-border bg-surface px-4 py-2 text-sm disabled:opacity-40"
+                        onClick={() => setLinkState("dismissed")}
+                      >
+                        不是，先不要
+                      </button>
+                      {linkMessage ? (
+                        <p role="status" className="text-sm">
+                          {linkMessage}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <p role="status" className="text-sm">
+                      連結客人紀錄需要主管操作，請請主管登入後再連結；這次可以先選票結帳。
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          ) : null}
           <label className="block text-sm">
             選票券
             <select

@@ -48,7 +48,9 @@ export async function GET(request: Request) {
   let resolvedCustomers = customers;
   let linkedBookingFinanceId: string | null = null;
   // Normal customer management may use the booking-system UUID rather than
-  // the finance customer's app_id. Resolve only an active, verified source link.
+  // the finance customer's app_id. Resolve only an active source link whose
+  // evidence is LINE-verified or manager-reviewed (staff confirmed the same
+  // person by the ticket phone at checkout). Never match by name/phone here.
   if (!customers?.length) {
     const { data: links, error: linkError } = await db
       .from("booking_source_customer_links")
@@ -56,7 +58,7 @@ export async function GET(request: Request) {
       .eq("organization_id", organization[0]!.id)
       .eq("source_customer_key", customerId)
       .eq("status", "ACTIVE")
-      .eq("evidence_kind", "LINE_VERIFIED_SESSION")
+      .in("evidence_kind", ["LINE_VERIFIED_SESSION", "CUSTOMER_PRESENT", "TRUSTED_MEMBER_RECORD"])
       .is("revoked_at", null)
       .limit(2);
     if (linkError) return fail(503, "無法確認預約顧客對應");
