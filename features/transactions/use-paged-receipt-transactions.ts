@@ -56,7 +56,7 @@ type ApiReceipt = {
     quantity: number;
     line_total_minor: number;
   }> | null;
-  payments?: Array<{ method: string; amount_minor: number }> | null;
+  payments?: Array<{ method: string; amount_minor: number; note?: string | null }> | null;
 };
 
 type ApiResult = {
