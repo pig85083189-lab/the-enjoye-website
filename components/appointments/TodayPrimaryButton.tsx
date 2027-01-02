@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { submitTreatmentRemoteCreate } from "@/features/treatments/use-treatment-remote-write";
 import { setAppointmentStatus } from "@/lib/appointment-store";
+import { emitTreatmentRemoteWriteRefresh } from "@/lib/treatments/treatment-write-refresh";
 import { TreatmentDuplicateError } from "@/lib/treatments/treatment-write-errors";
 import { clearDraft, createEmptyDraft, loadDraft, saveDraft } from "@/lib/treatment-draft";
 import type { TodayPrimaryAction } from "@/lib/today/today-actions";
@@ -59,6 +60,15 @@ export function TodayPrimaryButton({
         if (!response.ok) {
           throw new Error(result?.error || "取消開始失敗，請再按一次。");
         }
+        // Same invalidation signal start-service emits: remote treatment
+        // lists (Today cards/counts, calendar quick view) refetch, the
+        // deleted draft drops out, and the card returns to 已到店／開始服務
+        // immediately instead of staying 服務中 until a manual reload.
+        emitTreatmentRemoteWriteRefresh({
+          organizationId: appointment.organizationId,
+          customerId: appointment.customerId,
+          appointmentId: appointment.id,
+        });
       } else {
         const draft = loadDraft(appointment.organizationId, appointment.id);
         if (draft && !isEmptyLocalDraft(draft)) {
@@ -218,6 +228,11 @@ export function TodayPrimaryButton({
       {error ? (
         <p className="mt-1 text-xs text-red-700" role="alert">
           {error}
+        </p>
+      ) : null}
+      {cancelStartMessage ? (
+        <p className="mt-1 text-xs text-red-700" role="alert">
+          {cancelStartMessage}
         </p>
       ) : null}
     </div>
