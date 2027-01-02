@@ -393,6 +393,9 @@ export function TodayDashboard({
                     commerceRemoteRead={commerceRemoteReadPilot}
                     allowCheckout={checkoutAllowed}
                     paidAppointmentIds={paidAppointmentIds}
+                    canCancelStart={["OWNER", "MANAGER"].includes(
+                      (membership?.role ?? "").toUpperCase(),
+                    )}
                   />
                 </div>
               );

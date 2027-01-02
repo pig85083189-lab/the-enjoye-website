@@ -49,6 +49,7 @@ import {
   subscribeTreatmentDrafts,
 } from "@/lib/treatment-draft";
 import { cn, MEMBERSHIP_LABEL } from "@/lib/utils";
+import { useOrganization } from "@/lib/tenant/OrganizationContext";
 import { WORKSPACE_RADIUS_CLASS } from "./grid-shared";
 
 const membershipTone = {
@@ -92,6 +93,7 @@ export function AppointmentQuickView({
   onRequestNoShow,
   onTransition,
 }: AppointmentQuickViewProps) {
+  const { membership: staffMembership } = useOrganization();
   useSyncExternalStore(subscribeCommerce, getCommerceRevision, () => "");
   useSyncExternalStore(
     subscribeTreatmentDrafts,
@@ -383,6 +385,10 @@ export function AppointmentQuickView({
               appointment={legacy}
               action={primary}
               treatmentRemoteRead={treatmentRemoteReadPilot}
+              canCancelStart={["OWNER", "MANAGER"].includes(
+                (staffMembership?.role ?? "").toUpperCase(),
+              )}
+              isPaid={Boolean(paidAppointmentIds?.has(item.id))}
               className="h-[50px] min-h-[50px] w-full rounded-full text-[15px]"
             />
           ) : null}

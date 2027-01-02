@@ -34,6 +34,7 @@ interface AppointmentCardProps {
   commerceRemoteRead?: boolean;
   allowCheckout?: boolean;
   paidAppointmentIds?: ReadonlyMap<string, string>;
+  canCancelStart?: boolean;
 }
 
 const membershipTone = {
@@ -51,6 +52,7 @@ export function AppointmentCard({
   commerceRemoteRead = false,
   allowCheckout,
   paidAppointmentIds,
+  canCancelStart = false,
 }: AppointmentCardProps) {
   useSyncExternalStore(subscribeCommerce, getCommerceRevision, () => "");
   useSyncExternalStore(
@@ -163,6 +165,8 @@ export function AppointmentCard({
               appointment={appointment}
               action={primary}
               treatmentRemoteRead={treatmentRemoteRead}
+              canCancelStart={canCancelStart}
+              isPaid={isPaid}
             />
           )}
           <Link
