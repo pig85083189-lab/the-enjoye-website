@@ -452,7 +452,7 @@ export function CheckoutPanel({
   const [pendingTicket,setPendingTicket]=useState<{transactionId:string;transactionNumber:string;choice:CheckoutTicketChoice;lines:{name:string;unitPrice:number;quantity:number}[]}|null>(null);
   async function finishTicketRedemption(p:{transactionId:string;transactionNumber:string;choice:CheckoutTicketChoice;lines:{name:string;unitPrice:number;quantity:number}[]}){
     const response=await fetch("/api/staff/tickets",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({
-      action:"redeem",walletEntryId:p.choice.walletEntryId,customerId:checkoutCustomerId,memberPhone:item.customerPhone||customer?.phone||"",memberName:item.customerName||customer?.name||"",
+      action:"redeem",walletEntryId:p.choice.walletEntryId,customerId:checkoutCustomerId,memberPhone:p.choice.lookupPhone||item.customerPhone||customer?.phone||"",memberName:item.customerName||customer?.name||"",
       checkoutReference:p.transactionNumber,paymentConfirmed:true,lines:p.lines,
     })});
     const data=await response.json().catch(()=>({}));
