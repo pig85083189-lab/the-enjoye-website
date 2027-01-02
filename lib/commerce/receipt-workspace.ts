@@ -59,7 +59,7 @@ export interface ReceiptWorkspaceRowInput {
     quantity: number;
     line_total_minor: number;
   }> | null;
-  payments?: Array<{ method: string; amount_minor: number }> | null;
+  payments?: Array<{ method: string; amount_minor: number; note?: string | null }> | null;
 }
 
 export interface ReceiptWorkspaceCustomer {
@@ -140,6 +140,7 @@ function mapPayments(row: ReceiptWorkspaceRowInput): TransactionPaymentSnapshot[
         id: `${row.id}:payment:${index}`,
         method,
         amount: Number.isFinite(payment.amount_minor) ? payment.amount_minor : 0,
+        note: payment.note?.trim() ? payment.note.trim() : undefined,
         paidAt: row.completed_at,
       },
     ];
