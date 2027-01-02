@@ -299,6 +299,10 @@ export function CheckoutPanel({
   const [mixedOther, setMixedOther] = useState("");
   const [mixedStored, setMixedStored] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  // 訂單備註：只記這一單，存在第一筆付款的 note（草稿→交易付款快照既有欄位）。
+  const [orderNoteState, setOrderNoteState] = useState<{ key: string; value: string }>({ key: "", value: "" });
+  const savedOrderNote = liveDraft?.payments.find((payment) => payment.note?.trim())?.note ?? "";
+  const orderNote = orderNoteState.key === (liveDraft?.id ?? "") ? orderNoteState.value : savedOrderNote;
   const [walletNonce, setWalletNonce] = useState(0);
   const [remoteWallet, setRemoteWallet] = useState<RemoteStoredValueWallet>({
     status: "idle",
@@ -475,7 +479,8 @@ export function CheckoutPanel({
     if(!window.confirm(`確認收款 ${formatTwd(combinedTotal)}？今天療程 ${formatTwd(total)} + 買 ${quantity} 堂 ${formatTwd(purchaseTotal)}。`)) return;
     setSubmitting(true); setError("");
     try{
-      const bundle=await submitCommerceRemoteSettle({draftId:liveDraft.id,expectedUpdatedAt:liveDraft.updatedAt});
+      const draftWithNote=await saveOrderNoteIfNeeded(liveDraft);
+      const bundle=await submitCommerceRemoteSettle({draftId:draftWithNote.id,expectedUpdatedAt:draftWithNote.updatedAt});
       setEditedRemoteDraft(bundle.draft);
       setWalletNonce((nonce)=>nonce+1);
       if(!bundle.transaction) throw new Error("療程結帳待確認，勿再收款。請查交易紀錄。");
@@ -628,10 +633,11 @@ export function CheckoutPanel({
       const next = await submitCommerceRemoteSaveDraft({
         draftId: liveDraft.id,
         expectedUpdatedAt: liveDraft.updatedAt,
-        payments: payments.map((payment) => ({
+        payments: payments.map((payment, index) => ({
           id: "",
           method: payment.method,
           amount: payment.amount,
+          note: index === 0 ? orderNote.trim() || undefined : undefined,
         })),
         discounts: liveDraft.discounts,
       });
@@ -652,6 +658,32 @@ export function CheckoutPanel({
       payments: liveDraft.payments,
       discounts,
     });
+    setEditedRemoteDraft(next.draft);
+    return next.draft;
+  }
+
+  // 確認收款前把訂單備註寫進草稿第一筆付款；存不進去就擋下收款（fail-closed），
+  // 不要收了錢才發現備註沒存到。備註留空且原本也沒備註時不做任何事。
+  async function saveOrderNoteIfNeeded(draft: CheckoutDraft): Promise<CheckoutDraft> {
+    const note = orderNote.trim();
+    const saved = draft.payments.find((payment) => payment.note?.trim())?.note?.trim() ?? "";
+    if (note === saved) return draft;
+    if (!draft.payments.length) {
+      throw new Error("訂單備註需要先選付款方式才能儲存，請先選付款方式再確認收款。");
+    }
+    const next = await submitCommerceRemoteSaveDraft({
+      draftId: draft.id,
+      expectedUpdatedAt: draft.updatedAt,
+      payments: draft.payments.map((payment, index) => ({
+        ...payment,
+        note: index === 0 ? note || undefined : undefined,
+      })),
+      discounts: draft.discounts,
+    });
+    const stored = next.draft.payments.find((payment) => payment.note?.trim())?.note?.trim() ?? "";
+    if (stored !== note) {
+      throw new Error("訂單備註儲存失敗，尚未收款，請重新整理後再試。");
+    }
     setEditedRemoteDraft(next.draft);
     return next.draft;
   }
@@ -1854,6 +1886,26 @@ export function CheckoutPanel({
               已用其他優惠，取消後才能買堂數。
             </p>
           ) : null}
+          {!readOnly && commerceRemoteWrite && liveDraft && !selectedRemotePackageId ? (
+            <label className="mb-2 block">
+              <span className="mb-1 block text-[12px] font-medium text-secondary-text">訂單備註（只記這一單，可留空）</span>
+              <textarea
+                data-checkout-order-note
+                value={orderNote}
+                maxLength={500}
+                rows={2}
+                disabled={submitting || activityAwardActive || componentActive || courseWalletActive}
+                placeholder={activityAwardActive || componentActive || courseWalletActive ? "此優惠結帳不支援訂單備註" : "例：這次刷卡分期、客人下次補差額…"}
+                onChange={(event) => setOrderNoteState({ key: liveDraft.id, value: event.target.value })}
+                className="w-full resize-none rounded-xl border border-border bg-white px-3 py-2 text-[13px] text-text outline-none focus:border-[#C56B70] disabled:opacity-50"
+              />
+            </label>
+          ) : readOnly && transaction?.payments.find((payment) => payment.note?.trim()) ? (
+            <div className="mb-2 rounded-xl bg-[#F6F1EE] px-3 py-2 text-[13px] text-text">
+              <span className="font-medium">訂單備註：</span>
+              {transaction.payments.find((payment) => payment.note?.trim())?.note}
+            </div>
+          ) : null}
           {pendingCoursePurchase ? (
             <div className="space-y-2">
               <p className="text-[12px] text-secondary-text">已收款 {formatTwd(pendingCoursePurchase.combinedTotal)} · 堂數未入帳</p>
@@ -1928,8 +1980,9 @@ export function CheckoutPanel({
                   if (formalRequest.current?.draftId!==liveDraft.id)
                     formalRequest.current={draftId:liveDraft.id,checkoutId:crypto.randomUUID()};
                   setSubmitting(true);
-                  void submitCommerceRemoteSettle({draftId:liveDraft.id,expectedUpdatedAt:liveDraft.updatedAt,
-                    courseBag:{checkoutId:formalRequest.current.checkoutId,selections}})
+                  void saveOrderNoteIfNeeded(liveDraft).then(draftWithNote =>
+                    submitCommerceRemoteSettle({draftId:draftWithNote.id,expectedUpdatedAt:draftWithNote.updatedAt,
+                    courseBag:{checkoutId:formalRequest.current!.checkoutId,selections}}))
                     .then(bundle=>{
                       setEditedRemoteDraft(bundle.draft);
                       if(bundle.transaction) onCompleted?.(bundle.transaction.id);
@@ -1984,15 +2037,16 @@ export function CheckoutPanel({
                     if (trialApplied && (ticketChoice || selectedVouchers.length || selectedRemotePackageId || liveDraft.packageRedemption || hasFormalSelection)) {
                       throw new Error("已選體驗價，不能同時用票券、折扣或套票，先不要收款。");
                     }
+                    const draftWithNote = await saveOrderNoteIfNeeded(liveDraft);
                     return packagePurchase
                     ? submitCommerceRemotePackagePurchaseByAppId({
-                        draftId: liveDraft.id,
-                        expectedUpdatedAt: liveDraft.updatedAt,
+                        draftId: draftWithNote.id,
+                        expectedUpdatedAt: draftWithNote.updatedAt,
                         packageDefinitionAppId: packagePurchase.referenceId ?? "",
                       })
                     : submitCommerceRemoteSettle({
-                        draftId: liveDraft.id,
-                        expectedUpdatedAt: liveDraft.updatedAt,
+                        draftId: draftWithNote.id,
+                        expectedUpdatedAt: draftWithNote.updatedAt,
                         trial: trialApplied,
                       });
                   })()
