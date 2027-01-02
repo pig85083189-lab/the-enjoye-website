@@ -227,7 +227,7 @@ export async function resolveFinanceCustomer(
     orgId,
     orgAppId,
     financeIds: [...financeIds],
-    primaryFinanceId,
+    primaryFinanceId: primaryFinanceId ?? [...financeIds][0]!,
     keys: [...keys],
   };
 }
