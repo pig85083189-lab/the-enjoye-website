@@ -192,7 +192,9 @@ export function customerFromRemoteRow(
   const birthday = birthdayFromRemoteDate(row.birthday);
   const now = row.updated_at;
   return {
-    id: row.app_id,
+    // LINE 客人 app_id 可能為 null：用 db uuid 當 id，與預約 customerId
+    // （identity catalog 同樣以 uuid 代替）對得起來，結帳才帶得到電話。
+    id: row.app_id || row.id,
     organizationId: organizationAppId,
     name: row.full_name,
     phone: row.phone ?? "",

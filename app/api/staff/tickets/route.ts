@@ -225,11 +225,79 @@ function memberKeyMatches(keys: string[], memberKey: string): boolean {
   return keys.some((key) => canonicalPhone(key) === targetPhone);
 }
 
+
+/** Booking 同一家店的 organization db id（與課程清單同一套對應）。 */
+async function resolveBookingOrgId(
+  db: Db,
+  auth: { orgId: string; organizationKey: string },
+): Promise<{ booking: NonNullable<ReturnType<typeof bookingCoursesClient>>; orgDbId: string } | null> {
+  const booking = bookingCoursesClient();
+  if (!booking) return null;
+  const key = auth.organizationKey;
+  const byKey = uuidPattern.test(key)
+    ? await booking.from("organizations").select("id").eq("id", key).limit(2)
+    : await booking.from("organizations").select("id").eq("app_id", key).limit(2);
+  if (!byKey.error && byKey.data?.length === 1)
+    return { booking, orgDbId: String(byKey.data[0].id) };
+  const financeOrg = await db
+    .from("organizations")
+    .select("app_id")
+    .eq("id", auth.orgId)
+    .maybeSingle();
+  const appId = typeof financeOrg.data?.app_id === "string" ? financeOrg.data.app_id : "";
+  if (!appId) return null;
+  const byAppId = await booking
+    .from("organizations")
+    .select("id")
+    .eq("app_id", appId)
+    .limit(2);
+  if (!byAppId.error && byAppId.data?.length === 1)
+    return { booking, orgDbId: String(byAppId.data[0].id) };
+  return null;
+}
+
+/**
+ * 用結帳的 customerId（Booking 客人 app_id 或 db uuid）查 Booking 客人電話。
+ * 只查同一家店、唯一一筆才回傳；任何失敗都回 null，找票維持未解析。
+ */
+async function bookingCustomerHints(
+  db: Db,
+  auth: { orgId: string; organizationKey: string },
+  customerId: string,
+): Promise<{ phone: string; name: string } | null> {
+  try {
+    const resolved = await resolveBookingOrgId(db, auth);
+    if (!resolved) return null;
+    const { booking, orgDbId } = resolved;
+    const select = "id,app_id,full_name,phone";
+    const byAppId = await booking
+      .from("customers").select(select)
+      .eq("organization_id", orgDbId).eq("app_id", customerId).limit(2);
+    let rows = (!byAppId.error && byAppId.data ? byAppId.data : []) as Record<string, unknown>[];
+    if (!rows.length && uuidPattern.test(customerId)) {
+      const byId = await booking
+        .from("customers").select(select)
+        .eq("organization_id", orgDbId).eq("id", customerId).limit(2);
+      rows = (!byId.error && byId.data ? byId.data : []) as Record<string, unknown>[];
+    }
+    if (rows.length !== 1) return null;
+    const phone = typeof rows[0]!.phone === "string" ? rows[0]!.phone.trim() : "";
+    if (canonicalPhone(phone).length < 8) return null;
+    return {
+      phone,
+      name: typeof rows[0]!.full_name === "string" ? rows[0]!.full_name.trim() : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function memberKeysForCustomer(
   db: Db,
   orgId: string,
   customerId: string,
   hints: { phone?: string; name?: string } = {},
+  auth?: { orgId: string; organizationKey: string },
 ): Promise<{ keys: string[]; resolved: boolean; customerId: string | null }> {
   const keys = new Set<string>([customerId]);
   for (const variant of phoneVariants(hints.phone)) keys.add(variant);
@@ -264,6 +332,18 @@ async function memberKeysForCustomer(
         .eq("organization_id", orgId)
         .eq("id", link.data[0]!.finance_booking_customer_id).limit(2);
       if (!mapped.error && mapped.data?.length === 1) customer = mapped.data[0] as CustomerRow;
+    }
+  }
+
+  if (!customer && auth && canonicalPhone(hints.phone).length < 8) {
+    // 結帳沒帶電話時（例如 LINE 客人 app_id 為 null，前端客人對照沒中），
+    // 用 customerId 去 Booking 客人資料查電話，再走下面的 Finance 反查。
+    // 同一家店範圍、唯一一筆才用；查不到維持未解析，不亂配。
+    const bookingHints = await bookingCustomerHints(db, auth, customerId);
+    if (bookingHints?.phone) {
+      hints = { phone: bookingHints.phone, name: hints.name?.trim() || bookingHints.name };
+      for (const variant of phoneVariants(hints.phone)) keys.add(variant);
+      if (hints.name?.trim()) keys.add(hints.name.trim());
     }
   }
 
@@ -556,7 +636,7 @@ export async function GET(req: Request) {
     if (memberKey.length > 120 || memberPhone.length > 40 || memberName.length > 120)
       return reply({ error: "會員姓名或電話太長" }, 400);
     const resolved = customerId
-      ? await memberKeysForCustomer(db, auth.orgId, customerId, { phone: memberPhone, name: memberName })
+      ? await memberKeysForCustomer(db, auth.orgId, customerId, { phone: memberPhone, name: memberName }, auth)
       : { keys: [memberKey], resolved: true, customerId: null };
     const memberKeys = resolved.keys;
     const wallet = await db
@@ -1552,7 +1632,7 @@ export async function POST(req: Request) {
       const { keys } = await memberKeysForCustomer(db, auth.orgId, redeemCustomerId, {
         phone: redeemPhone,
         name: redeemName,
-      });
+      }, auth);
       if (!memberKeyMatches(keys, wallet.data.member_key))
         return reply({ error: "這張票不是這位會員的，不能使用。請確認結帳會員電話和發券時填的電話相同。" }, 403);
       memberKey = wallet.data.member_key;
@@ -1675,7 +1755,7 @@ export async function POST(req: Request) {
     if (purchaseCustomerId) {
       const phone = typeof x.memberPhone === "string" ? x.memberPhone.trim() : "";
       const name = typeof x.memberName === "string" ? x.memberName.trim() : "";
-      const { keys, customerId: resolvedCustomerId } = await memberKeysForCustomer(db, auth.orgId, purchaseCustomerId, { phone, name });
+      const { keys, customerId: resolvedCustomerId } = await memberKeysForCustomer(db, auth.orgId, purchaseCustomerId, { phone, name }, auth);
       financeCustomerId = resolvedCustomerId;
       if (!memberKeyMatches(keys, wallet.data.member_key))
         return reply({ error: "這張票不是這位會員的，不能使用。請確認結帳會員電話和發券時填的電話相同。" }, 403);
