@@ -260,17 +260,19 @@ async function resolveBookingOrgId(
  * 用結帳的 customerId（Booking 客人 app_id 或 db uuid）查 Booking 客人電話。
  * 只查同一家店、唯一一筆才回傳；任何失敗都回 null，找票維持未解析。
  */
+type BookingHintStatus = "not_needed" | "found" | "org_unresolved" | "not_found" | "ambiguous";
+
 async function bookingCustomerHints(
   db: Db,
   auth: { orgId: string; organizationKey: string },
   customerId: string,
-): Promise<{ phone: string; name: string } | null> {
+): Promise<{ phone: string; name: string; status: BookingHintStatus }> {
   try {
     const resolved = await resolveBookingOrgId(db, auth);
     if (!resolved) {
       // 只記錄原因代碼，不記錄客人個資，方便之後定位組織對應失敗。
       console.warn("[tickets] bookingCustomerHints: booking_org_unresolved");
-      return null;
+      return { phone: "", name: "", status: "org_unresolved" };
     }
     const { booking, orgDbId } = resolved;
     const select = "id,app_id,full_name,phone";
@@ -299,16 +301,18 @@ async function bookingCustomerHints(
           ? "[tickets] bookingCustomerHints: customer_not_found_in_booking_org"
           : "[tickets] bookingCustomerHints: ambiguous_customer_match",
       );
-      return null;
+      return { phone: "", name: "", status: rows.length === 0 ? "not_found" : "ambiguous" };
     }
     const phone = typeof rows[0]!.phone === "string" ? rows[0]!.phone.trim() : "";
-    if (canonicalPhone(phone).length < 8) return null;
+    if (canonicalPhone(phone).length < 8)
+      return { phone: "", name: "", status: "not_found" };
     return {
       phone,
       name: typeof rows[0]!.full_name === "string" ? rows[0]!.full_name.trim() : "",
+      status: "found",
     };
   } catch {
-    return null;
+    return { phone: "", name: "", status: "org_unresolved" };
   }
 }
 
@@ -318,7 +322,26 @@ async function memberKeysForCustomer(
   customerId: string,
   hints: { phone?: string; name?: string } = {},
   auth?: { orgId: string; organizationKey: string },
-): Promise<{ keys: string[]; resolved: boolean; customerId: string | null }> {
+): Promise<{
+  keys: string[];
+  resolved: boolean;
+  customerId: string | null;
+  diagnostic: {
+    phone_hint_present: boolean;
+    booking_hint_status: BookingHintStatus;
+    org_match: boolean | null;
+    name_match: boolean | null;
+    reverse_lookup_rows: number | null;
+  };
+}> {
+  // 診斷碼：不含姓名電話 uuid，只回布林/狀態/筆數，供截圖一次定位。
+  const diagnostic = {
+    phone_hint_present: canonicalPhone(hints.phone).length >= 8,
+    booking_hint_status: "not_needed" as BookingHintStatus,
+    org_match: null as boolean | null,
+    name_match: null as boolean | null,
+    reverse_lookup_rows: null as number | null,
+  };
   const keys = new Set<string>([customerId]);
   for (const variant of phoneVariants(hints.phone)) keys.add(variant);
   if (hints.name?.trim()) keys.add(hints.name.trim());
@@ -360,7 +383,8 @@ async function memberKeysForCustomer(
     // 用 customerId 去 Booking 客人資料查電話，再走下面的 Finance 反查。
     // 同一家店範圍、唯一一筆才用；查不到維持未解析，不亂配。
     const bookingHints = await bookingCustomerHints(db, auth, customerId);
-    if (bookingHints?.phone) {
+    diagnostic.booking_hint_status = bookingHints.status;
+    if (bookingHints.phone) {
       hints = { phone: bookingHints.phone, name: hints.name?.trim() || bookingHints.name };
       for (const variant of phoneVariants(hints.phone)) keys.add(variant);
       if (hints.name?.trim()) keys.add(hints.name.trim());
@@ -392,9 +416,11 @@ async function memberKeysForCustomer(
         }
       }
       const unique = [...new Map(rows.map((row) => [row.id, row])).values()];
+      diagnostic.reverse_lookup_rows = unique.length;
       if (unique.length === 1) {
         const hintName = hints.name?.trim() ?? "";
         const foundName = String(unique[0]!.full_name ?? "").trim();
+        diagnostic.name_match = !hintName || !foundName ? null : hintName === foundName;
         if (!hintName || !foundName || hintName === foundName) customer = unique[0]!;
       }
     }
@@ -406,7 +432,12 @@ async function memberKeysForCustomer(
     for (const variant of phoneVariants(customer.phone)) keys.add(variant);
     if (customer.full_name) keys.add(String(customer.full_name).trim());
   }
-  return { keys: [...keys].filter(Boolean), resolved: Boolean(customer), customerId: customer?.id ?? null };
+  // org_match：authorizedOrg 是否等於正式店 org-the-enjoye 對應 uuid（只回布林）。
+  try {
+    const orgRow = await db.from("organizations").select("id").eq("app_id", "org-the-enjoye").maybeSingle();
+    diagnostic.org_match = orgRow.data ? String(orgRow.data.id) === orgId : null;
+  } catch { diagnostic.org_match = null; }
+  return { keys: [...keys].filter(Boolean), resolved: Boolean(customer), customerId: customer?.id ?? null, diagnostic };
 }
 
 function isMissingRedemptionSetup(error: { code?: string; message?: string } | null): boolean {
@@ -657,7 +688,7 @@ export async function GET(req: Request) {
       return reply({ error: "會員姓名或電話太長" }, 400);
     const resolved = customerId
       ? await memberKeysForCustomer(db, auth.orgId, customerId, { phone: memberPhone, name: memberName }, auth)
-      : { keys: [memberKey], resolved: true, customerId: null };
+      : { keys: [memberKey], resolved: true, customerId: null, diagnostic: null };
     const memberKeys = resolved.keys;
     const wallet = await db
       .from("ticket_wallet_entries")
@@ -691,7 +722,11 @@ export async function GET(req: Request) {
         setupRequired: false,
         wallet: [],
         message:
-          "系統在會員資料裡查不到這位客人，所以找不到他的票。請先跟客人確認當初抽獎／領票時填的電話，再確認結帳選的是電話正確的那筆會員紀錄；如果店裡有另一筆同一個人、電話正確的紀錄，改選那筆再回來選票。",
+          "系統在會員資料裡查不到這位客人，所以找不到他的票。請先跟客人確認當初抽獎／領票時填的電話，再確認結帳選的是電話正確的那筆會員紀錄；如果店裡有另一筆同一個人、電話正確的紀錄，改選那筆再回來選票。" +
+          (resolved.diagnostic
+            ? `（診斷碼 phone=${resolved.diagnostic.phone_hint_present ? 1 : 0} booking=${resolved.diagnostic.booking_hint_status} org=${resolved.diagnostic.org_match === null ? "?" : resolved.diagnostic.org_match ? 1 : 0} name=${resolved.diagnostic.name_match === null ? "?" : resolved.diagnostic.name_match ? 1 : 0} rows=${resolved.diagnostic.reverse_lookup_rows ?? "?"}）`
+            : ""),
+        diagnostic: resolved.diagnostic,
       });
     }
     const ticketIds = [...new Set((wallet.data ?? []).map((row) => row.ticket_definition_id))];
