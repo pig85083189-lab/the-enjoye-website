@@ -31,7 +31,9 @@ export async function resolveVoucherCustomer(organizationId:string,customerId:st
     const { data: linkRows, error: linkError } = await db.from("booking_source_customer_links")
       .select("organization_id, source_customer_key, finance_booking_customer_id, status, evidence_kind")
       .eq("organization_id", org.id)
-      .eq("source_customer_key", customerId.trim())
+      .or(checkoutCustomerKeyIsDbId(customerId)
+        ? `source_customer_key.eq.${customerId.trim()},finance_booking_customer_id.eq.${customerId.trim()}`
+        : `source_customer_key.eq.${customerId.trim()}`)
       .eq("status", "ACTIVE")
       .limit(2);
     if (linkError && identityRelationIsMissing(linkError.code)) return fail(404, "CUSTOMER_NOT_FOUND");
@@ -50,7 +52,7 @@ export async function resolveVoucherCustomer(organizationId:string,customerId:st
         evidenceKind: String(row.evidence_kind ?? ""),
       })),
     });
-    let resolvedFinanceId = financeCustomerId;
+    let resolvedFinanceId = financeCustomerId ?? (linkRows?.length === 1 ? String(linkRows[0].finance_booking_customer_id ?? "") || null : null);
     if (financeCustomerId) staffConfirmedLink = true;
     if (!resolvedFinanceId && checkoutCustomerKeyIsDbId(customerId)) {
       // The member booking database and finance database use distinct customer UUIDs.

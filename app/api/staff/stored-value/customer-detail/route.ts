@@ -4,6 +4,7 @@ import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
 import { customerFromRemoteRow } from "@/lib/persistence/customer-mapping";
 import { dbCustomerFromUnknown } from "@/lib/persistence/authenticated-customer-read-store";
+import { resolveFinanceCustomer } from "@/lib/customers/resolve-finance-customer-server";
 
 /**
  * Read a stored-value customer's profile from the same dedicated Beauty OS
@@ -30,89 +31,16 @@ export async function GET(request: Request) {
   const db = createBeautyOsFinanceClient();
   if (!db) return fail(503, "儲值資料來源無法使用");
 
-  const isUuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
-  // Organization may arrive as app_id or Finance uuid depending on entry point.
-  let orgQuery = db.from("organizations").select("id,app_id");
-  orgQuery = isUuid(organizationId) ? orgQuery.eq("id", organizationId) : orgQuery.eq("app_id", organizationId);
-  const { data: organization, error: orgError } = await orgQuery.limit(2);
-  if (orgError) return fail(503, "無法讀取店家資料", "CUSTOMER_DETAIL_ORG_FAILED");
-  if (organization?.length !== 1) return fail(404, "找不到目前店家，請重新整理後再試", "CUSTOMER_DETAIL_ORG_NOT_FOUND");
-  const orgAppId = organization[0]!.app_id ?? organizationId;
-
   const CUSTOMER_COLUMNS = "id,organization_id,app_id,full_name,phone,email,birthday,gender,line_user_id,source,membership_tier,is_vip,primary_staff_id,status,notes,created_at,updated_at";
-  // Identity resolution matches packages/overview and ticket lookup: the same
-  // person may be reached by Finance app_id, Finance uuid, checkout/booking
-  // source key, or LINE identity. Collect every linked finance id; never
-  // match by name/phone here.
-  const financeIds = new Set<string>();
-  let primaryFinanceId: string | null = null;
-  {
-    let q = db.from("customers").select(CUSTOMER_COLUMNS).eq("organization_id", organization[0]!.id);
-    q = isUuid(customerId) ? q.eq("id", customerId) : q.eq("app_id", customerId);
-    const { data: direct, error } = await q.limit(2);
-    if (error) return fail(503, "無法讀取顧客資料", "CUSTOMER_DETAIL_READ_FAILED");
-    if (direct?.length === 1) { primaryFinanceId = direct[0]!.id; financeIds.add(direct[0]!.id); }
-    if (direct && direct.length > 1) return fail(409, "顧客紀錄重複，請主管確認後再試", "CUSTOMER_DETAIL_AMBIGUOUS");
+  const resolved = await resolveFinanceCustomer(db, organizationId, customerId);
+  if (!resolved.ok) {
+    return fail(resolved.status, resolved.message,
+      resolved.code === "CUSTOMER_ORG_NOT_FOUND" ? "CUSTOMER_DETAIL_ORG_NOT_FOUND" : resolved.code);
   }
-  {
-    // Manager-reviewed / LINE-verified source link, both directions.
-    const { data: links, error } = await db
-      .from("booking_source_customer_links")
-      .select("finance_booking_customer_id,source_customer_key")
-      .eq("organization_id", organization[0]!.id)
-      .eq("status", "ACTIVE")
-      .in("evidence_kind", ["LINE_VERIFIED_SESSION", "CUSTOMER_PRESENT", "TRUSTED_MEMBER_RECORD"])
-      .is("revoked_at", null)
-      .or(isUuid(customerId)
-        ? `source_customer_key.eq.${customerId},finance_booking_customer_id.eq.${customerId}`
-        : `source_customer_key.eq.${customerId}`)
-      .limit(5);
-    if (error) return fail(503, "無法確認顧客連結", "CUSTOMER_DETAIL_LINK_FAILED");
-    for (const link of links ?? []) {
-      financeIds.add(link.finance_booking_customer_id);
-      if (!primaryFinanceId) primaryFinanceId = link.finance_booking_customer_id;
-    }
-  }
-  {
-    // LINE member identity, both directions; wallet identity preferred.
-    const { data: pairs, error } = await db
-      .from("member_booking_finance_identity_links")
-      .select("finance_customer_id,finance_confirmation_id,booking_customer_id")
-      .eq("organization_id", organization[0]!.id)
-      .is("revoked_at", null)
-      .or(isUuid(customerId)
-        ? `booking_customer_id.eq.${customerId},finance_customer_id.eq.${customerId}`
-        : `booking_customer_id.eq.${customerId}`)
-      .limit(5);
-    if (error) return fail(503, "無法確認 LINE 會員對應", "CUSTOMER_DETAIL_IDENTITY_FAILED");
-    for (const pair of pairs ?? []) {
-      const { data: confirmed, error: confirmationError } = await db
-        .from("member_finance_binding_challenges")
-        .select("id")
-        .eq("organization_id", organization[0]!.id)
-        .eq("id", pair.finance_confirmation_id)
-        .eq("confirmed_customer_id", pair.finance_customer_id)
-        .eq("status", "CONFIRMED")
-        .not("confirmed_at", "is", null)
-        .maybeSingle();
-      if (confirmationError) return fail(503, "無法確認會員綁定", "CUSTOMER_DETAIL_IDENTITY_FAILED");
-      if (!confirmed) continue;
-      financeIds.add(pair.finance_customer_id);
-      const { data: wallets, error: walletError } = await db
-        .from("customer_wallet_identities")
-        .select("wallet_customer_id")
-        .eq("organization_id", organization[0]!.id)
-        .eq("wallet_customer_id", pair.finance_customer_id)
-        .eq("status", "ACTIVE")
-        .limit(2);
-      if (walletError) return fail(503, "無法確認儲值身分", "CUSTOMER_DETAIL_IDENTITY_FAILED");
-      if (wallets?.length === 1) primaryFinanceId = pair.finance_customer_id;
-      else if (!primaryFinanceId) primaryFinanceId = pair.finance_customer_id;
-    }
-  }
-  if (!primaryFinanceId || financeIds.size === 0) {
-    return fail(404, "這位客人尚未與會員紀錄連結，請主管在結帳票券區輸入領票電話完成連結後再試", "CUSTOMER_DETAIL_NOT_LINKED");
-  }
+  const organization = [{ id: resolved.orgId, app_id: resolved.orgAppId }];
+  const orgAppId = resolved.orgAppId;
+  const primaryFinanceId = resolved.primaryFinanceId;
+  const financeIds = new Set(resolved.financeIds);
   const { data: resolvedCustomers, error: mappedError } = await db
     .from("customers").select(CUSTOMER_COLUMNS)
     .eq("organization_id", organization[0]!.id)

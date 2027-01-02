@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAuthenticatedStaffMembership } from "@/lib/staff-auth/server";
 import { canCheckout } from "@/lib/staff-auth/operational-capabilities";
 import { createBeautyOsFinanceClient } from "@/lib/supabase/beauty-os-finance";
+import { resolveFinanceCustomer, resolveFinanceOrganization } from "@/lib/customers/resolve-finance-customer-server";
 
 /** Finance-backed package catalogue and balances. No writes or local data. */
 export async function GET(request: Request) {
@@ -17,41 +18,17 @@ export async function GET(request: Request) {
   if (identity.status !== "ok" || !canCheckout(identity.membership)) return fail(403, "沒有查看套票的權限");
   const db = createBeautyOsFinanceClient();
   if (!db) return fail(503, "正式資料庫未設定");
-  const { data: org, error: orgError } = await db.from("organizations").select("id").eq("app_id", organizationId).limit(2);
-  if (orgError || org?.length !== 1) return fail(404, "找不到店家");
-  const orgId = org[0]!.id;
-  let financeCustomerId: string | null = null;
+  let orgId: string;
   const financeCustomerIds = new Set<string>();
   if (customerId) {
-    const { data: direct, error: directError } = await db.from("customers").select("id")
-      .eq("organization_id", orgId).eq("app_id", customerId).limit(2);
-    if (directError) return fail(503, "無法確認顧客");
-    if (direct?.length === 1) { financeCustomerId = direct[0]!.id; financeCustomerIds.add(direct[0]!.id); }
-    {
-      const { data: pairs, error: pairError } = await db.from("member_booking_finance_identity_links")
-        .select("finance_customer_id,finance_confirmation_id")
-        .eq("organization_id", orgId).eq("booking_customer_id", customerId)
-        .is("revoked_at", null).limit(2);
-      if (pairError) return fail(503, "無法確認會員身分");
-      if (pairs?.length === 1) {
-        const pair = pairs[0]!;
-        const { data: confirmed, error: confirmError } = await db.from("member_finance_binding_challenges")
-          .select("id").eq("organization_id", orgId).eq("id", pair.finance_confirmation_id)
-          .eq("confirmed_customer_id", pair.finance_customer_id)
-          .eq("status", "CONFIRMED").not("confirmed_at", "is", null).maybeSingle();
-        if (confirmError) return fail(503, "無法驗證會員身分");
-        if (confirmed) { financeCustomerId = pair.finance_customer_id; financeCustomerIds.add(pair.finance_customer_id); }
-      }
-    }
-    {
-      const { data: links, error: linkError } = await db.from("booking_source_customer_links")
-        .select("finance_booking_customer_id").eq("organization_id", orgId)
-        .eq("source_customer_key", customerId).eq("status", "ACTIVE")
-        .in("evidence_kind", ["LINE_VERIFIED_SESSION", "CUSTOMER_PRESENT", "TRUSTED_MEMBER_RECORD"]).is("revoked_at", null).limit(2);
-      if (linkError) return fail(503, "無法確認顧客對應");
-      if (links?.length === 1) { financeCustomerId = links[0]!.finance_booking_customer_id; financeCustomerIds.add(links[0]!.finance_booking_customer_id); }
-    }
-    if (!financeCustomerId) return fail(404, "找不到已驗證顧客");
+    const resolved = await resolveFinanceCustomer(db, organizationId, customerId);
+    if (!resolved.ok) return NextResponse.json({ error: `套票明細讀取失敗：${resolved.message}`, code: resolved.code }, { status: resolved.status, headers });
+    orgId = resolved.orgId;
+    for (const id of resolved.financeIds) financeCustomerIds.add(id);
+  } else {
+    const org = await resolveFinanceOrganization(db, organizationId);
+    if (!org) return fail(404, "找不到店家");
+    orgId = org.orgId;
   }
   const [{ data: definitions, error: definitionError }, { data: purchases, error: purchaseError }] = await Promise.all([
     (process.env.BEAUTY_OS_PACKAGE_COMPONENTS_ENABLED==="1"
