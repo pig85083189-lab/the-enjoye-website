@@ -21,6 +21,7 @@ export async function submitCalendarRemoteAppointmentCancel(input: {
   locationId?: string;
   startAt?: string;
   statusReason?: string;
+  status?: "CANCELLED" | "NO_SHOW";
 }) {
   const client = mutateClient();
   if (!client) {
@@ -34,7 +35,7 @@ export async function submitCalendarRemoteAppointmentCancel(input: {
         appointmentId: input.appointmentId,
         expectedUpdatedAt: input.expectedUpdatedAt,
         organizationId: input.organizationId,
-        status: "CANCELLED",
+        status: input.status ?? "CANCELLED",
         statusReason: input.statusReason,
       },
       {
