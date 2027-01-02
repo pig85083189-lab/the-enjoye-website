@@ -252,6 +252,13 @@ export function TransactionQuickView({
               </section>
             ) : null}
 
+            {model.orderNote ? (
+              <section className="mt-4">
+                <p className="text-[12px] font-medium tracking-wide text-secondary-text">訂單備註</p>
+                <p className="mt-1 whitespace-pre-wrap rounded-xl bg-[#F6F1EE] px-3 py-2 text-[13px] text-text">{model.orderNote}</p>
+              </section>
+            ) : null}
+
             <dl className="mt-5 space-y-1.5 text-[12px] text-secondary-text">
               <MetaRow label={ledgerOnly ? "入帳編號" : "收據編號"} value={model.transactionNumber} />
               {completed.dateLabel ? (
